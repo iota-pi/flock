@@ -93,7 +93,7 @@
     "@vitest/eslint-plugin": "^1.6.28",
     "axe-core": "^4.14.0",
     "concurrently": "^10.0.7",
-    "cypress": "^15.19.0",
+    "cypress": "^16.3.0",
     "cypress-axe": "^1.7.0",
     "esbuild": "^0.28.2",
     "eslint": "^10.15.0",
