@@ -7,7 +7,6 @@ import type { SyncSessionState } from './SyncSessionState'
 import { areHeadsEqual, frontierOf } from './utils/automerge'
 import { SYNC_TIMEOUTS } from '../shared/syncConfig'
 import { AsyncMutex } from '../utils/AsyncMutex'
-import { SingleFlightGuard } from '../utils/SingleFlightGuard'
 import { fireAndForget } from '../utils/fireAndForget'
 import { createLogger } from '../utils/logger'
 
@@ -36,14 +35,13 @@ export interface ItemSyncStateDeps {
  * still save after the new session loaded, before it learns it was displaced (see "One active tab" in
  * docs/sync-design.md). So this session's changes are tracked per item and per field, and a save
  * writes only the fields this session changed, in one transaction, keeping the stored values of the
- * rest. A load keeps this session's unsaved values over the stored ones. Base versions only rise
- * (sync rule 8), in memory and against the stored value on save.
+ * rest. Base versions only rise (sync rule 8), in memory and against the stored value on save.
  */
 export class ItemSyncState {
   private items = new Map<ItemId, ItemState>()
   /** The fields of each item this tab changed and hasn't saved yet */
   private readonly unsaved = new Map<ItemId, Set<ItemSyncField>>()
-  /** The fields a save in flight is writing, which a load treats as unsaved until it commits */
+  /** The fields a save in flight is writing, which count as unsaved until it commits */
   private saving = new Map<ItemId, Set<ItemSyncField>>()
   /**
    * The items queued for a snapshot, each with the tick of its latest marking. It's kept for the
@@ -54,7 +52,6 @@ export class ItemSyncState {
   private lastDirtyTick = 0
   private stopped = false
 
-  private readonly loadGuard = new SingleFlightGuard<void>()
   private readonly saveMutex = new AsyncMutex()
 
   // Bounded by maxWait, so steady editing still saves. The startup audit needs a saved dirty flag to
@@ -74,51 +71,25 @@ export class ItemSyncState {
   private readonly isAlive = () => !this.stopped && !this.deps.session.isShutdown
 
   /**
-   * Loads the stored records, at start. Fields this session hasn't saved yet keep its values, and
-   * base versions keep the higher. Concurrent callers share one load. Returns the items the records
-   * flag that aren't queued yet, for the startup audit (`queueFlagged`).
+   * Loads the stored records. It runs once, at start, before anything changes them, so there's
+   * nothing of this session's to keep. Returns the items the records flag that aren't queued yet, for
+   * the startup audit (`queueFlagged`).
    */
   async load(): Promise<ItemId[]> {
     if (!this.isAlive()) return []
-    await this.loadGuard.run(() => this.executeLoad())
-    return this.listFlagged().filter(itemId => !this.dirtyTicks.has(itemId))
-  }
-
-  private async executeLoad(): Promise<void> {
+    if (this.unsaved.size > 0 || this.saving.size > 0) {
+      throw new Error('Item sync records must load before anything changes them')
+    }
     const records = await readItemSyncRecords(this.deps.db)
     // A session that stopped meanwhile has nothing to load into
-    if (!this.isAlive()) return
+    if (!this.isAlive()) return []
 
     const loaded = new Map<ItemId, ItemState>()
     for (const { itemId, ...state } of records) {
       loaded.set(itemId, state)
     }
-    const entryOf = (itemId: ItemId): ItemState => {
-      let entry = loaded.get(itemId)
-      if (!entry) {
-        entry = {}
-        loaded.set(itemId, entry)
-      }
-      return entry
-    }
-
-    for (const changes of [this.saving, this.unsaved]) {
-      for (const [itemId, fields] of changes) {
-        const entry = entryOf(itemId)
-        const mine = this.items.get(itemId) ?? {}
-        for (const field of fields) {
-          // Base versions keep the higher, below
-          if (field !== 'baseVersion') copyField(entry, mine, field)
-        }
-      }
-    }
-    for (const [itemId, mine] of this.items) {
-      if (mine.baseVersion !== undefined && mine.baseVersion > (loaded.get(itemId)?.baseVersion ?? 0)) {
-        entryOf(itemId).baseVersion = mine.baseVersion
-      }
-    }
-
     this.items = loaded
+    return this.listFlagged().filter(itemId => !this.dirtyTicks.has(itemId))
   }
 
   private entry(itemId: ItemId): ItemState {
@@ -418,7 +389,7 @@ export class ItemSyncState {
       if (this.unsaved.size === 0) return
       const changed = new Map(this.unsaved)
       this.unsaved.clear()
-      // The values as they are now, which a load during the write can't change
+      // The values as they are now, which a change during the write can't alter
       const values = new Map(Array.from(changed.keys(), itemId => [itemId, { ...this.items.get(itemId) }]))
       this.saving = changed
       try {
@@ -441,7 +412,6 @@ export class ItemSyncState {
 
   /** Saves what this tab changed, unless local data is being cleared. Called once, by the context's lifecycle. */
   async shutdown(options?: { clearLocalData?: boolean }): Promise<void> {
-    await this.loadGuard.waitForRunning()
     this.stopped = true
     this.saveDebounced.cancel()
     if (!options?.clearLocalData) {
@@ -451,7 +421,6 @@ export class ItemSyncState {
     this.items.clear()
     this.unsaved.clear()
     this.dirtyTicks.clear()
-    this.loadGuard.clear()
   }
 }
 

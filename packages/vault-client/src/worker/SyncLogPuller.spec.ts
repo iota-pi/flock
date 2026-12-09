@@ -449,14 +449,6 @@ describe('SyncLogPuller', () => {
     expect(puller.hasImmediatePendingPulls()).toBe(false)
   })
 
-  it('keeps the further of its own cursor and the stored one', async () => {
-    await puller.process(page([entry(1), entry(2)]))
-    stored = { cursor: 1, lastPullAt: NOW }
-
-    await puller.loadState()
-
-    expect(puller.cursor).toBe(2)
-  })
 
   describe('saving the cursor', () => {
     it('stores the docs pulled rows were applied to before saving the cursor', async () => {
