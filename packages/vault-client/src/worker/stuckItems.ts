@@ -4,7 +4,7 @@ import { SYNC_TIMEOUTS } from '../shared/syncConfig'
 
 /**
  * Counts the marks that have waited longer than `SYNC_TIMEOUTS.stuckPendingAge`, by what holds each
- * up, as the leader's last push recorded it. Returns undefined when none has.
+ * up, as this tab's last push recorded it. Returns undefined when none has.
  */
 export function countStuckItems(
   marks: readonly PendingMark[],

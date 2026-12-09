@@ -16,7 +16,7 @@ import { ManifestHydrator } from './ManifestHydrator'
 import { ManifestSyncManager } from './ManifestSyncManager'
 import { ItemOperations } from './ItemOperations'
 import { INBOUND_MESSAGE_RESOLVABLE_KINDS, RecoveryManager } from './RecoveryManager'
-import { ChangeOutbox, readPendingMarks } from './ChangeOutbox'
+import { ChangeOutbox, readPendingMarks, type PendingMark } from './ChangeOutbox'
 import { ItemReconciler } from './ItemReconciler'
 import { IncomingChanges } from './IncomingChanges'
 import { ItemSyncState } from './ItemSyncState'
@@ -998,13 +998,7 @@ export class SyncWorkerContext {
    * Also counts the items that have waited too long, by what holds them up.
    */
   async countUnpushedChanges(): Promise<UnpushedChanges> {
-    const { changeOutbox, recoveryManager } = this.services
-    const [marks, recoveryEntries] = await Promise.all([
-      changeOutbox.listMarks(),
-      recoveryManager.listRecoveryItems(),
-    ])
-    const quarantined = new Set(recoveryEntries.map(entry => entry.itemId))
-    const pending = marks.filter(mark => !quarantined.has(mark.itemId))
+    const { pending, quarantined } = await this.readUnsyncedMarks()
     const stuckItems = countStuckItems(pending, Date.now())
     return {
       pendingItems: pending.length,
@@ -1015,16 +1009,22 @@ export class SyncWorkerContext {
 
   /** Counts the items with pending marks or in `otherItemIds` once each, and quarantined items apart */
   private async countChanges(otherItemIds: ItemId[]): Promise<UnsyncedChanges> {
+    const { pending, quarantined } = await this.readUnsyncedMarks()
+    const pendingItems = new Set([...pending.map(mark => mark.itemId), ...otherItemIds])
+    for (const itemId of quarantined) {
+      pendingItems.delete(itemId)
+    }
+    return { pendingItems: pendingItems.size, quarantinedItems: quarantined.size }
+  }
+
+  /** The pending marks of items that aren't quarantined, and the quarantined items */
+  private async readUnsyncedMarks(): Promise<{ pending: PendingMark[], quarantined: Set<ItemId> }> {
     const { changeOutbox, recoveryManager } = this.services
-    const [pendingItemIds, recoveryEntries] = await Promise.all([
-      changeOutbox.listPending(),
+    const [marks, recoveryEntries] = await Promise.all([
+      changeOutbox.listMarks(),
       recoveryManager.listRecoveryItems(),
     ])
     const quarantined = new Set(recoveryEntries.map(entry => entry.itemId))
-    const pending = new Set([...pendingItemIds, ...otherItemIds])
-    for (const itemId of quarantined) {
-      pending.delete(itemId)
-    }
-    return { pendingItems: pending.size, quarantinedItems: quarantined.size }
+    return { pending: marks.filter(mark => !quarantined.has(mark.itemId)), quarantined }
   }
 }

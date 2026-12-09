@@ -337,7 +337,7 @@ export class SnapshotRewriter {
       if (!this.deps.session.isOnline) return
       if (!this.deps.catchUp.isCaughtUp) {
         this.setStage('waitingForSync')
-        await this.waitFor('waitingForSync', waitSignal => this.deps.catchUp.whenCaughtUp(waitSignal), signal, timeoutMs)
+        await this.waitUntilCaughtUp(signal, timeoutMs)
       }
     } finally {
       this.cancellers.delete(canceller)
@@ -349,12 +349,8 @@ export class SnapshotRewriter {
     this.setStage(this.pass ? 'reencrypting' : null)
   }
 
-  private async waitFor(
-    stage: Exclude<ReencryptStage, 'reencrypting'>,
-    wait: (signal?: AbortSignal) => Promise<void>,
-    signal: AbortSignal,
-    timeoutMs: number | undefined,
-  ): Promise<void> {
+  private async waitUntilCaughtUp(signal: AbortSignal, timeoutMs: number | undefined): Promise<void> {
+    const wait = (waitSignal?: AbortSignal) => this.deps.catchUp.whenCaughtUp(waitSignal)
     if (timeoutMs === undefined) {
       await wait(signal)
       return
@@ -364,7 +360,7 @@ export class SnapshotRewriter {
     } catch (error) {
       // Only the timeout aborts without the caller's signal
       if (!signal.aborted && isAbortError(error)) {
-        throw new ReencryptionWaitError(stage)
+        throw new ReencryptionWaitError('waitingForSync')
       }
       throw error
     }

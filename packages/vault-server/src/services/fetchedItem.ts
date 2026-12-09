@@ -1,11 +1,6 @@
 import type { FetchedVaultItem } from '../drivers/vaultDriver'
 import type { FetchedItem, ItemId } from '@vault/shared'
 
-/**
- * Narrows a stored row to the envelope clients read. A snapshot supersedes the legacy payload, so a
- * row with one never also sends `cipher` (a client would decode the older content and upload it).
- * Metadata passes through whole, because legacy rows keep fields the schema doesn't describe.
- */
 /** Roughly how many characters an item adds to a response: its ciphertexts, which dominate */
 export function fetchedItemChars(item: FetchedItem): number {
   const { cipher, snapshot, heads } = item as FetchedItem & { cipher?: string, heads?: { cipher?: string } }
@@ -27,6 +22,11 @@ export function limitFetchedItems(items: FetchedItem[], maxChars: number): { ite
   return { items: items.slice(0, count), deferred: items.slice(count).map(item => item.item) }
 }
 
+/**
+ * Narrows a stored row to the envelope clients read. A snapshot supersedes the legacy payload, so a
+ * row with one never also sends `cipher` (a client would decode the older content and upload it).
+ * Metadata passes through whole, because legacy rows keep fields the schema doesn't describe.
+ */
 export function toFetchedItem(record: FetchedVaultItem): FetchedItem {
   const base = { item: record.item as ItemId, metadata: record.metadata, version: record.version }
   if (record.snapshot) {

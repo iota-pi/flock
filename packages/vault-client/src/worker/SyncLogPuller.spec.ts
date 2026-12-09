@@ -200,6 +200,17 @@ describe('SyncLogPuller', () => {
     expect(onRemoteChangesApplied).not.toHaveBeenCalled()
   })
 
+  it('recognises its own row on a later page than the poll that pushed it', async () => {
+    puller.recordOwnPushes([{ itemId: ITEM, seq: 2 }])
+
+    await puller.process(page([entry(1)], { hasMore: true }))
+    keys.decryptBytes.mockClear()
+    await puller.process(page([entry(2)]))
+
+    expect(puller.cursor).toBe(2)
+    expect(keys.decryptBytes).not.toHaveBeenCalled()
+  })
+
   it('parks an entry with a missing key and moves on', async () => {
     keys.hasKey.mockReturnValue(false)
     const onlyKeyTwoMissing = entry(1, { encryptedMessage: { iv: 'iv', cipher: 'row-1', kver: '2' } })

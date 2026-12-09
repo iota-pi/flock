@@ -68,7 +68,7 @@ describe('abort utility', () => {
     })
 
     it('throws AbortError when isAlive is false', () => {
-      expect(() => checkAlive(null, false, 'Leader lost')).toThrowError('Leader lost')
+      expect(() => checkAlive(null, false, 'Session ended')).toThrowError('Session ended')
     })
 
     it('throws AbortError when isAlive function returns false', () => {

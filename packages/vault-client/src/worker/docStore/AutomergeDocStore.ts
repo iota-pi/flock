@@ -168,13 +168,6 @@ export class AutomergeDocStore implements ItemLockCoordinator {
     itemId: ItemId,
     options: Pick<ChangeDocumentOptions, 'knownToExist'> = {},
   ): Promise<RepoDocHandle> {
-    return this.lookUpHandle(itemId, options)
-  }
-
-  private async lookUpHandle(
-    itemId: ItemId,
-    options: Pick<ChangeDocumentOptions, 'knownToExist'>,
-  ): Promise<RepoDocHandle> {
     const { url, documentId } = this.resolveDocumentId(itemId)
 
     // 1. Check in-memory handles cache first (only if ready)

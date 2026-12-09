@@ -23,7 +23,7 @@ const DEFAULT_WAIT_MS = 5000
 const DEFAULT_POLL_MS = 250
 const DEFAULT_DELETE_TIMEOUT_MS = 3000
 
-/** Whether any other engine holds or waits for the account's leader or index lock */
+/** Whether any other engine holds or waits for the account's active-tab or index lock */
 async function isAccountInUse(accountId: string): Promise<boolean> {
   const { accountPrefixes } = getVaultStorageNames()
   const names = new Set([`${accountPrefixes.leaderLock}${accountId}`, `${accountPrefixes.indexLock}${accountId}`])
@@ -37,7 +37,7 @@ async function isAccountInUse(accountId: string): Promise<boolean> {
  *
  * An engine still running on them (an old build's tab) would reconnect to fresh empty databases and
  * carry on as if the account had no data, so deletion waits until nothing else holds the account's
- * sync locks. This engine hasn't requested them yet: its Repo and leader election start afterwards.
+ * sync locks. This engine hasn't requested them yet: its Repo and active-tab lock start afterwards.
  * If another tab doesn't let go in time, this is retried at the next start.
  */
 export async function retireLegacyStores(options: RetireLegacyStoresOptions): Promise<boolean> {

@@ -66,9 +66,9 @@ describe('reencryptAllItems coordinator', () => {
   })
 
   it('changes nothing when the worker cannot push yet', async () => {
-    vi.mocked(SyncBridge.prepareReencryption).mockRejectedValueOnce(new Error('waiting for the leader'))
+    vi.mocked(SyncBridge.prepareReencryption).mockRejectedValueOnce(new Error('waiting to catch up'))
 
-    await expect(reencryptAllItems(SyncBridge, 'test-account')).rejects.toThrow('waiting for the leader')
+    await expect(reencryptAllItems(SyncBridge, 'test-account')).rejects.toThrow('waiting to catch up')
 
     expect(rotateVaultKey).not.toHaveBeenCalled()
     expect(SyncBridge.reencryptAllItems).not.toHaveBeenCalled()

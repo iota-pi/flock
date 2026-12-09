@@ -68,11 +68,11 @@ export interface SyncApi<TDoc extends VaultDoc = VaultDoc, TMeta extends VaultMe
   getSyncDiagnostics: () => Promise<SyncDiagnostics>
   /**
    * Records whether the page is visible, so polling slows while none of the account's tabs is.
-   * `returned` says the user just came back to it (it became visible or got focus), so the leader
+   * `returned` says the user just came back to it (it became visible or got focus), so the engine
    * polls now if its last poll is stale or polling is backing off.
    */
   setVisibility: (visible: boolean, returned?: boolean) => Promise<void>
-  /** Records that the user is using the page, so the leader polls at the active rate for a while */
+  /** Records that the user is using the page, so the engine polls at the active rate for a while */
   reportActivity: () => Promise<void>
   /**
    * Reports this device's data level and asks the server to raise the account's, which it does only

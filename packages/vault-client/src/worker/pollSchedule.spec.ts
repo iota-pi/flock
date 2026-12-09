@@ -353,7 +353,7 @@ describe('transitionPoll', () => {
         effects: [START_POLL],
       },
       {
-        name: 'a leader that is offline does not poll, but keeps a queued flush',
+        name: 'a tab that is offline does not poll, but keeps a queued flush',
         from: state(idle(), { flushQueued: true }),
         event: { type: 'start' },
         ctx: { isOperational: false },
