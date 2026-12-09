@@ -56,15 +56,18 @@ describe('SnapshotSchedule', () => {
   })
 
   describe('restored items', () => {
+    let restored: ItemId[]
+
     beforeEach(async () => {
       store.records.set('item-flagged' as ItemId, { itemId: 'item-flagged' as ItemId, dirty: true })
       store.records.set('item-queued' as ItemId, { itemId: 'item-queued' as ItemId, dirty: true })
+      restored = await state.load()
       schedule.markItemDirty('item-queued' as ItemId)
       onDueChanged.mockClear()
     })
 
-    it('queues those not queued yet, due after restoredSnapshotDelay', async () => {
-      expect(schedule.queueRestored(await state.load())).toBe(1)
+    it('queues those not queued yet, due after restoredSnapshotDelay', () => {
+      expect(schedule.queueRestored(restored)).toBe(1)
 
       expect(state.listDirty()).toEqual(['item-queued', 'item-flagged'])
       expect(schedule.nextDueAt).toBe(SYNC_TIMEOUTS.restoredSnapshotDelay)

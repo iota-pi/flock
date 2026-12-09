@@ -270,40 +270,11 @@ describe('ItemSyncState', () => {
   })
 
   describe('load', () => {
-    it('keeps fields this tab has not saved over the stored ones', async () => {
-      await db.put(SYNC_LOG_STORES.items, { itemId: ITEM_1, serverHeads: ['stored'], dirty: true })
+    it('refuses to load once this tab has changed the records', async () => {
       const state = createState()
-      state.setServerHeads(ITEM_1, ['newer'])
-      state.markDirty(ITEM_1)
-      state.clearDirty(ITEM_1)
-
-      await state.load()
-
-      expect(state.getServerHeads(ITEM_1)).toEqual(['newer'])
-      expect(state.listFlagged()).toEqual([])
-    })
-
-    it('keeps the fields a save in flight is writing, and the save writes them as they were', async () => {
-      const state = createState()
-      state.markDirty(ITEM_1)
       state.setServerHeads(ITEM_1, ['mine'])
-      const update = db.update.bind(db)
-      let release!: () => void
-      const gate = new Promise<void>(resolve => { release = resolve })
-      vi.spyOn(db, 'update').mockImplementationOnce(async (...args) => {
-        await gate
-        return update(...args)
-      })
 
-      const saving = state.save()
-      // Reads the store before the save has written it
-      await state.load()
-      release()
-      await saving
-
-      expect(state.listFlagged()).toEqual([ITEM_1])
-      expect(state.getServerHeads(ITEM_1)).toEqual(['mine'])
-      expect(await stored()).toEqual([{ itemId: ITEM_1, dirty: true, serverHeads: ['mine'] }])
+      await expect(state.load()).rejects.toThrow('must load before anything changes them')
     })
 
     it('takes the stored values of fields this tab has saved', async () => {
@@ -315,15 +286,6 @@ describe('ItemSyncState', () => {
       await state.load()
 
       expect(state.getServerHeads(ITEM_1)).toEqual(['from the leader'])
-    })
-
-    it('loads once for callers that join a load in flight', async () => {
-      const getAll = vi.spyOn(db, 'getAll')
-      const state = createState()
-
-      await Promise.all([state.load(), state.load()])
-
-      expect(getAll.mock.calls.filter(([store]) => store === SYNC_LOG_STORES.items)).toHaveLength(1)
     })
 
     it('lists items flagged dirty or snapshot-only', async () => {
@@ -410,8 +372,8 @@ describe('ItemSyncState', () => {
       expect(flagged).toEqual([ITEM_1, ITEM_2, 'item-3'])
       expect(state.queueFlagged([ITEM_1, ITEM_2, 'item-4' as ItemId])).toBe(2)
       expect(state.queueFlagged(flagged)).toBe(1)
-      expect(await state.load()).toEqual([])
       await state.save()
+      expect(await state.load()).toEqual([])
 
       expect(state.listDirty()).toEqual([ITEM_1, ITEM_2, 'item-3'])
       // Only the snapshot-only item lacked its flag
@@ -440,17 +402,6 @@ describe('ItemSyncState', () => {
       expect(state.getBaseVersion(ITEM_1)).toBe(5)
     })
 
-    it('keeps the higher of this tab\'s and the stored one on load', async () => {
-      const state = createState()
-      await state.importBaseVersions([[ITEM_1, 5], [ITEM_2, 5]])
-      await db.put(SYNC_LOG_STORES.items, { itemId: ITEM_1, baseVersion: 7 }, { itemId: ITEM_2, baseVersion: 3 })
-
-      await state.load()
-
-      expect(state.getBaseVersion(ITEM_1)).toBe(7)
-      expect(state.getBaseVersion(ITEM_2)).toBe(5)
-    })
-
     it('keeps the higher of this tab\'s and the stored one on save', async () => {
       const state = createState()
       state.raiseBaseVersion(ITEM_1, 5)
@@ -459,16 +410,6 @@ describe('ItemSyncState', () => {
       await state.save()
 
       expect(await storedRecord(ITEM_1)).toEqual({ itemId: ITEM_1, baseVersion: 7 })
-    })
-
-    it('keeps an unsaved raise over a lower stored version on load', async () => {
-      const state = createState()
-      state.raiseBaseVersion(ITEM_1, 5)
-      await db.put(SYNC_LOG_STORES.items, { itemId: ITEM_1, baseVersion: 3 })
-
-      await state.load()
-
-      expect(state.getBaseVersion(ITEM_1)).toBe(5)
     })
 
     it('imports base versions and saves them, logging a failure', async () => {

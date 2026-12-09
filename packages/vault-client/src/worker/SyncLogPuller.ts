@@ -112,10 +112,7 @@ export class SyncLogPuller {
     if (this.deps.session.isShutdown) return
     try {
       const stored = await this.deps.cursorStore.load()
-      this.position = {
-        cursor: Math.max(this.position.cursor, stored.cursor),
-        lastPullAt: Math.max(this.position.lastPullAt ?? 0, stored.lastPullAt ?? 0) || null,
-      }
+      this.position = { cursor: stored.cursor, lastPullAt: stored.lastPullAt }
       this.notifyChanged()
     } catch (error) {
       log.error('Failed to load the log cursor', error)
