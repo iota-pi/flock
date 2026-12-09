@@ -31,7 +31,6 @@ describe('ItemRecoveryService', () => {
       markItemDirty: vi.fn(),
     }
     mockSnapshotPusher = {
-      flushPendingSnapshots: vi.fn().mockResolvedValue({ persisted: 0, total: 0 }),
       clearOversized: vi.fn(),
     }
     reconcileItem = vi.fn().mockResolvedValue(true)
@@ -92,9 +91,19 @@ describe('ItemRecoveryService', () => {
 
       expect(mockRecoveryManager.unquarantine).toHaveBeenCalledWith('item-1')
       expect(mockSnapshotPusher.clearOversized).toHaveBeenCalledWith('item-1')
-      expect(mockSnapshotSchedule.markItemDirty).toHaveBeenCalledWith('item-1')
-      expect(mockSnapshotPusher.flushPendingSnapshots).toHaveBeenCalled()
+      expect(mockSnapshotSchedule.markItemDirty).toHaveBeenCalledWith('item-1', 0)
       expect(mockReconciler.reconcile).toHaveBeenCalledWith('item-1', { fetch: true })
+    })
+  })
+
+  describe('recreateOversizedItem', () => {
+    it('copies the item and makes the old item tombstone due now', async () => {
+      const newItemId = await service.recreateOversizedItem('item-big' as ItemId)
+
+      expect(newItemId).toBe('item-new')
+      expect(mockItemOperations.recreateOversizedItem).toHaveBeenCalledWith('item-big')
+      expect(mockSnapshotPusher.clearOversized).toHaveBeenCalledWith('item-big')
+      expect(mockSnapshotSchedule.markItemDirty).toHaveBeenCalledWith('item-big', 0)
     })
   })
 })
