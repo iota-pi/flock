@@ -173,7 +173,7 @@ initialize():
   checkDeviceDataVersion()          // either index key; no DSK needed
   under localDataMigrationLock:     // one acquisition, not nested
     migrateLocalData hook
-    openLocalStorage()              // load or create the DSK, run the upgrade, pick the adapter
+    openLocalStorage()              // load or create the DSK, run the upgrade (migration app), pick the adapter
   create Repo and components
   hasLocalData = index exists
   lifecycle.start()
@@ -183,7 +183,7 @@ initialize():
 
 ### Upgrade (copy and seal)
 
-`LocalEncryptionUpgrade` (opt-in through `SyncWorkerConfig.upgradeLocalEncryption`) runs on every start inside `openLocalStorage()`. It's a cheap check when nothing plaintext remains, and a merge if an old-build tab wrote to the plaintext stores since.
+`LocalEncryptionUpgrade` is the library's `LegacyHooks.upgradeLocalEncryption` (exported as `upgradeLocalEncryption`), so only the migration app runs it and the main bundle has none of it. It runs on every migration-app start inside `openLocalStorage()`, once the sealed stores are open. It's a cheap check when nothing plaintext remains, and a merge if an old-build tab wrote to the plaintext stores since. Without it, `openLocalStorage()` leaves any plaintext stores alone and reports sealed storage as retired: the device gate keeps a device with plaintext data out of the main app.
 
 1. **Detects plaintext data** with `databaseExists`, which never creates a database, or the plaintext `indexDoc` key.
 2. **Copies the Automerge records** in pages, sealing outside the transaction. Only `snapshot` and `incremental` chunks are copied: their keys are content hashes and the Repo merges every chunk it loads, so the copy is idempotent and resumes after a crash. `storage-adapter-id` is copied only on the first import, and `sync-state` records are skipped.
@@ -207,7 +207,7 @@ Deleting a database under a live old-build tab is unsafe: it reconnects to a fre
 ### Data levels
 
 - **`SEALED_DATA_VERSION` 3, with `MIN_DEVICE_DATA_VERSION` at or above it** (now 4, for the sync reset). The device gate sends a device below it with local data to `/migrate/` before its worker starts, and `hasLegacyLocalData` also reports the plaintext Automerge and WAL databases. The migration app seals the data, so nothing is lost.
-- **Both workers seal** (`upgradeLocalEncryption: true`). The main app needs it to seal a new device and to merge plaintext an old tab wrote since. The migration app needs it too, or after the main app retired the plaintext stores it would find them empty and download everything into plaintext again.
+- **Both workers seal** (the bridge always passes the keyring as `localKeys`). The main app seals a new device, and the migration app must too, or once the plaintext stores were retired it would find them empty and download everything into plaintext again. **Only the migration app copies plaintext data** (`legacy.upgradeLocalEncryption`). A device records 3 or more only once it's sealed with no plaintext stores, so every device the main app starts on with data has nothing to copy, and a new device that falls back to plaintext records 2 and goes to the migration app at its next start. An old build's tab that writes to the plaintext stores after a device reached 4 is ignored, but builds that old are below `MIN_PROTOCOL_VERSION` for mutations, so those writes couldn't sync anyway.
 - **Both pass `sealedDataVersion: 3`,** so `DataVersionTracker` records at most 2 until the session is sealed with no plaintext stores left. The quota fallback and the password-derived-key guard never record level 3.
 - **A device that can't seal** (an account still on v1) stays below 3 until the account rotates off v1, at an unlock or in the migration app.
 - **Retiring the level:** the server can't see device levels, so there's no scan to wait for. Keep the upgrade, or replace it with "discard local data and download from the server" (losing unsynced changes) once that's accepted.

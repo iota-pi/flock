@@ -75,11 +75,6 @@ export interface SyncSessionConfig {
    */
   hasLegacyLocalData?: (accountId: string) => Promise<boolean>
   /**
-   * Seals this device's local data with a device storage key, copying any plaintext data into the
-   * sealed stores and then deleting the plaintext ones (see docs/local-encryption.md, Part 2)
-   */
-  upgradeLocalEncryption?: boolean
-  /**
    * The app's data version (`SyncDomain.dataVersion`) at which local data is sealed. The device's
    * recorded level stays below it until its storage is sealed and the plaintext stores are retired.
    */
@@ -121,7 +116,10 @@ export interface SyncWorkerContextConfig extends SyncSessionConfig {
   apiClient: SyncApiClient
   /** The account's data keys */
   keys: KeyProvider
-  /** Wraps the device storage key. Needed with `upgradeLocalEncryption`. */
+  /**
+   * Wraps the device storage key, which seals this device's local data (see docs/local-encryption.md,
+   * Part 2). Without it (tests), local data is plaintext.
+   */
   localKeys?: LocalKeyWrapper
   /**
    * How long the Repo waits after a doc changes to save it (Automerge's default otherwise). Tests
@@ -751,11 +749,14 @@ export class SyncWorkerContext {
     // over the old one. Local storage is opened under the same lock, before the Repo reads from it.
     const local = await this.withLocalDataLock(async () => {
       await this.legacy.migrateLocalData?.(this.accountId)
+      const { upgradeLocalEncryption } = this.legacy
       const opened = await openLocalStorage({
         accountId: this.accountId,
-        upgradeLocalEncryption: this.config.upgradeLocalEncryption,
         keys: this.config.localKeys,
-        onRetiring: () => this.clientEventHub.emit({ type: 'retiringLegacyStores', accountId: this.accountId }),
+        upgrade: upgradeLocalEncryption && (storage => upgradeLocalEncryption({
+          ...storage,
+          onRetiring: () => this.clientEventHub.emit({ type: 'retiringLegacyStores', accountId: this.accountId }),
+        })),
         onOpenFailure: (key, error) => this.handleOpenFailure(key, error),
         onQuotaFallback: () => this.clientEventHub.emit({
           type: 'quotaExceeded',

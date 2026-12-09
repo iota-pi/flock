@@ -6,10 +6,12 @@ import { isQuotaError } from '../../utils/storageQuota'
 import type { LocalKeyWrapper } from '../../keys/Keyring'
 import { LocalCipher, LocalKeyUnavailableError } from './LocalCipher'
 import { createSealedRecordCodec } from './sealedRecordCodec'
-import { LocalEncryptionUpgrade, UPGRADED_AT_KEY, type LocalEncryptionUpgradeDeps } from './LocalEncryptionUpgrade'
+import type { SealedStorage } from '../domain'
 
 /** The sealed database's `meta` key for the wrapped device storage key */
 export const DSK_KEY = 'dsk'
+/** Set in the sealed database's `meta` store once a device's plaintext data has first been copied */
+export const UPGRADED_AT_KEY = 'upgradedAt'
 const SEALED_DB_VERSION = 1
 const META_STORE = 'meta'
 
@@ -19,23 +21,28 @@ export interface LocalStorage {
   storage: VaultIndexedDBStorageAdapter
   /** Seals the index. Set in sealed mode. */
   cipher?: LocalCipher
-  /** Sealed, with no plaintext stores left */
+  /**
+   * Sealed, with no plaintext stores left. Only an upgrade looks for them: without one, sealed storage
+   * counts as retired, since the app's device gate sends a device with plaintext data to its migration
+   * app, which runs the upgrade.
+   */
   retired: boolean
 }
 
 export interface OpenLocalStorageOptions {
   accountId: string
-  /** Seal local data, upgrading plaintext data first */
-  upgradeLocalEncryption?: boolean
+  /** Wraps the device storage key. Without them (tests), storage is plaintext. */
   keys?: LocalKeyWrapper
-  /** Asks other tabs to stop before the plaintext stores are deleted */
-  onRetiring?: () => void
+  /**
+   * Copies plaintext data into the sealed stores and retires them, returning whether none are left
+   * (`LegacyHooks.upgradeLocalEncryption`). Only the migration app passes it.
+   */
+  upgrade?: (storage: SealedStorage) => Promise<{ retired: boolean }>
   /** Called for each sealed chunk that fails to decrypt */
   onOpenFailure?: (key: StorageKey, error: unknown) => void
   /** Called when the first upgrade ran out of space, so this session runs on the plaintext stores */
   onQuotaFallback?: (error: unknown) => void
   databaseExists?: (name: string) => Promise<boolean>
-  upgradeDeps?: Partial<LocalEncryptionUpgradeDeps>
 }
 
 function isConstraintError(error: unknown): boolean {
@@ -50,13 +57,14 @@ function openPlaintext(accountId: string): LocalStorage {
  * Opens the account's local storage. Runs under the account's local data lock, before the Repo or
  * any store reads local data, so the storage it picks is the only one this session uses.
  *
- * With `upgradeLocalEncryption`, this loads (or creates) the device storage key and seals any
- * plaintext data first. It never creates a key that would make existing sealed records unreadable,
- * and it never wraps one with a password-derived data key.
+ * With `keys`, this loads (or creates) the device storage key and opens the sealed stores, running
+ * `upgrade` first if given. It never creates a key that would make existing sealed records
+ * unreadable, and it never wraps one with a password-derived data key. Without `upgrade`, plaintext
+ * stores are left alone.
  */
 export async function openLocalStorage(options: OpenLocalStorageOptions): Promise<LocalStorage> {
   const { accountId, keys } = options
-  if (!options.upgradeLocalEncryption || !keys) return openPlaintext(accountId)
+  if (!keys) return openPlaintext(accountId)
 
   // Data key v1 may be derived from the account's first password. New accounts start at v2, and
   // older ones rotate off v1 at their next unlock, so v1 never wraps a new device storage key.
@@ -87,16 +95,10 @@ export async function openLocalStorage(options: OpenLocalStorageOptions): Promis
     return openPlaintext(accountId)
   }
 
-  const upgrade = new LocalEncryptionUpgrade({
-    accountId,
-    sealed,
-    cipher,
-    onRetiring: options.onRetiring,
-    databaseExists,
-    ...options.upgradeDeps,
-  })
+  if (!options.upgrade) return { mode: 'sealed', storage: sealed, cipher, retired: true }
+
   try {
-    const { retired } = await upgrade.run()
+    const { retired } = await options.upgrade({ accountId, sealed, cipher })
     return { mode: 'sealed', storage: sealed, cipher, retired }
   } catch (error) {
     if (!isQuotaError(error)) {

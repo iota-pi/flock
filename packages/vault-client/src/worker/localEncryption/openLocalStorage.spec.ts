@@ -11,8 +11,8 @@ import { IndexStore } from '../stores/IndexStore'
 import type { AutomergeIndexDocument } from '../docStore/AutomergeDocStore'
 import { createMockLocalForagePool, mockLocalForage } from '../__test__/testUtils'
 import { LocalKeyUnavailableError } from './LocalCipher'
-import { DSK_KEY, openLocalStorage, type LocalStorage, type OpenLocalStorageOptions } from './openLocalStorage'
-import { UPGRADED_AT_KEY } from './LocalEncryptionUpgrade'
+import { DSK_KEY, openLocalStorage, UPGRADED_AT_KEY, type LocalStorage, type OpenLocalStorageOptions } from './openLocalStorage'
+import { LocalEncryptionUpgrade } from './LocalEncryptionUpgrade'
 import type { RetireLegacyStoresOptions } from './retireLegacyStores'
 
 const pool = createMockLocalForagePool()
@@ -56,9 +56,8 @@ describe('openLocalStorage', () => {
   async function open(overrides: Partial<OpenLocalStorageOptions> = {}): Promise<LocalStorage> {
     const local = await openLocalStorage({
       accountId: ACCOUNT,
-      upgradeLocalEncryption: true,
       keys,
-      upgradeDeps: { retireLegacyStores: retire },
+      upgrade: storage => new LocalEncryptionUpgrade({ ...storage, retireLegacyStores: retire }).run(),
       ...overrides,
     })
     opened.push(local)
@@ -83,8 +82,8 @@ describe('openLocalStorage', () => {
     }
   }
 
-  it('opens the plaintext database unless sealing is turned on', async () => {
-    const local = await open({ upgradeLocalEncryption: false })
+  it('opens the plaintext database without local keys', async () => {
+    const local = await open({ keys: undefined })
 
     expect(local.mode).toBe('plaintext')
     expect(await databaseExists(getSealedAutomergeDBName(ACCOUNT))).toBe(false)
@@ -166,6 +165,21 @@ describe('openLocalStorage', () => {
 
     expect(error).toBeInstanceOf(LocalKeyUnavailableError)
     expect(error.kver).toBe('2')
+  })
+
+  it('leaves plaintext stores alone without an upgrade', async () => {
+    await (await open()).storage.close()
+    await seedPlaintextChunks()
+    await new IndexStore(ACCOUNT).saveIndex({ accountId: ACCOUNT, itemIds: ['a' as ItemId] })
+
+    const local = await open({ upgrade: undefined })
+
+    expect(local).toMatchObject({ mode: 'sealed', retired: true })
+    expect(await local.storage.has([DOC, 'snapshot', 'heads-1'])).toBe(false)
+    expect(await new IndexStore(ACCOUNT, { cipher: local.cipher }).getIndex()).toBeNull()
+    expect(await databaseExists(getAutomergeDBName(ACCOUNT))).toBe(true)
+    expect(await new IndexStore(ACCOUNT).getIndex()).toMatchObject({ itemIds: ['a'] })
+    expect(retire).not.toHaveBeenCalled()
   })
 
   describe('upgrading plaintext data', () => {

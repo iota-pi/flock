@@ -28,8 +28,6 @@ export const storeSink: SyncStateSink<Item, AccountMetadata> = {
     useAppStore.getState().setDisplaced(false)
   },
   onDataRestored: () => useAppStore.getState().incrementGeneration(),
-  // Other tabs still syncing would hold on to the plaintext stores the worker is about to delete
-  beforeRetiringLegacyStores: account => askOtherTabsToStop({ type: 'started', account }),
   onLocalDataUnavailable: details => useAppStore.getState().setLocalDataUnavailable(details),
   onDisplaced: () => useAppStore.getState().setDisplaced(true),
   onMigrationRequired: () => {

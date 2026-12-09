@@ -25,7 +25,7 @@ export type ClientEvent =
   /** The re-encryption in flight moved to `stage`, or stopped (null) */
   | { type: 'reencryptStage'; stage: ReencryptStage | null }
   | { type: 'migrationRequired'; reason: MigrationRequiredReason }
-  /** The worker is about to delete the plaintext stores the sealed ones replaced (see LocalEncryptionUpgrade) */
+  /** The worker is about to delete the plaintext stores the sealed ones replaced (see `LegacyHooks.upgradeLocalEncryption`) */
   | { type: 'retiringLegacyStores'; accountId: string }
   /** This device's local data can't be opened. `kver` is the missing key version, if that's the cause. */
   | { type: 'localDataUnavailable'; kver?: string; unpushedChanges: number }

@@ -1,6 +1,6 @@
 /// <reference lib="webworker" />
 import env from '../env'
-import { exposeSyncWorker } from '@vault/client/worker'
+import { exposeSyncWorker, upgradeLocalEncryption } from '@vault/client/worker'
 import { FLOCK_STORAGE_NAMES } from '../app/vault/storageNames'
 import { flockSyncDomain } from '../app/vault/syncDomain'
 import { decodeLegacyCipherItem } from './legacy/legacyItems'
@@ -13,8 +13,6 @@ exposeSyncWorker({
   endpoint: env.VAULT_ENDPOINT,
   storageNames: FLOCK_STORAGE_NAMES,
   domain: flockSyncDomain,
-  // As the main app does, so the two never disagree about where this device's data is
-  upgradeLocalEncryption: true,
   sealedDataVersion: SEALED_DATA_VERSION,
   // Only this worker passes these. Each goes when its level is retired (docs/vault-extraction.md).
   legacy: {
@@ -26,5 +24,7 @@ exposeSyncWorker({
     fetchManifestEverySync: true,
     // With no `minDataVersion`, the sync reset runs here, and the device level waits for it to finish
     syncResetDataVersion: SYNC_RESET_DATA_VERSION,
+    // Copies plaintext local data into the sealed stores and retires the plaintext ones
+    upgradeLocalEncryption,
   },
 })

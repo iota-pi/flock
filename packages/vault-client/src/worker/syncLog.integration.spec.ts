@@ -950,7 +950,7 @@ describe('sync log', () => {
     await plaintext.stop()
 
     const sealed = await startDevice('device-b', {
-      config: { upgradeLocalEncryption: true, localKeys: keys },
+      config: { localKeys: keys },
     })
     expect(sealed.context.localStorageState?.mode).toBe('sealed')
     await a.edit(itemId, { title: 'three' })

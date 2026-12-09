@@ -13,9 +13,8 @@ exposeSyncWorker({
   // Older local data goes through the migration app (src/migrate/) instead
   minDataVersion: MIN_DEVICE_DATA_VERSION,
   hasLegacyLocalData,
-  // Devices upgrade the next time they unlock. The migration app seals too, so it never finds the
-  // plaintext stores gone and downloads everything into new ones.
-  upgradeLocalEncryption: true,
+  // Local data is sealed (the bridge passes the keyring). A device with plaintext data is below the
+  // device gate, so the migration app copies it into the sealed stores.
   sealedDataVersion: SEALED_DATA_VERSION,
   // No `legacy` hooks: the device gate is at the sync reset's level, so only the migration app runs them
 })
