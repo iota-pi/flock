@@ -403,6 +403,44 @@ describe('sync log', () => {
       expect(a.services.itemSyncState.isDirty(itemId)).toBe(false)
     })
 
+    // The displaced tab's UI stays live until its engine has stopped, which waits for the poll in flight
+    it('marks an edit made while the displaced tab waits for its poll, and the new tab pushes it', async () => {
+      const a = await startDevice('device-a')
+      const b = await startDevice('device-b')
+      const itemId = await a.create('item-1', { title: 'first' })
+      await a.sync()
+      await b.sync()
+      expect(await a.pending()).toEqual([])
+
+      // A's poll is held at the server, so the takeover's shutdown waits on it
+      const pollLog = server.pollLog.bind(server)
+      let reachServer!: () => void
+      const reached = new Promise<void>(resolve => { reachServer = resolve })
+      let release!: () => void
+      const held = new Promise<void>(resolve => { release = resolve })
+      vi.spyOn(server, 'pollLog').mockImplementationOnce(input => {
+        reachServer()
+        return held.then(() => pollLog(input)) as unknown as ReturnType<typeof pollLog>
+      })
+      const polling = a.services.orchestrator.pollNow()
+      await reached
+
+      const stopping = a.stop()
+      await a.edit(itemId, { title: 'during the takeover' })
+      await a.settle()
+      release()
+      await polling
+      await stopping
+
+      await a.start()
+      expect((await a.read(itemId))?.title).toBe('during the takeover')
+      expect(await a.pending()).toEqual([itemId])
+      await a.sync()
+      await b.poll()
+      expect((await b.read(itemId))?.title).toBe('during the takeover')
+      expect(await a.pending()).toEqual([])
+    })
+
     it(`keeps the new tab's cursor and base versions through a late write from the displaced one`, async () => {
       const displaced = await startDevice('device-a')
       const b = await startDevice('device-b')

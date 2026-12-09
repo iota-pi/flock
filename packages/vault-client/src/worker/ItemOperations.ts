@@ -18,7 +18,8 @@ export interface ItemOperationsDeps {
   docStore: AutomergeDocStore
   indexManager: AutomergeIndexManager
   eventHub: ClientEventHub
-  markDocumentDirty: (itemId: ItemId) => void
+  /** Marks the item pending, resolving once the mark is stored, or rejecting if it can't be */
+  markDocumentDirty: (itemId: ItemId) => Promise<void>
   recoveryManager: RecoveryManager
   hooks?: SyncDomainHooks
   mergedTextFields?: readonly string[]
@@ -106,7 +107,7 @@ export class ItemOperations {
     try {
       const result = await this.applyDocumentChange(id, changes, { knownToExist: true })
       if (result === 'applied') {
-        this.deps.markDocumentDirty(id)
+        await this.deps.markDocumentDirty(id)
         if (changes.deleted === true) {
           // As in `createDocumentOrThrow`, the doc reaches storage before the index records it. A
           // crash before the Repo's throttled save would otherwise leave a tombstone over a live doc,
@@ -140,7 +141,7 @@ export class ItemOperations {
     // throttled save leaves an indexed item with no doc, which can never be pushed (rule 1).
     await this.deps.docStore.flushToStorage([item.id])
     await this.deps.indexManager.addItemIds([item.id])
-    this.deps.markDocumentDirty(item.id)
+    await this.deps.markDocumentDirty(item.id)
   }
 
   async createItem(item: VaultDoc): Promise<void> {
@@ -167,13 +168,13 @@ export class ItemOperations {
           knownToExist: existingIds.has(item.id),
         })
         if (result === 'applied') {
+          if (markDirty) {
+            await this.deps.markDocumentDirty(item.id)
+          }
           if (item.deleted) {
             succeededDeletedIds.push(item.id)
           } else {
             succeededActiveIds.push(item.id)
-          }
-          if (markDirty) {
-            this.deps.markDocumentDirty(item.id)
           }
         } else {
           failedItems.push(item)
@@ -229,7 +230,7 @@ export class ItemOperations {
     } else {
       await this.deps.indexManager.removeItemIds([itemId])
     }
-    this.deps.markDocumentDirty(itemId)
+    await this.deps.markDocumentDirty(itemId)
     await this.deps.recoveryManager.unquarantine(itemId)
     await this.deps.recoveryManager.pushRecoveryItems()
   }
@@ -337,7 +338,7 @@ export class ItemOperations {
             },
             { knownToExist: true },
           )
-          this.deps.markDocumentDirty(newItemId)
+          await this.deps.markDocumentDirty(newItemId)
         } catch {
           // Cleanup is best-effort; the old item is untouched either way
         }
@@ -360,7 +361,7 @@ export class ItemOperations {
           if (!changes) continue
           const result = await this.applyDocumentChange(id, changes, { knownToExist: true })
           if (result === 'applied') {
-            this.deps.markDocumentDirty(id)
+            await this.deps.markDocumentDirty(id)
             const updatedItem = await this.deps.docStore.getAutomergeItem(id)
             this.deps.eventHub.emit({ type: 'itemUpdated', id, item: updatedItem })
           }

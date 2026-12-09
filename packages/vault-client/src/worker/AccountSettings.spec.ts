@@ -43,7 +43,7 @@ describe('AccountSettings', () => {
   let docStore: AutomergeDocStore
   let indexManager: ReturnType<typeof createIndexManager>
   let emit: ReturnType<typeof vi.fn>
-  let markDocumentDirty: ReturnType<typeof vi.fn<(itemId: ItemId) => void>>
+  let markDocumentDirty: ReturnType<typeof vi.fn<(itemId: ItemId) => Promise<void>>>
 
   function createSettings(options: { legacySettings?: LegacySettingsSource; local?: VaultMetadata } = {}) {
     indexManager = createIndexManager(options.local)
@@ -75,7 +75,7 @@ describe('AccountSettings', () => {
     accountId = `account-${accountCounter}`
     docStore = createTestDocStore(new Repo())
     emit = vi.fn()
-    markDocumentDirty = vi.fn<(itemId: ItemId) => void>()
+    markDocumentDirty = vi.fn<(itemId: ItemId) => Promise<void>>().mockResolvedValue(undefined)
   })
 
   it('uses a fixed ID derived from the account', () => {

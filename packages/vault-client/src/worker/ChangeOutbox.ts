@@ -177,9 +177,13 @@ export class ChangeOutbox {
     await this.markAll([itemId])
   }
 
-  /** Gives each item a new mark, keeping when an existing one first had changes waiting */
+  /**
+   * Gives each item a new mark, keeping when an existing one first had changes waiting. It writes
+   * while the session shuts down too: an edit can still land then, and its doc is stored as the Repo
+   * stops. Once the database has closed, the write rejects.
+   */
   async markAll(itemIds: ItemId[]): Promise<void> {
-    if (itemIds.length === 0 || this.deps.session.isShutdown) return
+    if (itemIds.length === 0) return
     const now = this.now()
     await this.deps.db.update<PendingMark>(SYNC_LOG_STORES.outbox, itemIds, (current, key) => ({
       ...current,

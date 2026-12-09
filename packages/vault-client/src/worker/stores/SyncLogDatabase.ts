@@ -30,6 +30,11 @@ const KEY_PATHS: Record<SyncLogStoreName, string> = {
  */
 export class SyncLogDatabase {
   private dbPromise: Promise<IDBDatabase> | null = null
+  /**
+   * Set by `close`, after which every request rejects. Opening again would recreate the database,
+   * after a data clear that runs once the engine has stopped.
+   */
+  private isClosed = false
 
   constructor(private readonly accountId: string) {}
 
@@ -44,6 +49,9 @@ export class SyncLogDatabase {
   }
 
   private open(): Promise<IDBDatabase> {
+    if (this.isClosed) {
+      return Promise.reject(new Error('The sync log database is closed'))
+    }
     this.dbPromise ??= new Promise<IDBDatabase>((resolve, reject) => {
       const request = indexedDB.open(getSyncLogDatabaseName(this.accountId), DB_VERSION)
       request.onupgradeneeded = () => {
@@ -163,7 +171,9 @@ export class SyncLogDatabase {
     })
   }
 
+  /** Closes the connection for good: requests after this reject */
   async close(): Promise<void> {
+    this.isClosed = true
     const opening = this.dbPromise
     this.dbPromise = null
     if (!opening) return

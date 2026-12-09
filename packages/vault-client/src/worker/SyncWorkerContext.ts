@@ -52,6 +52,7 @@ import { DSK_KEY, openLocalStorage, type LocalStorage } from './localEncryption/
 import { LocalCipher, LocalDataUnreadableError, LocalKeyUnavailableError } from './localEncryption/LocalCipher'
 import type { KeyProvider, LocalKeyWrapper } from '../keys/Keyring'
 import { createLogger } from '../utils/logger'
+import { isQuotaError } from '../utils/storageQuota'
 import type { RetrySaveResult } from './syncProtocol'
 import type { SyncDiagnostics, UnpushedChanges, UnsyncedChanges } from '../shared/types'
 
@@ -541,9 +542,16 @@ export class SyncWorkerContext {
       snapshotDue: () => orchestrator.onSnapshotDue(),
       pollNow: () => orchestrator.pollNow(),
       activity: () => orchestrator.onActivity(),
-      edited: itemId => {
-        fireAndForget(changeOutbox.mark(itemId), 'SyncWorkerContext:markPending')
+      edited: async itemId => {
+        // Recorded first, so that once storage has room, `retrySave` writes a mark that failed here
         storageRecoveryService.recordEdit(itemId)
+        try {
+          await changeOutbox.mark(itemId)
+        } catch (error) {
+          // A full disk is reported to the user, and the edit stands in memory until `retrySave`
+          if (!isQuotaError(error)) throw error
+          log.warn(`Failed to mark ${itemId} pending while storage is full`, error)
+        }
       },
       localChangesFound: itemId => fireAndForget(changeOutbox.mark(itemId), 'SyncWorkerContext:markPending'),
       localDataMissing: itemId => itemReconciler.reconcile(itemId, { fetch: true }),

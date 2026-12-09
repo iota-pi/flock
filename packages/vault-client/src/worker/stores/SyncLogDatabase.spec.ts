@@ -101,4 +101,15 @@ describe('SyncLogDatabase', () => {
     const names = (await indexedDB.databases()).map(db => db.name)
     expect(names).not.toContain(getSyncLogDatabaseName('account-1'))
   })
+
+  it('rejects requests once closed, rather than recreating a database cleanup deleted', async () => {
+    await database.put(SYNC_LOG_STORES.outbox, { itemId: 'item-1', tick: 1 })
+    await database.close()
+    await clearSyncLogStorage('account-1')
+
+    await expect(database.put(SYNC_LOG_STORES.outbox, { itemId: 'item-2', tick: 2 })).rejects.toThrow('closed')
+    await expect(database.getAll(SYNC_LOG_STORES.outbox)).rejects.toThrow('closed')
+    const names = (await indexedDB.databases()).map(db => db.name)
+    expect(names).not.toContain(getSyncLogDatabaseName('account-1'))
+  })
 })
