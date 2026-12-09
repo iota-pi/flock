@@ -16,7 +16,8 @@ export interface AccountSettingsDeps {
   docStore: AutomergeDocStore
   indexManager: AutomergeIndexManager
   eventHub: ClientEventHub
-  markDocumentDirty: (itemId: ItemId) => void
+  /** Marks the item pending, resolving once the mark is stored, or rejecting if it can't be */
+  markDocumentDirty: (itemId: ItemId) => Promise<void>
   syncedKeys?: readonly string[]
   legacySettings?: LegacySettingsSource
   withAuth: LegacySettingsContext['withAuth']
@@ -206,7 +207,7 @@ export class AccountSettings {
     }
 
     await this.deps.indexManager.addItemIds([this.docId])
-    this.deps.markDocumentDirty(this.docId)
+    await this.deps.markDocumentDirty(this.docId)
     this.settings = await this.readSettings()
     this.emit()
   }

@@ -45,7 +45,7 @@ describe('ItemOperations', () => {
     changeDocumentMock = vi.fn()
     addItemIdsMock = vi.fn()
     removeItemIdsMock = vi.fn().mockResolvedValue(undefined)
-    markDocumentDirtyMock = vi.fn()
+    markDocumentDirtyMock = vi.fn().mockResolvedValue(undefined)
     getAutomergeItemMock = vi.fn()
     flushToStorageMock = vi.fn().mockResolvedValue(undefined)
 

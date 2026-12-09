@@ -83,6 +83,16 @@ describe('ChangeOutbox', () => {
     expect(onMarked).toHaveBeenCalledTimes(1)
   })
 
+  // An edit can land while the engine stops, and the Repo stores its doc as it closes
+  it('marks an item while the session shuts down, and rejects once the database has closed', async () => {
+    session.markShutdown()
+    await outbox.mark(ITEM)
+    expect(await outbox.listPending()).toEqual([ITEM])
+
+    await db.close()
+    await expect(outbox.mark('item-2' as ItemId)).rejects.toThrow('closed')
+  })
+
   describe('mark age', () => {
     it('keeps when an item first had changes waiting, however often it is marked again', async () => {
       await outbox.mark(ITEM)
