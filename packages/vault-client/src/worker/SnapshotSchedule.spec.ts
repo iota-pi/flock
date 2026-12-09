@@ -46,6 +46,18 @@ describe('SnapshotSchedule', () => {
     expect(onDueChanged).toHaveBeenCalledTimes(2)
   })
 
+  it('marks a rewrite\'s items dirty, each with a new tick, due now, telling the orchestrator once', () => {
+    schedule.markItemDirty('item-1' as ItemId)
+    onDueChanged.mockClear()
+
+    schedule.markItemsDirtyNow(['item-1', 'item-2'] as ItemId[])
+
+    expect(state.getDirtyTick('item-1' as ItemId)).toBe(2)
+    expect(state.getDirtyTick('item-2' as ItemId)).toBe(3)
+    expect(schedule.isDue()).toBe(true)
+    expect(onDueChanged).toHaveBeenCalledTimes(1)
+  })
+
   it('queues a snapshot-only item, flagged dirty, and makes it due now', () => {
     schedule.markSnapshotOnly('item-1' as ItemId)
 

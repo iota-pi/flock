@@ -28,7 +28,7 @@ describe('SyncPoller', () => {
   let apiClient: { pollLog: AnyMock }
   let runManifestPhase: AnyMock
   let snapshots: { pushDue: AnyMock }
-  let rewrites: { runDue: AnyMock; onPollStopped: AnyMock }
+  let rewrites: { beforeSnapshotPhase: AnyMock; runDue: AnyMock; onPollStopped: AnyMock }
   let exchange: LogExchange
   let poller: SyncPoller
 
@@ -46,7 +46,7 @@ describe('SyncPoller', () => {
     apiClient = { pollLog: vi.fn().mockResolvedValue(response()) }
     runManifestPhase = vi.fn().mockResolvedValue(null)
     snapshots = { pushDue: vi.fn().mockResolvedValue({ persisted: 0, total: 0, success: true }) }
-    rewrites = { runDue: vi.fn().mockResolvedValue(undefined), onPollStopped: vi.fn() }
+    rewrites = { beforeSnapshotPhase: vi.fn(), runDue: vi.fn(), onPollStopped: vi.fn() }
     exchange = createLogExchange({
       accountId: 'account-1',
       session,
@@ -85,8 +85,9 @@ describe('SyncPoller', () => {
       return null
     })
     reconciler.runDue.mockImplementation(async () => { order.push('heal') })
+    rewrites.beforeSnapshotPhase.mockImplementation(() => { order.push('snapshot phase starts') })
     snapshots.pushDue.mockImplementation(async () => { order.push('snapshots') })
-    rewrites.runDue.mockImplementation(async () => { order.push('rewrites') })
+    rewrites.runDue.mockImplementation(() => { order.push('rewrites') })
 
     expect(await poller.executePoll()).toBe('success')
 
@@ -97,6 +98,7 @@ describe('SyncPoller', () => {
       'pollLog',
       'manifest afterRead',
       'heal',
+      'snapshot phase starts',
       'snapshots',
       'rewrites',
     ])
@@ -112,7 +114,6 @@ describe('SyncPoller', () => {
     await poller.executePoll(controller.signal)
 
     expect(snapshots.pushDue).toHaveBeenCalledWith(controller.signal)
-    expect(rewrites.runDue).toHaveBeenCalledWith(controller.signal)
   })
 
   it('runs the manifest phases with the poll signal, so aborting the poll aborts them', async () => {
@@ -157,7 +158,6 @@ describe('SyncPoller', () => {
       ['processing the page', () => puller.process],
       ['healing', () => reconciler.runDue],
       ['uploading snapshots', () => snapshots.pushDue],
-      ['rewriting snapshots', () => rewrites.runDue],
     ])('%s failing', async (_name, getStep) => {
       getStep().mockRejectedValue(new Error('failed'))
 
@@ -182,13 +182,6 @@ describe('SyncPoller', () => {
     // So an expired session pauses snapshot uploads with polling, rather than leaving them to retry alone
     it('reports an auth failure while uploading snapshots apart', async () => {
       snapshots.pushDue.mockRejectedValue({ data: { httpStatus: 401, code: 'UNAUTHORIZED' }, message: 'UNAUTHORIZED' })
-
-      expect(await poller.executePoll()).toBe('auth-failure')
-    })
-
-    // So an expired session pauses rewrites with polling too
-    it('reports an auth failure while rewriting snapshots apart', async () => {
-      rewrites.runDue.mockRejectedValue({ data: { httpStatus: 401, code: 'UNAUTHORIZED' }, message: 'UNAUTHORIZED' })
 
       expect(await poller.executePoll()).toBe('auth-failure')
     })

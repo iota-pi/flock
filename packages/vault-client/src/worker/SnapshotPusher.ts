@@ -21,17 +21,18 @@ import type { SyncSessionState } from './SyncSessionState'
 
 const log = createLogger('SnapshotPusher')
 
-/** A snapshot to upload. `tick` is the dirty tick it was built at, when it was built for a dirty item. */
+/** A snapshot to upload, with the dirty tick it was built at */
 export interface UploadableSnapshot {
   snapshot: VaultSnapshotInput
-  tick?: number
+  tick: number
   heads?: string[]
 }
 
-/** A snapshot the server stored, with the heads it holds */
+/** A snapshot the server stored, with the heads it holds and the dirty tick it was built at */
 export interface StoredSnapshotDetails {
   itemId: ItemId
   heads: string[] | undefined
+  tick: number
 }
 
 export interface SnapshotPusherOptions {
@@ -57,6 +58,11 @@ export interface SnapshotPusherOptions {
   storeDocs: (itemIds: ItemId[]) => Promise<void>
   /** Called with each snapshot the server stored */
   onSnapshotStored: (details: StoredSnapshotDetails) => void
+  /**
+   * Called when an item leaves the queue with no snapshot stored, with why: it's oversized, or it
+   * has failed enough times in a row to be quarantined
+   */
+  onSnapshotAbandoned?: (itemId: ItemId, reason: string) => void
   recoveryManager: RecoveryManager
   apiClient: SyncApiClient
   eventHub: ClientEventHub
@@ -78,30 +84,6 @@ export interface SnapshotPusherOptions {
 /** A push's result, and whether every batch in it was sent and accepted */
 export interface SnapshotPushOutcome extends SnapshotPushResult {
   success: boolean
-}
-
-/** What became of one item in `uploadItems` */
-export type ItemUploadResult =
-  | { type: 'stored' }
-  /** Over the size limit, and quarantined as oversized (once). Retrying won't help. */
-  | { type: 'oversized'; sizeBytes: number }
-  /**
-   * Its build or upload failed, which counts towards quarantining it. `quarantined` says this failure
-   * reached the limit, so the item is now quarantined.
-   */
-  | { type: 'failed'; stage: 'build' | 'upload'; reason?: string; quarantined: boolean }
-  /** Not built: its doc or the vault isn't ready, or it still waits for the log. Counts no failure. */
-  | { type: 'waiting'; reason: 'not-ready' | 'deferred' }
-
-export interface UploadItemsOptions {
-  signal: AbortSignal
-  /**
-   * Builds and uploads items that aren't dirty too, as a rewrite does. Otherwise they're skipped: an
-   * item that is no longer dirty has been uploaded already.
-   */
-  includeClean?: boolean
-  /** Called once for each item the run settles. A skipped item, or one a failed request left, gets none. */
-  onItemResult?: (itemId: ItemId, result: ItemUploadResult) => void
 }
 
 /**
@@ -131,7 +113,8 @@ export class SnapshotsRefusedError extends Error {
  * Uploads the dirty items' snapshots (`ItemSyncState`) when `SnapshotSchedule` says they're due. Uploads run as the last phase of each
  * poll (`pushDue`), so they share the poll's online state, abort, auth handling and
  * backoff. `uploadItems` is the one per-item pipeline (build after push, size limit, batching,
- * failure counting and quarantine), which `SnapshotRewriter` runs too.
+ * failure counting and quarantine). `SnapshotRewriter` rewrites by marking items dirty, so its
+ * snapshots go through it too.
  */
 export class SnapshotPusher {
   private readonly maxPayloadBytes: number
@@ -194,14 +177,12 @@ export class SnapshotPusher {
   }
 
   /**
-   * Builds and uploads the items' snapshots: the one pipeline that both the snapshot phase and the
-   * rewrite phase run. Each item is built only through `buildAfterPush`, which pushes it to the log
-   * first if it holds changes the log lacks (S1). Throws if a request fails (sync rule 4), and `SnapshotsRefusedError` if
-   * the server turns an upload away for the quota, deferring every outbound write (`OutboundQuota.defer`);
-   * the items not yet settled then get no result.
+   * Builds and uploads the dirty items' snapshots, skipping any no longer dirty. Each item is built
+   * only through `buildAfterPush`, which pushes it to the log first if it holds changes the log lacks
+   * (S1). Throws if a request fails (sync rule 4), and `SnapshotsRefusedError` if the server turns an
+   * upload away for the quota, deferring every outbound write (`OutboundQuota.defer`).
    */
-  async uploadItems(itemIds: ItemId[], options: UploadItemsOptions): Promise<SnapshotPushOutcome> {
-    const { signal } = options
+  private async uploadItems(itemIds: ItemId[], signal: AbortSignal): Promise<SnapshotPushOutcome> {
     let persisted = 0
     let total = 0
     let success = true
@@ -213,7 +194,7 @@ export class SnapshotPusher {
       const batch = accumulator.drain()
       total += batch.length
       checkAlive(signal, () => this.deps.session.isOperational)
-      const result = await this.flushBatch(batch, options)
+      const result = await this.flushBatch(batch, signal)
       persisted += result.persisted
       if (!result.success) {
         success = false
@@ -222,7 +203,7 @@ export class SnapshotPusher {
 
     for (const itemId of itemIds) {
       checkAlive(signal, () => this.deps.session.isOperational)
-      const prepared = await this.prepareItemForPush(itemId, options)
+      const prepared = await this.prepareItemForPush(itemId, signal)
       if (prepared.type === 'fail') {
         success = false
       }
@@ -255,7 +236,7 @@ export class SnapshotPusher {
 
     let result: SnapshotPushOutcome
     try {
-      result = await this.uploadItems(dirtyItemIds, { signal })
+      result = await this.uploadItems(dirtyItemIds, signal)
     } catch (error) {
       if (error instanceof SnapshotsRefusedError) {
         log.warn('The server turned snapshots away; uploading them later', error.cause)
@@ -270,14 +251,14 @@ export class SnapshotPusher {
     return result
   }
 
-  /** Counts a failure, quarantining the item once they reach the limit. Returns whether it did. */
+  /** Counts a failure, quarantining the item once they reach the limit */
   private async handleSnapshotFailure(
     itemId: ItemId,
-    tick: number | undefined,
+    tick: number,
     failureType: 'build' | 'upload',
     reason?: string,
-  ): Promise<boolean> {
-    if (!this.consecutiveFailures.recordFailure(itemId)) return false
+  ): Promise<void> {
+    if (!this.consecutiveFailures.recordFailure(itemId)) return
 
     const detailedReason =
       reason ||
@@ -285,8 +266,9 @@ export class SnapshotPusher {
     log.error(
       `Item ${itemId} reached max consecutive snapshot ${failureType} failures (${MAX_CONSECUTIVE_SNAPSHOT_FAILURES}). Reason: ${detailedReason}. Moving to manual recovery.`,
     )
-    // An item built while clean (by a rewrite) has no tick, and nothing to take out of the queue
-    if (tick !== undefined) this.deps.state.clearDirty(itemId, tick)
+    if (this.deps.state.clearDirty(itemId, tick)) {
+      this.deps.onSnapshotAbandoned?.(itemId, `Snapshot ${failureType} for item ${itemId} failed: ${detailedReason}`)
+    }
 
     this.deps.eventHub.emit({
       type: 'snapshotFailed',
@@ -303,12 +285,15 @@ export class SnapshotPusher {
     } catch (recoveryError) {
       log.error('Failed to record manual recovery entry', recoveryError)
     }
-    return true
   }
 
   private async handleOversizedItem(itemId: ItemId, snapshotSize: number): Promise<void> {
     // Unconditionally, and with its flag, to avoid infinite retry loops while it's quarantined
     this.deps.state.clearDirty(itemId)
+    this.deps.onSnapshotAbandoned?.(
+      itemId,
+      `The snapshot of item ${itemId} (${Math.round(snapshotSize / 1024)} KB) exceeds the ${MAX_ITEM_SIZE_KB} KB limit`,
+    )
     if (this.oversizedItems.has(itemId)) return
     this.oversizedItems.add(itemId)
     // An earlier session quarantined it, and gave the warning then
@@ -347,11 +332,10 @@ export class SnapshotPusher {
     this.oversizedItems.delete(itemId)
   }
 
-  private async prepareItemForPush(itemId: ItemId, options: UploadItemsOptions): Promise<ItemPreparationResult> {
-    const { signal, onItemResult } = options
-    // A dirty item's tick goes with its snapshot even in a rewrite, since the build holds its pending edits
+  private async prepareItemForPush(itemId: ItemId, signal: AbortSignal): Promise<ItemPreparationResult> {
+    // The tick goes with its snapshot, so the upload clears the item only if no edit has marked it since
     const tick = this.deps.state.getDirtyTick(itemId)
-    if (tick === undefined && !options.includeClean) {
+    if (tick === undefined) {
       return { type: 'skip' }
     }
 
@@ -359,13 +343,11 @@ export class SnapshotPusher {
     const buildResult = await buildAfterPush(this.deps.builder, this.deps.pushToLog, itemId, signal)
 
     if (buildResult.type === 'not-ready' || buildResult.type === 'deferred') {
-      onItemResult?.(itemId, { type: 'waiting', reason: buildResult.type })
       return { type: 'fail' }
     }
 
     if (buildResult.type === 'error') {
-      const quarantined = await this.handleSnapshotFailure(itemId, tick, 'build', buildResult.reason)
-      onItemResult?.(itemId, { type: 'failed', stage: 'build', reason: buildResult.reason, quarantined })
+      await this.handleSnapshotFailure(itemId, tick, 'build', buildResult.reason)
       return { type: 'fail' }
     }
 
@@ -390,7 +372,6 @@ export class SnapshotPusher {
 
     if (snapshotSize > this.maxPayloadBytes) {
       await this.handleOversizedItem(itemId, snapshotSize)
-      onItemResult?.(itemId, { type: 'oversized', sizeBytes: snapshotSize })
       return { type: 'skip' }
     }
 
@@ -409,7 +390,7 @@ export class SnapshotPusher {
       const { itemId } = item.snapshot
       this.consecutiveFailures.reset(itemId)
       this.recordSnapshotSuccess(itemId, item.tick, versions.get(itemId))
-      this.deps.onSnapshotStored({ itemId, heads: item.heads })
+      this.deps.onSnapshotStored({ itemId, heads: item.heads, tick: item.tick })
       fireAndForget(
         this.deps.recoveryManager.unquarantine(item.snapshot.itemId),
         'SnapshotPusher:unquarantine',
@@ -417,12 +398,9 @@ export class SnapshotPusher {
     }
   }
 
-  /**
-   * The item leaves the queue if its tick hasn't moved, and its base version rises to the stored one.
-   * Without a tick, the item stays dirty: the snapshot wasn't built for its pending edits.
-   */
-  private recordSnapshotSuccess(itemId: ItemId, tick: number | undefined, version: number | undefined): void {
-    if (tick !== undefined) this.deps.state.clearDirty(itemId, tick)
+  /** The item leaves the queue if its tick hasn't moved, and its base version rises to the stored one */
+  private recordSnapshotSuccess(itemId: ItemId, tick: number, version: number | undefined): void {
+    this.deps.state.clearDirty(itemId, tick)
     if (version !== undefined) this.deps.state.raiseBaseVersion(itemId, version)
   }
 
@@ -432,9 +410,8 @@ export class SnapshotPusher {
    */
   private async flushBatch(
     batch: UploadableSnapshot[],
-    options: UploadItemsOptions,
+    signal: AbortSignal,
   ): Promise<{ success: boolean; persisted: number }> {
-    const { signal, onItemResult } = options
     try {
       await this.deps.storeDocs(batch.map(item => item.snapshot.itemId))
     } catch (error) {
@@ -444,7 +421,7 @@ export class SnapshotPusher {
     }
 
     // The server stores each snapshot on its own, so a response can store some and reject others
-    let result: { success: boolean; persisted: number; stored: UploadableSnapshot[]; rejected: UploadableSnapshot[] }
+    let result: { success: boolean; persisted: number; rejected: UploadableSnapshot[] }
     try {
       const response = await this.deps.apiClient.putSnapshots(
         { account: this.deps.accountId, snapshots: batch.map(item => item.snapshot) },
@@ -456,13 +433,12 @@ export class SnapshotPusher {
       result = {
         success: response.success && response.persisted === batch.length,
         persisted: response.persisted,
-        stored,
         rejected: batch.filter(item => !versions.has(item.snapshot.itemId)),
       }
     } catch (error) {
       if (signal.aborted || isAbortError(error)) throw error
       if (classifySyncError(error).status === 429) {
-        // One deferral for every outbound write: pushes and both phases' uploads wait it out
+        // One deferral for every outbound write: pushes and uploads wait it out
         this.deps.session.outboundQuota.defer()
         this.deps.schedule.retryNextPoll()
         throw new SnapshotsRefusedError(error)
@@ -470,15 +446,11 @@ export class SnapshotPusher {
       // `SyncApiClient` has already turned auth errors it couldn't recover from into `AuthExpiredError`
       if (isRequestFailure(error)) throw error
       log.warn('The server rejected a snapshot batch', error)
-      result = { success: false, persisted: 0, stored: [], rejected: batch }
+      result = { success: false, persisted: 0, rejected: batch }
     }
 
-    for (const item of result.stored) {
-      onItemResult?.(item.snapshot.itemId, { type: 'stored' })
-    }
     for (const item of result.rejected) {
-      const quarantined = await this.handleSnapshotFailure(item.snapshot.itemId, item.tick, 'upload')
-      onItemResult?.(item.snapshot.itemId, { type: 'failed', stage: 'upload', quarantined })
+      await this.handleSnapshotFailure(item.snapshot.itemId, item.tick, 'upload')
     }
     return { success: result.success, persisted: result.persisted }
   }
