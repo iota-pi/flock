@@ -28,8 +28,8 @@ export interface SyncPollerDeps {
   runManifestPhase: (stage: ManifestStage, signal: AbortSignal) => Promise<ManifestPhaseResult | null>
   /** Uploads the snapshots that are due, throwing if a request fails */
   snapshots: Pick<SnapshotPusher, 'pushDue'>
-  /** Uploads the queued snapshot rewrites, throwing if a request fails */
-  rewrites: Pick<SnapshotRewriter, 'runDue' | 'onPollStopped'>
+  /** Settles the snapshot rewrite's items once the snapshot phase has run */
+  rewrites: Pick<SnapshotRewriter, 'beforeSnapshotPhase' | 'runDue' | 'onPollStopped'>
 }
 
 export class SyncPoller {
@@ -42,7 +42,7 @@ export class SyncPoller {
   /**
    * Runs the manifest sync that must come before reading the log, such as catching up, then pushes
    * pending changes and reads the log, then runs any other manifest sync that is asked for
-   * or due, then heals parked rows, uploads the snapshots that are due and runs any queued snapshot rewrites,
+   * or due, then heals parked rows, uploads the snapshots that are due (a rewrite's among them) and settles the rewrite's items,
    * after the pushes that must precede them (S1). Aborting `signal` cancels the poll, which then reports `'no-poll'`. Polls go
    * through the untracked client, so they don't show as activity in the sync status.
    */
@@ -59,8 +59,9 @@ export class SyncPoller {
 
       await this.deps.runManifestPhase('afterRead', signal)
       await this.deps.reconciler.runDue(signal)
+      this.deps.rewrites.beforeSnapshotPhase()
       await this.deps.snapshots.pushDue(signal)
-      await this.deps.rewrites.runDue(signal)
+      this.deps.rewrites.runDue()
       return 'success'
     } catch (error) {
       // A rewrite's callers hear of it now, rather than waiting out the backoff

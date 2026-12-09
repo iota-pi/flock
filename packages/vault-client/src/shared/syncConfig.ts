@@ -98,8 +98,6 @@ export const SYNC_BATCH_SIZES = {
   logPushRows: MAX_LOG_PUSH_ROWS,
   /** Most ciphertext characters in one push, leaving room under `MAX_LOG_PUSH_BYTES` for the rest of each row */
   logPushChars: 3 * 1024 * 1024,
-  /** Number of snapshots to re-encrypt and upload per batch */
-  reencryptChunk: 10,
   /** Maximum number of pending item updates to buffer before flushing to store */
   itemUpdateBatchMax: 50,
   /** Number of remote snapshots to fetch per request when hydrating the manifest */

@@ -409,6 +409,17 @@ export class SyncWorkerContext {
 
     const pushToLog = (itemIds: ItemId[], signal: AbortSignal) => changeOutbox.pushItems(itemIds, signal)
 
+    const snapshotRewriter = new SnapshotRewriter({
+      schedule: snapshotSchedule,
+      state: itemSyncState,
+      indexManager,
+      apiClient: this.apiClient,
+      session,
+      catchUp: puller,
+      runPollNow: () => signals.raise.pollNow(),
+      onStage: stage => this.clientEventHub.emit({ type: 'reencryptStage', stage }),
+    })
+
     const snapshotPusher = new SnapshotPusher({
       accountId,
       session,
@@ -417,23 +428,17 @@ export class SyncWorkerContext {
       builder: snapshotBuilder,
       pushToLog,
       storeDocs: itemIds => docStore.flushToStorage(itemIds),
-      onSnapshotStored: details => itemSyncState.confirmSnapshotOnly(details.itemId, details.heads),
+      onSnapshotStored: details => {
+        itemSyncState.confirmSnapshotOnly(details.itemId, details.heads)
+        snapshotRewriter.onSnapshotStored(details)
+      },
+      onSnapshotAbandoned: (itemId, reason) => snapshotRewriter.onSnapshotAbandoned(itemId, reason),
       eventHub: clientEventHub,
       recoveryManager,
       apiClient: this.apiClient,
       runPollNow: () => signals.raise.pollNow(),
       isCaughtUp: () => puller.isCaughtUp,
       hasPendingMarks: async () => (await changeOutbox.listPending()).length > 0,
-    })
-
-    const snapshotRewriter = new SnapshotRewriter({
-      uploader: snapshotPusher,
-      indexManager,
-      apiClient: this.apiClient,
-      session,
-      catchUp: puller,
-      runPollNow: () => signals.raise.pollNow(),
-      onStage: stage => this.clientEventHub.emit({ type: 'reencryptStage', stage }),
     })
 
     const dataVersionTracker = new DataVersionTracker({

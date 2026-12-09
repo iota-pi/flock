@@ -55,6 +55,16 @@ export class SnapshotSchedule {
     this.deps.onDueChanged?.()
   }
 
+  /** Queues every one of the items and makes them due now, as a rewrite does */
+  markItemsDirtyNow(itemIds: Iterable<ItemId>): void {
+    if (this.deps.session.isShutdown) return
+    for (const itemId of itemIds) {
+      if (itemId) this.deps.state.markDirty(itemId)
+    }
+    this.apply({ type: 'marked', delayMs: 0 })
+    this.deps.onDueChanged?.()
+  }
+
   /**
    * Records that only a snapshot can deliver the item's changes (`ItemSyncState.setSnapshotOnly`,
    * which queues it) and makes that snapshot due now, without debouncing, so the item's full state

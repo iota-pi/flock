@@ -1,4 +1,5 @@
 import { MAX_INCREMENTAL_MESSAGE_BYTES, type ItemId } from '@vault/shared'
+import { generateVaultKey } from '../keys/crypto'
 import type { Keyring } from '../keys/Keyring'
 import { SYNC_TIMEOUTS } from '../shared/syncConfig'
 import { SYNC_LOG_STORES } from '../shared/syncLogStorage'
@@ -1231,6 +1232,40 @@ describe('sync log', () => {
       await a.poll()
 
       expect(await run).toEqual({ succeeded: [itemId], failed: [] })
+    })
+
+    it('finishes a rewrite after a reload mid-pass, with every snapshot under the new key', async () => {
+      const a = await startDevice('device-a')
+      const itemIds: ItemId[] = []
+      for (let i = 0; i < 3; i += 1) {
+        itemIds.push(await a.create(`item-${i}`, { title: `item ${i}` }))
+      }
+      await a.sync()
+      expect(itemIds.map(id => server.items.get(id)?.snapshot?.kver)).toEqual(['2', '2', '2'])
+
+      // Rotate the key, as `reencryptAllItems` does before asking for the rewrite
+      keys.addKey('3', await generateVaultKey())
+      keys.setActiveVersion('3')
+
+      // The rewrite's upload is lost with the connection, and the page reloads before it's retried
+      const putSnapshots = server.putSnapshots.bind(server)
+      vi.spyOn(server, 'putSnapshots').mockImplementationOnce(input => {
+        server.isDown = true
+        return putSnapshots(input)
+      })
+      await expect(a.services.snapshotRewriter.request()).rejects.toThrow()
+      server.isDown = false
+      await a.restart()
+
+      // Syncing uploads what's dirty without waiting out the restored items' delay
+      await a.sync()
+
+      expect(itemIds.map(id => server.items.get(id)?.snapshot?.kver)).toEqual(['3', '3', '3'])
+      const c = await startDevice('device-c')
+      await c.sync()
+      for (const [i, itemId] of itemIds.entries()) {
+        expect((await c.read(itemId))?.title).toBe(`item ${i}`)
+      }
     })
 
     it('heals a rewrite that replaced another device\'s snapshot', async () => {

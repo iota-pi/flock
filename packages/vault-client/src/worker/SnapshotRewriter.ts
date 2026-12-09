@@ -1,7 +1,7 @@
 import type { AutomergeIndexManager } from './docStore/AutomergeIndexManager'
 import type { SyncApiClient } from './SyncApiClient'
 import { classifySyncError } from '../utils/errorClassifier'
-import { isClientOutdatedError, MAX_ITEM_SIZE_KB } from '@vault/shared'
+import { isClientOutdatedError } from '@vault/shared'
 import type { SyncLogPuller } from './SyncLogPuller'
 import { AbortError, checkAlive, isAbortError, untilAborted, withTimeout } from '../utils/abort'
 import { errorMessage } from '../utils/errorMessage'
@@ -9,20 +9,21 @@ import { fireAndForget } from '../utils/fireAndForget'
 import type { ItemId } from '@vault/shared'
 import type { ReencryptOptions, ReencryptResult, ReencryptStage } from '../shared/types'
 import { ReencryptionWaitError } from '../shared/reencryptionWaitError'
-import { SYNC_BATCH_SIZES } from '../shared/syncConfig'
 import { createLogger } from '../utils/logger'
 import type { SyncSessionState } from './SyncSessionState'
-import { MAX_CONSECUTIVE_SNAPSHOT_FAILURES, SnapshotsRefusedError, type ItemUploadResult, type SnapshotPusher } from './SnapshotPusher'
+import type { ItemSyncState } from './ItemSyncState'
+import type { SnapshotSchedule } from './SnapshotSchedule'
+import { MAX_CONSECUTIVE_SNAPSHOT_FAILURES, type StoredSnapshotDetails } from './SnapshotPusher'
 
 const log = createLogger('SnapshotRewriter')
 
 /**
- * How many times a pass builds and uploads an item before it gives up on it. It matches the failures
- * that quarantine an item, so an item that keeps failing is quarantined within the pass, and the cap
- * itself only stops an item that keeps waiting for the log.
+ * How many polls' snapshot phases a pass waits for an item before it reports the item failed. It
+ * matches the failures that quarantine an item, so an item that keeps failing is quarantined within
+ * the pass, and the bound itself only stops a caller waiting on an item that keeps waiting for the
+ * log or its doc. The item stays dirty, so a later poll still rewrites it.
  */
 export const MAX_REWRITE_ATTEMPTS = MAX_CONSECUTIVE_SNAPSHOT_FAILURES
-const REWRITE_CHUNK_SIZE = SYNC_BATCH_SIZES.reencryptChunk
 
 /** One call's options for `SnapshotRewriter.request` */
 export interface RewriteRequestOptions extends ReencryptOptions {
@@ -32,11 +33,10 @@ export interface RewriteRequestOptions extends ReencryptOptions {
 }
 
 export interface SnapshotRewriterOptions {
-  /**
-   * The snapshot pusher's per-item pipeline, which builds, uploads, records what the server stored
-   * and quarantines what keeps failing, as it does for the snapshot phase
-   */
-  uploader: Pick<SnapshotPusher, 'uploadItems'>
+  /** A rewrite marks every item dirty, due now, so the snapshot phase uploads it */
+  schedule: Pick<SnapshotSchedule, 'markItemsDirtyNow'>
+  /** Which items are still dirty, and the tick each was marked at. Saved at once, so a reload keeps the rewrite. */
+  state: Pick<ItemSyncState, 'getDirtyTick' | 'flushPendingSave'>
   indexManager: Pick<AutomergeIndexManager, 'listItemIds'>
   apiClient: Pick<SyncApiClient, 'getValidToken'>
   /**
@@ -55,11 +55,6 @@ export interface SnapshotRewriterOptions {
   onStage?: (stage: ReencryptStage | null) => void
 }
 
-interface QueuedItem {
-  itemId: ItemId
-  attempts: number
-}
-
 interface Waiter {
   resolve: (result: ReencryptResult) => void
   reject: (error: unknown) => void
@@ -69,39 +64,49 @@ interface Waiter {
 
 /** A rewrite of every item, and the callers waiting for it */
 interface Pass {
+  /** The items not yet rewritten, each with the dirty tick the pass marked it at */
+  pending: Map<ItemId, number>
+  /** Why the snapshot phase gave up on an item (oversized, or quarantined), until the pass settles it */
+  abandoned: Map<ItemId, string>
   result: ReencryptResult
   total: number
-  done: number
+  /** How many polls' snapshot phases have run for the pass */
+  polls: number
+  /** Whether this poll's snapshot phase started after the pass marked its items */
+  phaseStarted: boolean
   waiters: Set<Waiter>
-  /** Aborted when the pass is cancelled or replaced, stopping the chunk in flight */
-  controller: AbortController
 }
 
 /**
- * Rewrites every item's snapshot, re-encrypting it under the active data key. A request queues every
- * item and asks for a poll; the poll's rewrite phase (`runDue`, after the snapshot phase) builds and
- * uploads them, so rewrites share the poll's abort, auth pause and backoff (sync rule 4).
- * A request failure fails the poll and the callers waiting, and leaves the rest of the queue for the
- * next poll. A refusal for the account's storage quota (429) rejects the callers waiting but leaves
- * the poll's result alone, as in the snapshot phase, and the queue waits out the quota delay.
+ * Rewrites every item's snapshot, re-encrypting it under the active data key. A request marks every
+ * item dirty, due now, and asks for a poll, whose snapshot phase builds and uploads them as it does any
+ * dirty item. So a rewrite shares the poll's abort, auth pause and backoff (sync rule 4), its quota
+ * deferral, and its per-item pipeline, and since dirty flags are saved, a reload mid-pass still
+ * uploads what's left. Every build uses the key active then, so marking after a rotation is enough.
+ *
+ * The pass follows the items: one is rewritten once the server stores a snapshot built at or after the
+ * tick the pass marked it at, or once it leaves the queue without one for a reason other than failing
+ * (a manifest delete, where the server's tombstone holds nothing to re-encrypt). One the snapshot phase
+ * gave up on (oversized or quarantined) fails, as does one still dirty after `MAX_REWRITE_ATTEMPTS`
+ * polls. The poll's rewrite phase (`runDue`, after the snapshot phase) settles them, and the callers
+ * waiting once none is left.
  */
 export class SnapshotRewriter {
   /** One for each request or `prepare` waiting for catch-up, which `cancel` aborts */
   private readonly cancellers = new Set<AbortController>()
-  private queue: QueuedItem[] = []
   private pass: Pass | null = null
   private currentStage: ReencryptStage | null = null
 
   constructor(private readonly deps: SnapshotRewriterOptions) {}
 
-  /** What the rewrite is doing, or null when none is waiting or queued */
+  /** What the rewrite is doing, or null when none is waiting or under way */
   get stage(): ReencryptStage | null {
     return this.currentStage
   }
 
   /**
-   * Stops the rewrite: a request still waiting has changed nothing, and a pass in flight stops after
-   * the request it's making, leaving the rest unwritten. Every caller waiting is rejected.
+   * Stops the rewrite: a request still waiting has changed nothing, and every caller waiting is
+   * rejected. Items already marked stay dirty, so their snapshots still go up, as any dirty item's do.
    */
   cancel(): void {
     const error = new AbortError('Re-encryption cancelled')
@@ -110,11 +115,7 @@ export class SnapshotRewriter {
     }
     const pass = this.pass
     this.pass = null
-    this.queue = []
-    if (pass) {
-      pass.controller.abort(error)
-      this.rejectWaiters(pass, error)
-    }
+    if (pass) this.rejectWaiters(pass, error)
     this.setStage(null)
   }
 
@@ -132,9 +133,9 @@ export class SnapshotRewriter {
   }
 
   /**
-   * Rewrites every item, resolving with what was rewritten once the poll that does it has finished.
-   * A request made while another is under way starts the pass again over every item (a key may have
-   * rotated since), and both callers get its result.
+   * Rewrites every item, resolving with what was rewritten once the poll that settles the last item
+   * has finished. A request made while another is under way starts the pass again over every item (a
+   * key may have rotated since), and both callers get its result.
    */
   async request(options: RewriteRequestOptions = {}): Promise<ReencryptResult> {
     const { onProgress, signal } = options
@@ -194,87 +195,115 @@ export class SnapshotRewriter {
     })
   }
 
+  /** Called with each snapshot the server stored, whichever phase uploaded it */
+  onSnapshotStored({ itemId, tick }: StoredSnapshotDetails): void {
+    const pass = this.pass
+    const markedAt = pass?.pending.get(itemId)
+    // A snapshot built before the pass marked the item may hold the old key
+    if (!pass || markedAt === undefined || tick < markedAt) return
+    pass.pending.delete(itemId)
+    pass.abandoned.delete(itemId)
+    pass.result.succeeded.push(itemId)
+    this.reportProgress(pass)
+  }
+
+  /** Called when the snapshot phase gives up on an item, taking it out of the queue */
+  onSnapshotAbandoned(itemId: ItemId, reason: string): void {
+    if (this.pass?.pending.has(itemId)) this.pass.abandoned.set(itemId, reason)
+  }
+
   /**
-   * The poll's rewrite phase: uploads the queued items' snapshots. Skips the poll until the device
-   * has caught up, as the snapshot phase does. Throws if a request fails, rejecting the callers
-   * waiting, so the poll fails (sync rule 4) and the next one goes on with what's left.
+   * Called as a poll's snapshot phase starts. Only a poll whose snapshot phase started after the pass
+   * marked its items counts towards `MAX_REWRITE_ATTEMPTS`, not one already past it.
+   */
+  beforeSnapshotPhase(): void {
+    if (this.pass) this.pass.phaseStarted = true
+  }
+
+  /**
+   * The poll's rewrite phase, after the snapshot phase: settles the items that phase has finished
+   * with, and the callers waiting once none is left. Skips the poll until the device has caught up,
+   * as the snapshot phase does, since that phase uploaded nothing.
    *
    * The server turning uploads away for the account's quota (429) isn't the poll's failure, since
-   * pulls still work: the callers waiting are rejected, and the queue stays until the quota delay
-   * (`OutboundQuota`) is over, as the snapshot phase's dirty items do.
+   * pulls still work: the callers waiting are rejected, and the items stay dirty until the quota
+   * delay (`OutboundQuota`) is over, as any dirty item does.
    */
-  async runDue(signal: AbortSignal): Promise<void> {
-    while (this.pass && this.queue.length > 0) {
-      if (!this.deps.session.isOperational || !this.deps.catchUp.isCaughtUp) return
-      const pass = this.pass
-      if (this.deps.session.outboundQuota.isDeferred()) {
-        this.rejectWaiters(pass, quotaWaiterError())
-        return
+  runDue(): void {
+    const pass = this.pass
+    if (!pass) return
+    if (!this.deps.session.isOperational || !this.deps.catchUp.isCaughtUp) return
+    if (this.deps.session.outboundQuota.isDeferred()) {
+      this.rejectWaiters(pass, quotaWaiterError())
+      return
+    }
+
+    if (pass.phaseStarted) pass.polls += 1
+    pass.phaseStarted = false
+    for (const itemId of pass.pending.keys()) {
+      if (this.deps.state.getDirtyTick(itemId) !== undefined) continue
+      // It left the queue with no snapshot stored since the pass marked it
+      pass.pending.delete(itemId)
+      const reason = pass.abandoned.get(itemId)
+      if (reason === undefined) {
+        pass.result.succeeded.push(itemId)
+      } else {
+        log.error(reason)
+        pass.result.failed.push({ itemId, error: reason })
       }
-      try {
-        await this.runPass(pass, AbortSignal.any([signal, pass.controller.signal]))
-      } catch (error) {
-        // Cancelled or replaced, which isn't the poll's failure: a replacement runs next
-        if (this.pass !== pass && pass.controller.signal.aborted) continue
-        if (error instanceof SnapshotsRefusedError) {
-          log.warn('The server turned snapshots away; rewriting the rest later', error.cause)
-          this.rejectWaiters(pass, quotaWaiterError(error))
-          return
-        }
-        this.rejectWaiters(pass, waiterError(error))
-        throw error
+    }
+    if (pass.polls >= MAX_REWRITE_ATTEMPTS) {
+      for (const itemId of pass.pending.keys()) {
+        const error = `The snapshot of item ${itemId} is still waiting to upload after ${pass.polls} polls; a later poll will rewrite it`
+        log.warn(error)
+        pass.result.failed.push({ itemId, error })
       }
+      pass.pending.clear()
+    }
+
+    if (pass.pending.size === 0) {
+      this.finishPass(pass)
+    } else {
+      this.reportProgress(pass)
     }
   }
 
   /**
    * Called when a poll stops or fails, wherever it did: the callers waiting are rejected, as they'd
-   * otherwise wait out the backoff, and the queue stays for the next poll.
+   * otherwise wait out the backoff, and the items stay dirty for the next poll.
    */
   onPollStopped(error: unknown): void {
     if (this.pass) this.rejectWaiters(this.pass, waiterError(error))
   }
 
+  /**
+   * Marks every item dirty, due now, and saves the flags at once so a reload keeps them. The pass
+   * follows each item from the tick it was marked at.
+   */
   private startPass(itemIds: ItemId[]): Pass {
-    const previous = this.pass
-    previous?.controller.abort(new AbortError('Re-encryption restarted'))
+    this.deps.schedule.markItemsDirtyNow(itemIds)
+    this.deps.state.flushPendingSave()
+    const pending = new Map(itemIds.map(itemId => [itemId, this.deps.state.getDirtyTick(itemId) ?? 0]))
     const pass: Pass = {
+      pending,
+      abandoned: new Map(),
       result: { succeeded: [], failed: [] },
       total: itemIds.length,
-      done: 0,
-      waiters: previous?.waiters ?? new Set(),
-      controller: new AbortController(),
+      polls: 0,
+      phaseStarted: false,
+      waiters: this.pass?.waiters ?? new Set(),
     }
     this.pass = pass
-    this.queue = itemIds.map(itemId => ({ itemId, attempts: 0 }))
     if (itemIds.length > 0) this.setStage('reencrypting')
     return pass
   }
 
-  private async runPass(pass: Pass, signal: AbortSignal): Promise<void> {
-    while (this.pass === pass && this.queue.length > 0) {
-      checkAlive(signal, () => this.deps.session.isOperational, 'Re-encryption aborted')
-      const items = this.queue.splice(0, REWRITE_CHUNK_SIZE)
-      const handled = new Set<ItemId>()
-      try {
-        await this.processChunk(items, pass, handled, signal)
-      } catch (error) {
-        if (this.pass === pass) {
-          this.queue.unshift(...items.filter(item => !handled.has(item.itemId)))
-        }
-        throw error
-      }
-      // A replacement pass shares the waiters, which shouldn't see this pass's count
-      if (this.pass === pass) this.reportProgress(pass)
-    }
-    if (this.pass === pass) this.finishPass(pass)
-  }
-
   private finishPass(pass: Pass): void {
     this.reportProgress(pass)
-    this.pass = null
-    this.queue = []
-    this.setStage(null)
+    if (this.pass === pass) {
+      this.pass = null
+      this.setStage(null)
+    }
     for (const waiter of pass.waiters) {
       this.settle(waiter, () => waiter.resolve(pass.result))
     }
@@ -351,63 +380,12 @@ export class SnapshotRewriter {
     }
   }
 
-  /**
-   * Builds and uploads one chunk's snapshots through the snapshot pusher's pipeline. Each item it
-   * settles, or queues again for another attempt, goes in `handled`; a request failure throws,
-   * leaving the rest for the next poll.
-   */
-  private async processChunk(
-    items: QueuedItem[],
-    pass: Pass,
-    handled: Set<ItemId>,
-    signal: AbortSignal,
-  ): Promise<void> {
-    const byId = new Map(items.map(item => [item.itemId, item]))
-    await this.deps.uploader.uploadItems(items.map(item => item.itemId), {
-      signal,
-      includeClean: true,
-      onItemResult: (itemId, result) => {
-        const item = byId.get(itemId)
-        if (!item) return
-        handled.add(itemId)
-        this.recordResult(item, pass, result)
-      },
-    })
-  }
-
-  /**
-   * Records what became of an item, or queues it again. An item that's oversized or now quarantined
-   * goes in `failed` at once; one that failed or is waiting for the log gets another attempt, up to
-   * `MAX_REWRITE_ATTEMPTS`. Quarantining is the pipeline's, so an item that gives up while waiting
-   * for the log isn't quarantined, and a later rewrite can retry it.
-   */
-  private recordResult(item: QueuedItem, pass: Pass, result: ItemUploadResult): void {
-    if (result.type === 'stored') {
-      pass.result.succeeded.push(item.itemId)
-      pass.done += 1
-      return
-    }
-    item.attempts += 1
-    const terminal = result.type === 'oversized' || (result.type === 'failed' && result.quarantined)
-    if (!terminal && item.attempts < MAX_REWRITE_ATTEMPTS) {
-      if (this.pass === pass) this.queue.push(item)
-      return
-    }
-    pass.done += 1
-    const error = describeFailure(item.itemId, result, item.attempts)
-    pass.result.failed.push({ itemId: item.itemId, error })
-    if (result.type === 'waiting') {
-      log.warn(error)
-    } else {
-      log.error(error)
-    }
-  }
-
   /** Reports progress to every caller waiting on the pass */
   private reportProgress(pass: Pass): void {
+    const done = pass.result.succeeded.length + pass.result.failed.length
     for (const waiter of pass.waiters) {
       try {
-        waiter.onProgress?.(Math.min(pass.done, pass.total), pass.total)
+        waiter.onProgress?.(done, pass.total)
       } catch {
         // Ignore
       }
@@ -415,7 +393,7 @@ export class SnapshotRewriter {
   }
 }
 
-/** What the callers waiting see when a request fails the pass */
+/** What the callers waiting see when a poll fails or stops */
 function waiterError(error: unknown): unknown {
   if (isAbortError(error)) return error
   const classified = classifySyncError(error)
@@ -431,25 +409,8 @@ function waiterError(error: unknown): unknown {
 }
 
 /** What the callers waiting see when the server turns uploads away for the account's storage quota */
-function quotaWaiterError(cause?: unknown): Error {
+function quotaWaiterError(): Error {
   return new Error(
     'Re-encryption paused: the account has reached one of its quotas. It will go on once there is room.',
-    { cause },
   )
-}
-
-/** Why a pass gave up on an item, for its result and the log */
-function describeFailure(itemId: ItemId, result: Exclude<ItemUploadResult, { type: 'stored' }>, attempts: number): string {
-  switch (result.type) {
-    case 'oversized':
-      return `The snapshot of item ${itemId} (${Math.round(result.sizeBytes / 1024)} KB) exceeds the ${MAX_ITEM_SIZE_KB} KB limit`
-    case 'waiting':
-      return result.reason === 'deferred'
-        ? `The snapshot of item ${itemId} has to wait for the log`
-        : `Failed to build snapshot for item ${itemId}: document or vault was not ready`
-    case 'failed':
-      return result.stage === 'build'
-        ? `Failed to build snapshot for item ${itemId}${result.reason ? `: ${result.reason}` : ''}`
-        : `Failed to upload the snapshot of item ${itemId} after ${attempts} attempts`
-  }
 }
