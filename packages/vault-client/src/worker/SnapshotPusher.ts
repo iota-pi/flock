@@ -74,6 +74,8 @@ export interface SnapshotPusherOptions {
    * the same poll, so a flush with nothing dirty yet still has something to upload.
    */
   hasPendingMarks: () => Promise<boolean>
+  /** Ends a log quota delay on pushes (`ChangeOutbox.liftPushDeferral`), so a flush pushes pending marks */
+  liftPushDeferral: () => void
 }
 
 /** A push's result, and whether every batch in it was sent and accepted */
@@ -186,6 +188,7 @@ export class SnapshotPusher {
     }
     // The page may be closing, or the user asked: worth one more try past a quota deferral
     schedule.requestNow({ pastQuota: true })
+    this.deps.liftPushDeferral()
     const pushesBefore = this.pushes
     await this.deps.runPollNow()
     // Nothing became dirty, so the request mustn't make a later edit's snapshot due at once

@@ -1,3 +1,4 @@
+import type { Mock } from 'vitest'
 import type { ItemId } from '@vault/shared'
 import { SnapshotPusher, type SnapshotPusherOptions } from './SnapshotPusher'
 import { SnapshotSchedule } from './SnapshotSchedule'
@@ -162,6 +163,7 @@ describe('SnapshotPusher in a poll', () => {
     onDueChanged: () => void
     isCaughtUp: () => boolean
     hasPendingMarks: () => Promise<boolean>
+    liftPushDeferral: Mock<() => void>
   }
   let caughtUp: boolean
   let pendingMarks: boolean
@@ -202,6 +204,7 @@ describe('SnapshotPusher in a poll', () => {
       onDueChanged: () => onDueChanged(),
       isCaughtUp: () => caughtUp,
       hasPendingMarks: async () => pendingMarks,
+      liftPushDeferral: vi.fn(),
     }
 
     records = createMemoryItemRecords()
@@ -293,6 +296,8 @@ describe('SnapshotPusher in a poll', () => {
 
     expect(runPollNow).toHaveBeenCalledTimes(1)
     expect(dueInPoll).toBe(true)
+    // The page may be closing, so pushes get one more try past a log quota delay, as uploads do
+    expect(context.liftPushDeferral).toHaveBeenCalledTimes(1)
   })
 
   it("doesn't leave a flush's request due when the poll made nothing dirty", async () => {

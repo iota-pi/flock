@@ -94,6 +94,7 @@ function createUploader(deps: TestDeps): SnapshotPusher {
     runPollNow: vi.fn().mockResolvedValue(undefined),
     isCaughtUp: () => true,
     hasPendingMarks: vi.fn().mockResolvedValue(false),
+    liftPushDeferral: vi.fn(),
   })
 }
 

@@ -606,16 +606,57 @@ describe('sync log', () => {
       await expectDelivered(a, b, itemId, rows, version)
     })
 
-    it('holds a push over the log quota as a failed poll, not an auth failure, and the snapshot behind it', async () => {
+    it('holds a push over the log quota, and the snapshot behind it, without failing the poll', async () => {
       const { a, b, itemId, rows, version } = await editToSend()
       server.isOverLogQuota = true
 
-      expect(await a.poll()).toBe('failure')
+      expect(await a.poll()).toBe('success')
+      expect(a.services.changeOutbox.isPushDeferred()).toBe(true)
       await a.uploadSnapshots()
       await expectHeld(a, itemId, rows, version)
 
       server.isOverLogQuota = false
       await expectDelivered(a, b, itemId, rows, version)
+    })
+
+    // The quota is the account's, so every device with an edit to push would otherwise stop syncing
+    it('keeps pulling, and uploading the snapshots it owes, while a push is over the log quota', async () => {
+      const a = await startDevice('device-a')
+      const b = await startDevice('device-b')
+      const itemId = await a.create('item-1', { title: 'first' })
+      await a.sync()
+      await b.sync()
+      // An item A has pushed whose snapshot it still owes, and one B has pushed that A hasn't read
+      const owedId = await a.create('item-2', { title: 'owed' })
+      await a.poll()
+      expect(a.services.itemSyncState.isDirty(owedId)).toBe(true)
+      expect(server.items.has(owedId)).toBe(false)
+      const newId = await b.create('item-3', { title: 'from b' })
+      await b.poll()
+      await a.edit(itemId, { title: 'second' })
+      await a.settle()
+      const rows = server.rows.length
+      const version = server.items.get(itemId)!.version
+
+      server.isOverLogQuota = true
+      a.services.snapshotSchedule.requestNow({ pastQuota: false })
+      await a.poll()
+
+      expect((await a.read(newId))?.title).toBe('from b')
+      expect(server.items.has(owedId)).toBe(true)
+      expect(a.services.itemSyncState.isDirty(owedId)).toBe(false)
+      expect(await a.pending()).toEqual([itemId])
+      expect(server.rows).toHaveLength(rows)
+      expect(await a.quarantined()).toEqual([])
+
+      server.isOverLogQuota = false
+      a.services.snapshotSchedule.requestNow({ pastQuota: true })
+      await a.sync()
+      expect(await a.pending()).toEqual([])
+      expect(server.items.get(itemId)?.version).toBe(version + 1)
+      await b.poll()
+      expect((await b.read(itemId))?.title).toBe('second')
+      expect((await b.read(owedId))?.title).toBe('owed')
     })
 
     it('pushes to the log over the storage quota, holding only the snapshot, unquarantined', async () => {

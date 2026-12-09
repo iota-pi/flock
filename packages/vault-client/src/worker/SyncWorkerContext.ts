@@ -426,6 +426,7 @@ export class SyncWorkerContext {
       runPollNow: () => signals.raise.pollNow(),
       isCaughtUp: () => puller.isCaughtUp,
       hasPendingMarks: async () => (await changeOutbox.listPending()).length > 0,
+      liftPushDeferral: () => changeOutbox.liftPushDeferral(),
     })
 
     const snapshotRewriter = new SnapshotRewriter({

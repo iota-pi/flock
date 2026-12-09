@@ -5,8 +5,8 @@ import type { TrpcErrorMapping } from './trpc/errors'
 /**
  * Limits on how much one account can store, so that an account (or a script holding one) can't run
  * up unbounded storage and write costs. Real accounts are far below them. A client over a quota gets
- * TOO_MANY_REQUESTS and backs off as it does for any 429, keeping its changes locally until the
- * write is accepted.
+ * TOO_MANY_REQUESTS, defers that kind of write and keeps pulling, keeping its changes locally until
+ * the write is accepted.
  */
 export interface AccountQuotas {
   /**
