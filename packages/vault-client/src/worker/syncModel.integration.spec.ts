@@ -311,7 +311,6 @@ describe('sync model', () => {
       setup.model.items.push(itemId)
       await c.poll()
       await c.edit(itemId, { deleted: true })
-      await c.settle()
       world.clockOffset += SYNC_LOG_TTL_DAYS * DAY
       world.server.expireLog()
       await a.poll()

@@ -17,7 +17,6 @@ import {
 } from './SnapshotBuilder'
 import { fireAndForget } from '../utils/fireAndForget'
 import { createLogger } from '../utils/logger'
-import { SYNC_TIMEOUTS } from '../shared/syncConfig'
 import type { SyncSessionState } from './SyncSessionState'
 
 const log = createLogger('SnapshotPusher')
@@ -39,7 +38,7 @@ export interface SnapshotPusherOptions {
   accountId: string
   /** Snapshots upload only while the session runs and is online */
   session: SyncSessionState
-  schedule: Pick<SnapshotSchedule, 'requestNow' | 'isDue' | 'clearDue' | 'retryNextPoll' | 'deferUntil'>
+  schedule: Pick<SnapshotSchedule, 'requestNow' | 'isDue' | 'clearDue' | 'retryNextPoll'>
   /**
    * Which items are dirty, which a stored snapshot clears and whose base version it raises. Saved at
    * once when flushing, in case the page is closing.
@@ -74,8 +73,6 @@ export interface SnapshotPusherOptions {
    * the same poll, so a flush with nothing dirty yet still has something to upload.
    */
   hasPendingMarks: () => Promise<boolean>
-  /** Ends a log quota delay on pushes (`ChangeOutbox.liftPushDeferral`), so a flush pushes pending marks */
-  liftPushDeferral: () => void
 }
 
 /** A push's result, and whether every batch in it was sent and accepted */
@@ -121,7 +118,7 @@ export const MAX_CONSECUTIVE_SNAPSHOT_FAILURES = 5
 
 /**
  * The server turned a snapshot upload away (429), most likely for the account's storage quota. The
- * pusher has deferred uploads (`SnapshotSchedule.deferUntil`) by the time it throws this.
+ * pusher has deferred every outbound write (`OutboundQuota.defer`) by the time it throws this.
  */
 export class SnapshotsRefusedError extends Error {
   constructor(cause: unknown) {
@@ -187,8 +184,8 @@ export class SnapshotPusher {
       return { persisted: 0, total: 0 }
     }
     // The page may be closing, or the user asked: worth one more try past a quota deferral
-    schedule.requestNow({ pastQuota: true })
-    this.deps.liftPushDeferral()
+    session.outboundQuota.lift()
+    schedule.requestNow()
     const pushesBefore = this.pushes
     await this.deps.runPollNow()
     // Nothing became dirty, so the request mustn't make a later edit's snapshot due at once
@@ -200,7 +197,7 @@ export class SnapshotPusher {
    * Builds and uploads the items' snapshots: the one pipeline that both the snapshot phase and the
    * rewrite phase run. Each item is built only through `buildAfterPush`, which pushes it to the log
    * first if it holds changes the log lacks (S1). Throws if a request fails (sync rule 4), and `SnapshotsRefusedError` if
-   * the server turns an upload away for the quota, deferring both phases' uploads (`SnapshotSchedule.deferUntil`);
+   * the server turns an upload away for the quota, deferring every outbound write (`OutboundQuota.defer`);
    * the items not yet settled then get no result.
    */
   async uploadItems(itemIds: ItemId[], options: UploadItemsOptions): Promise<SnapshotPushOutcome> {
@@ -465,8 +462,9 @@ export class SnapshotPusher {
     } catch (error) {
       if (signal.aborted || isAbortError(error)) throw error
       if (classifySyncError(error).status === 429) {
-        // The quota holds for every upload, so both phases wait it out
-        this.deps.schedule.deferUntil(Date.now() + SYNC_TIMEOUTS.snapshotQuotaRetry)
+        // One deferral for every outbound write: pushes and both phases' uploads wait it out
+        this.deps.session.outboundQuota.defer()
+        this.deps.schedule.retryNextPoll()
         throw new SnapshotsRefusedError(error)
       }
       // `SyncApiClient` has already turned auth errors it couldn't recover from into `AuthExpiredError`

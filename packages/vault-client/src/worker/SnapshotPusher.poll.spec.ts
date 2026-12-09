@@ -1,4 +1,3 @@
-import type { Mock } from 'vitest'
 import type { ItemId } from '@vault/shared'
 import { SnapshotPusher, type SnapshotPusherOptions } from './SnapshotPusher'
 import { SnapshotSchedule } from './SnapshotSchedule'
@@ -163,7 +162,6 @@ describe('SnapshotPusher in a poll', () => {
     onDueChanged: () => void
     isCaughtUp: () => boolean
     hasPendingMarks: () => Promise<boolean>
-    liftPushDeferral: Mock<() => void>
   }
   let caughtUp: boolean
   let pendingMarks: boolean
@@ -204,7 +202,6 @@ describe('SnapshotPusher in a poll', () => {
       onDueChanged: () => onDueChanged(),
       isCaughtUp: () => caughtUp,
       hasPendingMarks: async () => pendingMarks,
-      liftPushDeferral: vi.fn(),
     }
 
     records = createMemoryItemRecords()
@@ -241,7 +238,7 @@ describe('SnapshotPusher in a poll', () => {
   it('uploads nothing until the device has caught up, keeping what is due for the poll that has', async () => {
     mockPutSnapshots.mockResolvedValue({ success: true, persisted: 1 })
     snapshots.schedule.markItemDirty('item-1' as ItemId)
-    snapshots.schedule.requestNow({ pastQuota: true })
+    snapshots.schedule.requestNow()
     caughtUp = false
 
     await expect(poll(snapshots)).resolves.toBeUndefined()
@@ -291,13 +288,14 @@ describe('SnapshotPusher in a poll', () => {
       dueInPoll = target.schedule.isDue()
     })
     const target = createSnapshots(context as any, records.db, { runPollNow })
+    target.session.outboundQuota.defer()
 
     await target.pusher.flushPendingSnapshots()
 
     expect(runPollNow).toHaveBeenCalledTimes(1)
     expect(dueInPoll).toBe(true)
-    // The page may be closing, so pushes get one more try past a log quota delay, as uploads do
-    expect(context.liftPushDeferral).toHaveBeenCalledTimes(1)
+    // The page may be closing, so pushes and uploads get one more try past a quota deferral
+    expect(target.session.outboundQuota.isDeferred()).toBe(false)
   })
 
   it("doesn't leave a flush's request due when the poll made nothing dirty", async () => {

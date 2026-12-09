@@ -3,7 +3,6 @@ import type { ItemSyncState } from './ItemSyncState'
 import type { SyncSessionState } from './SyncSessionState'
 import {
   INITIAL_SNAPSHOT_DUE_STATE,
-  isSnapshotDeferred,
   isSnapshotDue,
   snapshotDueAt,
   transitionSnapshotDue,
@@ -18,7 +17,8 @@ const log = createLogger('SnapshotSchedule')
 export interface SnapshotScheduleOptions {
   /** The queue of dirty items, which the schedule marks and clears for its callers */
   state: Pick<ItemSyncState, 'markDirty' | 'setSnapshotOnly' | 'clearDirty' | 'queueFlagged' | 'dirtyCount'>
-  session: Pick<SyncSessionState, 'isShutdown'>
+  /** Uploads wait out the session's outbound quota deferral */
+  session: Pick<SyncSessionState, 'isShutdown' | 'outboundQuota'>
   /** Called when snapshots may be due sooner than before, so the next poll can be brought forward */
   onDueChanged?: () => void
   now?: () => number
@@ -35,7 +35,12 @@ export class SnapshotSchedule {
   constructor(private readonly deps: SnapshotScheduleOptions) {}
 
   private context() {
-    return { now: this.deps.now?.() ?? Date.now(), dirtyCount: this.deps.state.dirtyCount }
+    const now = this.deps.now?.() ?? Date.now()
+    return {
+      now,
+      dirtyCount: this.deps.state.dirtyCount,
+      notBefore: this.deps.session.outboundQuota.deferredUntil(now),
+    }
   }
 
   private apply(event: SnapshotDueEvent): void {
@@ -79,11 +84,12 @@ export class SnapshotSchedule {
   }
 
   /**
-   * Makes every dirty item due now. `pastQuota` lifts a quota deferral too, which only the page
-   * closing or the user asking should: a request from inside sync would send another batch to be refused.
+   * Makes every dirty item due now, or once an outbound quota deferral ends. Only the page closing or
+   * the user asking lifts the deferral (`OutboundQuota.lift`): a request from inside sync would send
+   * another batch to be refused.
    */
-  requestNow(options: { pastQuota: boolean }): void {
-    this.apply({ type: 'requestNow', pastQuota: options.pastQuota })
+  requestNow(): void {
+    this.apply({ type: 'requestNow' })
   }
 
   /** When the next upload is due, for scheduling a poll, or undefined if none is */
@@ -101,27 +107,12 @@ export class SnapshotSchedule {
     this.apply({ type: 'uploadStarted' })
   }
 
-  /** Called after an upload failed, so the items it left dirty go up at the next poll */
+  /**
+   * Called after an upload failed, so the items it left dirty go up at the next poll, or the first
+   * one after an outbound quota deferral
+   */
   retryNextPoll(): void {
     this.apply({ type: 'uploadFailed' })
-  }
-
-  /**
-   * Called when the server turned uploads away for the account's quota: none goes up before `time`,
-   * in the snapshot phase or the rewrite phase
-   */
-  deferUntil(time: number): void {
-    this.apply({ type: 'refused', until: time })
-  }
-
-  /** Whether uploads are waiting out the quota delay that `deferUntil` set */
-  isDeferred(): boolean {
-    return isSnapshotDeferred(this.due, this.context().now)
-  }
-
-  /** Ends the quota delay, so the next poll tries the uploads again, such as for a new rewrite */
-  liftDeferral(): void {
-    this.apply({ type: 'deferralLifted' })
   }
 
   /** Takes the item out of the queue, clearing its flag, and nothing stays due once none is left */

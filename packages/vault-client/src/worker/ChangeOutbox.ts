@@ -166,12 +166,6 @@ function packRequests(messages: SyncLogMessage[]): SyncLogMessage[][] {
  * A pending mark is a hint. A false one costs an empty check at push time.
  */
 export class ChangeOutbox {
-  /**
-   * Until when pushes wait, after the server turned one away for the account's daily log quota. Polls
-   * meanwhile read the log without pushing, so the device still gets other devices' changes.
-   */
-  private pushesDeferredUntil: number | undefined
-
   constructor(private readonly deps: ChangeOutboxDeps) {}
 
   private now(): number {
@@ -214,19 +208,17 @@ export class ChangeOutbox {
     await this.deps.db.deleteIf<PendingMark>(SYNC_LOG_STORES.outbox, itemId, mark => mark.tick === tick)
   }
 
-  /** Whether pushes are waiting out the quota delay that a refused push set */
-  isPushDeferred(): boolean {
-    return this.pushesDeferredUntil !== undefined && this.now() < this.pushesDeferredUntil
-  }
-
-  /** Ends the quota delay, so the next push tries again, such as when the page may be closing */
-  liftPushDeferral(): void {
-    this.pushesDeferredUntil = undefined
+  /**
+   * Whether outbound writes wait out a quota deferral (`OutboundQuota`). Polls meanwhile read the log
+   * without pushing, so the device still gets other devices' changes.
+   */
+  private isDeferred(): boolean {
+    return this.deps.session.outboundQuota.isDeferred(this.now())
   }
 
   /** Pushes every item with a pending mark, returning whether a push read the log */
   async pushPending(signal: AbortSignal): Promise<boolean> {
-    if (this.isPushDeferred()) return false
+    if (this.isDeferred()) return false
     return this.pushItems(await this.listPending(), signal)
   }
 
@@ -235,17 +227,17 @@ export class ChangeOutbox {
    * overfill a request, so each request carries as many items as one transaction can. Returns
    * whether a push read the log. Throws if a push fails, leaving the rest for the next one.
    *
-   * A 429, the account's daily log quota, doesn't throw: it defers every push for `logQuotaRetry`
-   * and returns, so the poll still reads the log and uploads the snapshots it owes. The marks stay.
+   * A 429, the account's daily log quota, doesn't throw: it defers every outbound write, pushes and
+   * snapshot uploads alike (`OutboundQuota`), and returns, so the poll still reads the log. The marks stay.
    */
   async pushItems(itemIds: ItemId[], signal: AbortSignal): Promise<boolean> {
-    if (itemIds.length === 0 || this.isPushDeferred()) return false
+    if (itemIds.length === 0 || this.isDeferred()) return false
     try {
       return await this.pushItemsOrThrow(itemIds, signal)
     } catch (error) {
       if (signal.aborted || classifySyncError(error).status !== 429) throw error
-      log.warn(`The server turned a push away for the log quota; pushing again in ${SYNC_TIMEOUTS.logQuotaRetry} ms`, error)
-      this.pushesDeferredUntil = this.now() + SYNC_TIMEOUTS.logQuotaRetry
+      log.warn(`The server turned a push away for the log quota; writing again in ${SYNC_TIMEOUTS.outboundQuotaRetry} ms`, error)
+      this.deps.session.outboundQuota.defer(this.now())
       // A request before the refused one may have read the log, but reading it again is harmless
       return false
     }

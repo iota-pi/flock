@@ -25,6 +25,7 @@ const quotaError = () => Object.assign(new Error('QUOTA_EXCEEDED'), {
 
 describe('SnapshotPusher', () => {
   let pusher: SnapshotPusher
+  let mockSession: SyncSessionState
   let mockTracker: any
   let mockBuilder: any
   let mockPushToLog: any
@@ -52,7 +53,6 @@ describe('SnapshotPusher', () => {
       isDue: vi.fn().mockReturnValue(true),
       clearDue: vi.fn(),
       retryNextPoll: vi.fn(),
-      deferUntil: vi.fn(),
       listDirty: vi.fn().mockReturnValue(['item-1' as ItemId]),
       getDirtyTick: vi.fn().mockReturnValue(1),
       clearDirty: vi.fn().mockReturnValue(true),
@@ -93,15 +93,15 @@ describe('SnapshotPusher', () => {
       emit: vi.fn(),
     }
 
+    mockSession = new SyncSessionState()
     pusher = new SnapshotPusher({
       accountId: 'test-acc',
-      session: new SyncSessionState(),
+      session: mockSession,
       schedule: mockTracker as unknown as SnapshotSchedule,
       state: mockTracker,
       runPollNow: vi.fn().mockResolvedValue(undefined),
       isCaughtUp: () => true,
       hasPendingMarks: vi.fn().mockResolvedValue(false),
-      liftPushDeferral: vi.fn(),
       builder: mockBuilder as unknown as SnapshotBuilder,
       pushToLog: mockPushToLog,
       storeDocs: mockStoreDocs,
@@ -505,8 +505,9 @@ describe('SnapshotPusher', () => {
       await expect(push()).resolves.toEqual({ persisted: 0, total: 0, success: false })
     }
 
-    expect(mockTracker.deferUntil).toHaveBeenCalledWith(10_000 + SYNC_TIMEOUTS.snapshotQuotaRetry)
-    expect(mockTracker.retryNextPoll).not.toHaveBeenCalled()
+    // One deferral for every outbound write, and the items go up at the first poll after it
+    expect(mockSession.outboundQuota.deferredUntil(10_000)).toBe(10_000 + SYNC_TIMEOUTS.outboundQuotaRetry)
+    expect(mockTracker.retryNextPoll).toHaveBeenCalled()
     expect(pusher['consecutiveFailures']['count']('item-1' as ItemId)).toBe(0)
     expect(mockRecoveryManager.quarantine).not.toHaveBeenCalled()
     expect(mockTracker.clearDirty).not.toHaveBeenCalled()
@@ -527,7 +528,7 @@ describe('SnapshotPusher', () => {
 
     expect(mockApiClient.putSnapshots).toHaveBeenCalledTimes(2)
     expectStored('item-1', 1, 2)
-    expect(mockTracker.deferUntil).toHaveBeenCalledTimes(1)
+    expect(mockSession.outboundQuota.isDeferred()).toBe(true)
   })
 
   describe("a document the doc store's lookup can't load", () => {
@@ -568,7 +569,6 @@ describe('SnapshotPusher', () => {
         runPollNow: vi.fn().mockResolvedValue(undefined),
         isCaughtUp: () => true,
         hasPendingMarks: vi.fn().mockResolvedValue(false),
-        liftPushDeferral: vi.fn(),
         builder: new SnapshotBuilder({ findHandle } as any, keys, passthroughCodec, noLogCoverage),
         pushToLog: mockPushToLog,
         storeDocs: mockStoreDocs,
@@ -670,7 +670,6 @@ describe('SnapshotPusher', () => {
         runPollNow: vi.fn().mockResolvedValue(undefined),
         isCaughtUp: () => true,
         hasPendingMarks: vi.fn().mockResolvedValue(false),
-        liftPushDeferral: vi.fn(),
         builder: new SnapshotBuilder(docLookupFromRepo(mockRepo), keys, passthroughCodec, noLogCoverage),
         pushToLog: mockPushToLog,
         storeDocs: mockStoreDocs,
@@ -684,7 +683,8 @@ describe('SnapshotPusher', () => {
 
     /** Makes every dirty item due and runs the snapshot phase, as a flush does */
     function uploadNow() {
-      tracker.requestNow({ pastQuota: true })
+      session.outboundQuota.lift()
+      tracker.requestNow()
       return push()
     }
 
@@ -918,9 +918,9 @@ describe('SnapshotPusher', () => {
 
         // A new edit, even one requested at once, is due no sooner than the quota delay allows
         tracker.markItemDirty('item-2' as ItemId, 0)
-        expect(tracker.nextDueAt).toBe(1000 + SYNC_TIMEOUTS.snapshotQuotaRetry)
+        expect(tracker.nextDueAt).toBe(1000 + SYNC_TIMEOUTS.outboundQuotaRetry)
 
-        vi.setSystemTime(1000 + SYNC_TIMEOUTS.snapshotQuotaRetry)
+        vi.setSystemTime(1000 + SYNC_TIMEOUTS.outboundQuotaRetry)
         mockPutSnapshots.mockResolvedValue({ success: true, persisted: 2 })
         await push()
 

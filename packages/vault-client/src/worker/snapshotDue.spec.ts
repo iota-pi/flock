@@ -1,6 +1,5 @@
 import {
   INITIAL_SNAPSHOT_DUE_STATE,
-  isSnapshotDeferred,
   isSnapshotDue,
   snapshotDueAt,
   transitionSnapshotDue,
@@ -25,20 +24,17 @@ interface Row {
   nextDueAt: number | undefined
   /** Whether a poll at each time uploads */
   dueAt?: Record<number, boolean>
-  /** Whether uploads wait out a quota deferral at each time */
-  deferredAt?: Record<number, boolean>
+  /** Until when outbound writes wait out a quota deferral (`OutboundQuota.deferredUntil`) */
+  deferredUntil?: number
 }
 
 const marked = (delayMs?: number): SnapshotDueEvent => ({ type: 'marked', delayMs })
-const requestNow = (pastQuota: boolean): SnapshotDueEvent => ({ type: 'requestNow', pastQuota })
+const requestNow: SnapshotDueEvent = { type: 'requestNow' }
 const uploadStarted: SnapshotDueEvent = { type: 'uploadStarted' }
 const uploadFailed: SnapshotDueEvent = { type: 'uploadFailed' }
-const refused: SnapshotDueEvent = { type: 'refused', until: UNTIL }
-const deferralLifted: SnapshotDueEvent = { type: 'deferralLifted' }
 const dequeued: SnapshotDueEvent = { type: 'dequeued' }
 
 const failedUpload: Step[] = [[0, marked(0)], [0, uploadStarted], [0, uploadFailed]]
-const refusedUpload: Step[] = [[0, marked(0)], [0, uploadStarted], [0, refused]]
 
 function steadyEdits(): Step[] {
   const steps: Step[] = []
@@ -90,7 +86,7 @@ const rows: Row[] = [
   },
   {
     name: 'requested now: due at once',
-    steps: [[0, marked()], [100, requestNow(false)]],
+    steps: [[0, marked()], [100, requestNow]],
     nextDueAt: 100,
     dueAt: { 100: true },
   },
@@ -119,39 +115,39 @@ const rows: Row[] = [
     dueAt: { 0: false },
   },
   {
-    name: 'refused for the quota: not due before the deferral ends, then at the next poll',
-    steps: refusedUpload,
+    // One deferral for every outbound write (OutboundQuota): a refused upload or a refused push
+    name: 'outbound writes deferred after an upload failed: not due before the deferral ends, then at the next poll',
+    steps: failedUpload,
+    deferredUntil: UNTIL,
     nextDueAt: undefined,
     dueAt: { [UNTIL - 1]: false, [UNTIL]: true },
-    deferredAt: { [UNTIL - 1]: true, [UNTIL]: false },
   },
   {
-    name: 'refused, then an edit: due no sooner than the deferral ends',
-    steps: [...refusedUpload, [0, marked(0)]],
+    name: 'outbound writes deferred (a push refused for the log quota), then an edit: due no sooner than the deferral ends',
+    steps: [[0, marked(0)]],
+    deferredUntil: UNTIL,
     nextDueAt: UNTIL,
-    dueAt: { 5000: false },
+    dueAt: { 5000: false, [UNTIL]: true },
   },
   {
     // C5: otherwise every manifest sync of an account at its quota sends a batch to be refused
-    name: 'refused, then the manifest pre-upload: not due before the deferral ends',
-    steps: [...refusedUpload, [0, requestNow(false)]],
+    name: 'outbound writes deferred, then the manifest pre-upload: not due before the deferral ends',
+    steps: [...failedUpload, [0, requestNow]],
+    deferredUntil: UNTIL,
     nextDueAt: UNTIL,
     dueAt: { 0: false, [UNTIL]: true },
-    deferredAt: { 0: true },
   },
   {
-    name: 'refused, then the page closing or the user asking: due at once',
-    steps: [...refusedUpload, [0, requestNow(true)]],
+    name: 'the deferral lifted by a flush (the page closing or the user asking): due at once',
+    steps: [...failedUpload, [0, requestNow]],
     nextDueAt: 0,
     dueAt: { 0: true },
-    deferredAt: { 0: false },
   },
   {
-    name: 'refused, then a new rewrite lifts the deferral: retries at the next poll',
-    steps: [...refusedUpload, [0, deferralLifted]],
+    name: 'the deferral lifted by a new rewrite: retries at the next poll',
+    steps: failedUpload,
     nextDueAt: undefined,
     dueAt: { 0: true },
-    deferredAt: { 0: false },
   },
   {
     name: 'an item dequeued with others left: still due',
@@ -173,21 +169,20 @@ function run(steps: Step[]): SnapshotDueState {
 }
 
 describe('transitionSnapshotDue', () => {
-  it.each(rows)('$name', ({ steps, dirtyCount = 1, nextDueAt, dueAt = {}, deferredAt = {} }) => {
+  it.each(rows)('$name', ({ steps, dirtyCount = 1, nextDueAt, dueAt = {}, deferredUntil = 0 }) => {
     const state = run(steps)
 
-    expect(snapshotDueAt(state, { now: 0, dirtyCount })).toBe(nextDueAt)
+    expect(snapshotDueAt(state, { now: 0, dirtyCount, notBefore: deferredUntil })).toBe(nextDueAt)
     for (const [at, expected] of Object.entries(dueAt)) {
-      expect(isSnapshotDue(state, { now: Number(at), dirtyCount }), `due at ${at}`).toBe(expected)
-    }
-    for (const [at, expected] of Object.entries(deferredAt)) {
-      expect(isSnapshotDeferred(state, Number(at)), `deferred at ${at}`).toBe(expected)
+      const notBefore = Number(at) < deferredUntil ? deferredUntil : 0
+      expect(isSnapshotDue(state, { now: Number(at), dirtyCount, notBefore }), `due at ${at}`).toBe(expected)
     }
   })
 
   it('returns the same state when nothing changes', () => {
     const state = run([[0, marked()]])
     expect(transitionSnapshotDue(state, dequeued, { now: 0, dirtyCount: 1 })).toBe(state)
-    expect(transitionSnapshotDue(state, deferralLifted, { now: 0, dirtyCount: 1 })).toBe(state)
+    const requested = run([[0, marked()], [100, requestNow]])
+    expect(transitionSnapshotDue(requested, requestNow, { now: 100, dirtyCount: 1 })).toBe(requested)
   })
 })

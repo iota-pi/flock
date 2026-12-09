@@ -115,7 +115,6 @@ describe('sync log', () => {
     const a = await startDevice('device-a')
     await a.poll()
     await a.create('item-1', { title: 'first' })
-    await a.settle()
     // As stealing leadership does, with the request already answered
     const controller = new AbortController()
     const pollLog = server.pollLog.bind(server)
@@ -369,7 +368,6 @@ describe('sync log', () => {
       await b.sync()
 
       await a.edit(itemId, { title: 'just before the switch' })
-      await a.settle()
       // A frozen tab is closed with only what it had stored: the doc, and the mark written with the edit
       if (!clean) await a.flushDocs([itemId])
       expect(await a.pending()).toEqual([itemId])
@@ -427,7 +425,6 @@ describe('sync log', () => {
 
       const stopping = a.stop()
       await a.edit(itemId, { title: 'during the takeover' })
-      await a.settle()
       release()
       await polling
       await stopping
@@ -495,7 +492,6 @@ describe('sync log', () => {
       await a.sync()
       const version = server.items.get(itemId)!.version
       await a.edit(itemId, { title: 'second' })
-      await a.settle()
       expect(a.services.itemSyncState.isDirty(itemId)).toBe(false)
 
       expect(await a.context.getUnsyncedChanges()).toEqual({ pendingItems: 0, quarantinedItems: 0 })
@@ -508,7 +504,6 @@ describe('sync log', () => {
       await a.sync()
       const version = server.items.get(itemId)!.version
       await a.edit(itemId, { title: 'second' })
-      await a.settle()
       const rows = server.rows.length
 
       a.failNextStateSave()
@@ -570,7 +565,6 @@ describe('sync log', () => {
       await a.sync()
       await b.sync()
       await a.edit(itemId, { title: 'second' })
-      await a.settle()
       return { a, b, itemId, rows: server.rows.length, version: server.items.get(itemId)!.version }
     }
 
@@ -611,7 +605,7 @@ describe('sync log', () => {
       server.isOverLogQuota = true
 
       expect(await a.poll()).toBe('success')
-      expect(a.services.changeOutbox.isPushDeferred()).toBe(true)
+      expect(a.context.session.outboundQuota.isDeferred()).toBe(true)
       await a.uploadSnapshots()
       await expectHeld(a, itemId, rows, version)
 
@@ -619,8 +613,9 @@ describe('sync log', () => {
       await expectDelivered(a, b, itemId, rows, version)
     })
 
-    // The quota is the account's, so every device with an edit to push would otherwise stop syncing
-    it('keeps pulling, and uploading the snapshots it owes, while a push is over the log quota', async () => {
+    // The quota is the account's, so every device with an edit to push would otherwise stop syncing.
+    // One deferral holds every outbound write, so the snapshot it owes waits too.
+    it('keeps pulling, holding its pushes and the snapshots it owes, while a push is over the log quota', async () => {
       const a = await startDevice('device-a')
       const b = await startDevice('device-b')
       const itemId = await a.create('item-1', { title: 'first' })
@@ -634,23 +629,25 @@ describe('sync log', () => {
       const newId = await b.create('item-3', { title: 'from b' })
       await b.poll()
       await a.edit(itemId, { title: 'second' })
-      await a.settle()
       const rows = server.rows.length
       const version = server.items.get(itemId)!.version
 
       server.isOverLogQuota = true
-      a.services.snapshotSchedule.requestNow({ pastQuota: false })
-      await a.poll()
+      expect(await a.poll()).toBe('success')
+      // As the manifest pre-upload asks, which waits a deferral out
+      a.services.snapshotSchedule.requestNow()
+      expect(await a.poll()).toBe('success')
 
       expect((await a.read(newId))?.title).toBe('from b')
-      expect(server.items.has(owedId)).toBe(true)
-      expect(a.services.itemSyncState.isDirty(owedId)).toBe(false)
+      expect(server.items.has(owedId)).toBe(false)
+      expect(a.services.itemSyncState.isDirty(owedId)).toBe(true)
       expect(await a.pending()).toEqual([itemId])
       expect(server.rows).toHaveLength(rows)
       expect(await a.quarantined()).toEqual([])
 
       server.isOverLogQuota = false
-      a.services.snapshotSchedule.requestNow({ pastQuota: true })
+      // A flush, as for the page closing, lifts the deferral
+      await a.uploadSnapshots()
       await a.sync()
       expect(await a.pending()).toEqual([])
       expect(server.items.get(itemId)?.version).toBe(version + 1)
@@ -674,8 +671,18 @@ describe('sync log', () => {
       await b.poll()
       expect((await b.read(itemId))?.title).toBe('second')
 
+      // One deferral holds every outbound write: a later edit isn't pushed either, but pulls go on
+      await a.edit(itemId, { title: 'third' })
+      await b.edit(itemId, { title: 'from b' })
+      await b.poll()
+      expect(await a.poll()).toBe('success')
+      expect(await a.pending()).toEqual([itemId])
+      expect(server.rows).toHaveLength(rows + 2)
+      expect(await a.services.recoveryManager.listRecoveryItems()).toEqual([])
+
       server.isOverStorageQuota = false
       await a.uploadSnapshots()
+      expect(await a.pending()).toEqual([])
       expect(a.services.itemSyncState.isDirty(itemId)).toBe(false)
       expect(server.items.get(itemId)?.version).toBe(version + 1)
     })
@@ -974,7 +981,6 @@ describe('sync log', () => {
       const itemId = await a.create('item-1', { title: 'first' })
       await a.sync()
       await a.edit(itemId, { title: 'edited on the old build' })
-      await a.settle()
       const heads = await a.heads(itemId)
       resetLog()
 
@@ -1016,7 +1022,6 @@ describe('sync log', () => {
       await a.edit(itemId, { title: 'only in the snapshot' })
       await a.sync()
       await b.edit(itemId, { body: 'from b' })
-      await b.settle()
       resetLog()
       const fetchManifest = vi.spyOn(server, 'fetchManifest')
       const pollLog = vi.spyOn(server, 'pollLog')
@@ -1125,8 +1130,6 @@ describe('sync log', () => {
       await b.sync()
       await a.edit(itemId, { title: 'from a' })
       await b.edit(itemId, { body: 'from b' })
-      await a.settle()
-      await b.settle()
       resetLog()
       delete server.items.get(itemId)!.heads
 
@@ -1155,8 +1158,6 @@ describe('sync log', () => {
       await b.sync()
       await a.edit(itemId, { title: 'from a' })
       await b.edit(itemId, { body: 'from b' })
-      await a.settle()
-      await b.settle()
       resetLog()
 
       await crossTheCut(a)
@@ -1180,7 +1181,6 @@ describe('sync log', () => {
       const itemId = await a.create('item-1', { title: 'first' })
       await a.sync()
       await a.edit(itemId, { title: 'unpushed' })
-      await a.settle()
       const rows = server.rows.length
 
       const result = await a.services.snapshotRewriter.request()
@@ -1199,7 +1199,6 @@ describe('sync log', () => {
       const pushItems = changeOutbox.pushItems.bind(changeOutbox)
       vi.spyOn(changeOutbox, 'pushItems').mockImplementationOnce(async (itemIds, signal) => {
         await a.edit(itemId, { title: 'during the rewrite' })
-        await a.settle()
         return pushItems(itemIds, signal)
       })
 
@@ -1226,9 +1225,8 @@ describe('sync log', () => {
         finished = true
         return result
       })
-      await a.settle()
+      await vi.waitFor(() => expect(a.services.snapshotRewriter.stage).toBe('waitingForSync'))
       expect(finished).toBe(false)
-      expect(a.services.snapshotRewriter.stage).toBe('waitingForSync')
 
       await a.poll()
 

@@ -527,14 +527,14 @@ describe('ChangeOutbox', () => {
 
     // The account is over its log quota: nothing is wrong with the item, so it mustn't go snapshot-only,
     // and the poll still has to read the log, so the push defers rather than failing it
-    it('defers pushes when the account is over its log quota, keeping the marks, until the delay ends or is lifted', async () => {
+    it('defers outbound writes when the account is over its log quota, keeping the marks, until the delay ends or is lifted', async () => {
       exchange.mockRejectedValue(Object.assign(new Error('QUOTA_EXCEEDED'), {
         data: { code: 'TOO_MANY_REQUESTS', httpStatus: 429 },
       }))
       await outbox.mark(ITEM)
 
       expect(await outbox.pushPending(signal)).toBe(false)
-      expect(outbox.isPushDeferred()).toBe(true)
+      expect(session.outboundQuota.isDeferred(now)).toBe(true)
       expect(itemSyncState.isSnapshotOnly(ITEM)).toBe(false)
       expect(markSnapshotOnly).not.toHaveBeenCalled()
       expect(await outbox.listPending()).toEqual([ITEM])
@@ -545,14 +545,25 @@ describe('ChangeOutbox', () => {
       expect(await outbox.pushItems([ITEM], signal)).toBe(false)
       expect(exchange).not.toHaveBeenCalled()
 
-      now += SYNC_TIMEOUTS.logQuotaRetry
-      expect(outbox.isPushDeferred()).toBe(false)
+      now += SYNC_TIMEOUTS.outboundQuotaRetry
+      expect(session.outboundQuota.isDeferred(now)).toBe(false)
       await outbox.pushPending(signal)
       expect(exchange).toHaveBeenCalledTimes(1)
-      expect(outbox.isPushDeferred()).toBe(true)
+      expect(session.outboundQuota.isDeferred(now)).toBe(true)
 
-      outbox.liftPushDeferral()
-      expect(outbox.isPushDeferred()).toBe(false)
+      session.outboundQuota.lift()
+      expect(session.outboundQuota.isDeferred(now)).toBe(false)
+    })
+
+    // One deferral for every outbound write: a snapshot upload refused for the storage quota holds pushes too
+    it('pushes nothing while a refused snapshot upload has deferred outbound writes', async () => {
+      await outbox.mark(ITEM)
+      session.outboundQuota.defer(now)
+
+      expect(await outbox.pushPending(signal)).toBe(false)
+      expect(await outbox.pushItems([ITEM], signal)).toBe(false)
+      expect(exchange).not.toHaveBeenCalled()
+      expect(await outbox.listPending()).toEqual([ITEM])
     })
 
     it('still fails the push when the server refuses the session', async () => {

@@ -99,6 +99,16 @@ describe('transitionPoll', () => {
         effects: [reported('success')],
       },
       {
+        // The poll's push was deferred for a quota (OutboundQuota): it read the log and reports success,
+        // with marks left and snapshots due only once the deferral ends
+        name: 'rule 4: a deferred push succeeds without an immediate pull, and waits for the cadence',
+        from: state(polling()),
+        event: finished('success'),
+        ctx: { snapshotDueAt: NOW + SYNC_TIMEOUTS.outboundQuotaRetry },
+        phase: waiting(30_000),
+        effects: [reported('success')],
+      },
+      {
         name: 'a gap delay longer than the cadence waits for the cadence',
         from: state(polling()),
         event: finished('success', { gapRepollDelay: 60_000 }),

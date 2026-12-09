@@ -509,6 +509,30 @@ export class RaceSnapshots implements SyncCommand {
   }
 }
 
+/**
+ * The account goes over one of its quotas, or back under it, so the server turns pushes (the daily
+ * log quota) or snapshot uploads (the storage quota) away. Either defers every outbound write.
+ */
+export class SetQuota implements SyncCommand {
+  constructor(readonly quota: 'log' | 'storage', readonly isOver: boolean) {}
+
+  check(): boolean {
+    return true
+  }
+
+  async run(_model: Model, world: World): Promise<void> {
+    if (this.quota === 'log') {
+      world.server.isOverLogQuota = this.isOver
+    } else {
+      world.server.isOverStorageQuota = this.isOver
+    }
+  }
+
+  toString(): string {
+    return `setQuota(${this.quota}, ${this.isOver ? 'over' : 'under'})`
+  }
+}
+
 /** Time passes with the app open, so the debounced saves that run in real time (the log cursor's) run */
 export class Idle implements SyncCommand {
   check(): boolean {
@@ -566,6 +590,11 @@ export function commandArbitrary(deviceCount: number): fc.Arbitrary<SyncCommand>
     { weight: 1, arbitrary: fc.constant(new LoseResponse()) },
     { weight: 1, arbitrary: device.map(d => new FailStateSave(d)) },
     { weight: 1, arbitrary: fc.constant(new Idle()) },
+    {
+      weight: 2,
+      arbitrary: fc.tuple(fc.constantFrom<'log' | 'storage'>('log', 'storage'), fc.boolean())
+        .map(([quota, isOver]) => new SetQuota(quota, isOver)),
+    },
   )
 }
 
@@ -652,6 +681,8 @@ export async function quiesce(world: World, model: Model): Promise<void> {
   const trace: string[] = []
   world.server.isDown = false
   world.server.loseNextResponse = false
+  world.server.isOverLogQuota = false
+  world.server.isOverStorageQuota = false
   world.server.hiddenSeqs.clear()
   for (const device of world.devices) {
     device.setOnline(true)

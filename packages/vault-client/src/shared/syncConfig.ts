@@ -56,10 +56,11 @@ export const SYNC_TIMEOUTS = {
   syncProgressDebounce: 300,
   /** How often the changes waiting to sync are recounted anyway, so items that have waited too long are reported */
   syncProgressInterval: 15000,
-  /** How long snapshot uploads wait after the server turns them away for the account's storage quota */
-  snapshotQuotaRetry: 10 * 60 * 1000,
-  /** How long log pushes wait after the server turns one away for the account's daily log quota */
-  logQuotaRetry: 10 * 60 * 1000,
+  /**
+   * How long every outbound write (pushes and snapshot uploads) waits after the server turns one
+   * away for one of the account's quotas (`OutboundQuota`)
+   */
+  outboundQuotaRetry: 10 * 60 * 1000,
   /** How long after the last edit an item's snapshot is due, unless the schedule is given its own delay */
   snapshotDebounce: 15 * 60 * 1000,
   /** The longest steady editing can put dirty items' snapshots off, unless the schedule is given its own */

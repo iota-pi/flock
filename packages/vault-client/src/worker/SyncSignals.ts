@@ -17,8 +17,11 @@ export interface SyncSignalHandlers {
   activity: () => void
   /** An item was edited: marks it pending, resolving once the mark is stored */
   edited: (itemId: ItemId) => Promise<void>
-  /** An item's doc holds changes a snapshot merged into it lacks, so they still have to be pushed */
-  localChangesFound: (itemId: ItemId) => void
+  /**
+   * An item's doc holds changes a snapshot merged into it lacks, so they still have to be pushed:
+   * marks it pending, resolving once the mark is stored
+   */
+  localChangesFound: (itemId: ItemId) => Promise<void>
   /** An item's doc has no data in local storage, so only its snapshot can restore it */
   localDataMissing: (itemId: ItemId) => void
   /** The account's metadata changed */
