@@ -1015,7 +1015,7 @@ describe('ManifestSyncManager', () => {
 
       await sync(manifestSyncManager)
 
-      expect(depsObj.snapshotSchedule.requestNow).toHaveBeenCalledExactlyOnceWith({ pastQuota: false })
+      expect(depsObj.snapshotSchedule.requestNow).toHaveBeenCalledExactlyOnceWith()
       expect(depsObj.snapshotPusher.pushDue).toHaveBeenCalledTimes(1)
       // Otherwise the manifest misses the flushed items and they are pushed a second time
       expect(depsObj.snapshotPusher.pushDue.mock.invocationCallOrder[0])
@@ -1026,7 +1026,7 @@ describe('ManifestSyncManager', () => {
     it('leaves a quota deferral in place, so its pre-upload has nothing due', async () => {
       depsObj.itemSyncState.dirtyCount = 1
       const schedule = new SnapshotSchedule({ state: depsObj.itemSyncState, session: depsObj.session })
-      schedule.deferUntil(Date.now() + SYNC_TIMEOUTS.snapshotQuotaRetry)
+      depsObj.session.outboundQuota.defer()
       let dueAtUpload: boolean | undefined
       depsObj.snapshotPusher.pushDue.mockImplementation(async () => {
         dueAtUpload = schedule.isDue()

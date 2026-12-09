@@ -94,7 +94,6 @@ function createUploader(deps: TestDeps): SnapshotPusher {
     runPollNow: vi.fn().mockResolvedValue(undefined),
     isCaughtUp: () => true,
     hasPendingMarks: vi.fn().mockResolvedValue(false),
-    liftPushDeferral: vi.fn(),
   })
 }
 
@@ -738,25 +737,25 @@ describe('SnapshotRewriter at the storage quota', () => {
   it('rejects its callers with the quota, keeping the queue, without failing the poll', async () => {
     mockPutSnapshots.mockRejectedValue(quotaError())
 
-    await expect(rewriter.request()).rejects.toThrow(/storage quota/)
+    await expect(rewriter.request()).rejects.toThrow(/its quotas/)
 
     await vi.waitFor(() => expect(outcomes).toEqual(['success']))
     expect(mockPutSnapshots).toHaveBeenCalledTimes(1)
     expect(upsertManualRecoveryEntry).not.toHaveBeenCalled()
     expect(pendingCount(rewriter)).toBe(20)
     expect(rewriter.stage).toBe('reencrypting')
-    expect(deps.schedule.isDeferred()).toBe(true)
+    expect(deps.session.outboundQuota.isDeferred()).toBe(true)
   })
 
   it('waits out the quota delay, then goes on with what\'s left', async () => {
     mockPutSnapshots.mockRejectedValueOnce(quotaError()).mockResolvedValue({ success: true })
-    await expect(rewriter.request()).rejects.toThrow(/storage quota/)
+    await expect(rewriter.request()).rejects.toThrow(/its quotas/)
 
     await poll()
     expect(mockPutSnapshots).toHaveBeenCalledTimes(1)
     expect(pendingCount(rewriter)).toBe(20)
 
-    vi.setSystemTime(1000 + SYNC_TIMEOUTS.snapshotQuotaRetry)
+    vi.setSystemTime(1000 + SYNC_TIMEOUTS.outboundQuotaRetry)
     await poll()
 
     expect(outcomes).toEqual(['success', 'success', 'success'])
@@ -767,12 +766,12 @@ describe('SnapshotRewriter at the storage quota', () => {
 
   it('tries again at once for a new request, as storage may have freed up', async () => {
     mockPutSnapshots.mockRejectedValueOnce(quotaError()).mockResolvedValue({ success: true })
-    await expect(rewriter.request()).rejects.toThrow(/storage quota/)
+    await expect(rewriter.request()).rejects.toThrow(/its quotas/)
 
     const result = await rewriter.request()
 
     expect(result.succeeded).toEqual(items)
-    expect(deps.schedule.isDeferred()).toBe(false)
+    expect(deps.session.outboundQuota.isDeferred()).toBe(false)
   })
 
   it('rejects a new request\'s callers without uploading when the snapshot phase was refused first', async () => {
@@ -780,12 +779,12 @@ describe('SnapshotRewriter at the storage quota', () => {
       ...deps,
       // The poll's snapshot phase, before the rewrite phase, is turned away for the quota
       runPollNow: async () => {
-        deps.schedule.deferUntil(Date.now() + SYNC_TIMEOUTS.snapshotQuotaRetry)
+        deps.session.outboundQuota.defer()
         await refused.runDue(new AbortController().signal)
       },
     })
 
-    await expect(refused.request()).rejects.toThrow(/storage quota/)
+    await expect(refused.request()).rejects.toThrow(/its quotas/)
 
     expect(mockPutSnapshots).not.toHaveBeenCalled()
     expect(pendingCount(refused)).toBe(20)

@@ -82,8 +82,11 @@ export interface ManifestHydratorDeps {
    * deleted), so the quarantines a fetch of that copy resolves can be cleared
    */
   onItemsSettled?: (itemIds: ItemId[]) => void
-  /** Called with an item whose doc has changes the snapshot merged into it lacks */
-  onLocalChangesFound?: (itemId: ItemId) => void
+  /**
+   * Called with an item whose doc has changes the snapshot merged into it lacks, resolving once its
+   * pending mark is stored. A failure fails the item, so its snapshot is merged, and the mark written, again.
+   */
+  onLocalChangesFound?: (itemId: ItemId) => Promise<void>
   onKeyVersionMissing?: (kver: string) => void
   hydrationConcurrency?: number
   decodeLegacyItem?: LegacyHooks['decodeLegacyItem']
@@ -409,7 +412,7 @@ export class ManifestHydrator {
 
     if (hydrationResult?.hasLocalChanges) {
       this.deps.snapshotSchedule.markItemDirty(itemId, UPSTREAM_SNAPSHOT_DEBOUNCE_MS)
-      this.deps.onLocalChangesFound?.(itemId)
+      await this.deps.onLocalChangesFound?.(itemId)
     }
 
     return {

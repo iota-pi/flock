@@ -13,7 +13,6 @@ import { SYNC_BATCH_SIZES } from '../shared/syncConfig'
 import { createLogger } from '../utils/logger'
 import type { SyncSessionState } from './SyncSessionState'
 import { MAX_CONSECUTIVE_SNAPSHOT_FAILURES, SnapshotsRefusedError, type ItemUploadResult, type SnapshotPusher } from './SnapshotPusher'
-import type { SnapshotSchedule } from './SnapshotSchedule'
 
 const log = createLogger('SnapshotRewriter')
 
@@ -38,14 +37,12 @@ export interface SnapshotRewriterOptions {
    * and quarantines what keeps failing, as it does for the snapshot phase
    */
   uploader: Pick<SnapshotPusher, 'uploadItems'>
-  /**
-   * Holds the quota delay the uploader sets when the server turns uploads away (429): the rewrite
-   * phase waits it out, as the snapshot phase does
-   */
-  schedule: Pick<SnapshotSchedule, 'isDeferred' | 'liftDeferral'>
   indexManager: Pick<AutomergeIndexManager, 'listItemIds'>
   apiClient: Pick<SyncApiClient, 'getValidToken'>
-  /** Rewrites run in the session's polls, while online */
+  /**
+   * Rewrites run in the session's polls, while online. They wait out its outbound quota deferral
+   * (`OutboundQuota`), which a refused upload or push sets, as the snapshot phase does.
+   */
   session: SyncSessionState
   /**
    * Whether catch-up's manifest sync has merged the server's snapshots. A rewrite before then could
@@ -171,7 +168,7 @@ export class SnapshotRewriter {
       this.finishPass(pass)
     } else {
       // A new request tries once, even while waiting out the quota delay: storage may have freed up
-      this.deps.schedule.liftDeferral()
+      this.deps.session.outboundQuota.lift()
       fireAndForget(
         this.deps.runPollNow().finally(() => {
           // No poll can run (another tab leads, it went offline, it stopped). Otherwise a poll
@@ -204,13 +201,13 @@ export class SnapshotRewriter {
    *
    * The server turning uploads away for the account's quota (429) isn't the poll's failure, since
    * pulls still work: the callers waiting are rejected, and the queue stays until the quota delay
-   * (`SnapshotSchedule.deferUntil`) is over, as the snapshot phase's dirty items do.
+   * (`OutboundQuota`) is over, as the snapshot phase's dirty items do.
    */
   async runDue(signal: AbortSignal): Promise<void> {
     while (this.pass && this.queue.length > 0) {
       if (!this.deps.session.isOperational || !this.deps.catchUp.isCaughtUp) return
       const pass = this.pass
-      if (this.deps.schedule.isDeferred()) {
+      if (this.deps.session.outboundQuota.isDeferred()) {
         this.rejectWaiters(pass, quotaWaiterError())
         return
       }
@@ -436,7 +433,7 @@ function waiterError(error: unknown): unknown {
 /** What the callers waiting see when the server turns uploads away for the account's storage quota */
 function quotaWaiterError(cause?: unknown): Error {
   return new Error(
-    'Re-encryption paused: the account has reached its storage quota. It will go on once storage frees up.',
+    'Re-encryption paused: the account has reached one of its quotas. It will go on once there is room.',
     { cause },
   )
 }

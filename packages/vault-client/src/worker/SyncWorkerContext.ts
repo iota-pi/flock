@@ -426,12 +426,10 @@ export class SyncWorkerContext {
       runPollNow: () => signals.raise.pollNow(),
       isCaughtUp: () => puller.isCaughtUp,
       hasPendingMarks: async () => (await changeOutbox.listPending()).length > 0,
-      liftPushDeferral: () => changeOutbox.liftPushDeferral(),
     })
 
     const snapshotRewriter = new SnapshotRewriter({
       uploader: snapshotPusher,
-      schedule: snapshotSchedule,
       indexManager,
       apiClient: this.apiClient,
       session,
@@ -538,23 +536,26 @@ export class SyncWorkerContext {
       onLocalCopyDiscarded: documentId => this.unreadableDocuments.delete(documentId),
     })
 
+    /** Marks an item pending, resolving once the mark is stored, so its changes are pushed */
+    const markPending = async (itemId: ItemId): Promise<void> => {
+      // Recorded first, so that once storage has room, `retrySave` writes a mark that failed here
+      storageRecoveryService.recordEdit(itemId)
+      try {
+        await changeOutbox.mark(itemId)
+      } catch (error) {
+        // A full disk is reported to the user, and the change stands in memory until `retrySave`
+        if (!isQuotaError(error)) throw error
+        log.warn(`Failed to mark ${itemId} pending while storage is full`, error)
+      }
+    }
+
     signals.bind({
       workDue: () => orchestrator.flush(),
       snapshotDue: () => orchestrator.onSnapshotDue(),
       pollNow: () => orchestrator.pollNow(),
       activity: () => orchestrator.onActivity(),
-      edited: async itemId => {
-        // Recorded first, so that once storage has room, `retrySave` writes a mark that failed here
-        storageRecoveryService.recordEdit(itemId)
-        try {
-          await changeOutbox.mark(itemId)
-        } catch (error) {
-          // A full disk is reported to the user, and the edit stands in memory until `retrySave`
-          if (!isQuotaError(error)) throw error
-          log.warn(`Failed to mark ${itemId} pending while storage is full`, error)
-        }
-      },
-      localChangesFound: itemId => fireAndForget(changeOutbox.mark(itemId), 'SyncWorkerContext:markPending'),
+      edited: markPending,
+      localChangesFound: markPending,
       localDataMissing: itemId => itemReconciler.reconcile(itemId, { fetch: true }),
       metadataUpdated: metadata => accountSettings.handleLocalMetadata(metadata),
       askManifest: options => manifestSyncManager.ask(options),

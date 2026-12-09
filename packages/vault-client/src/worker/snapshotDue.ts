@@ -15,26 +15,20 @@ export interface SnapshotDueState {
   requestedDueAt: number | undefined
   /** An upload failed, so the next poll tries again without a poll being brought forward */
   retryAtNextPoll: boolean
-  /** Nothing is due before this, after the server turned uploads away for the account's quota */
-  notBefore: number
 }
 
 export type SnapshotDueEvent =
   /** An item was queued. With `delayMs`, it's due after that however later edits come. */
   | { type: 'marked'; delayMs?: number }
   /**
-   * Make every dirty item due now. Only `pastQuota` makes them due during a quota deferral, for the
-   * page closing or the user asking; a request from inside sync waits the deferral out.
+   * Make every dirty item due now. During a quota deferral they're due once it ends, unless the
+   * caller lifts it (`OutboundQuota.lift`), as a flush does.
    */
-  | { type: 'requestNow'; pastQuota: boolean }
+  | { type: 'requestNow' }
   /** An upload took every dirty item, so nothing stays due */
   | { type: 'uploadStarted' }
-  /** An upload failed, leaving its items dirty for the next poll */
+  /** An upload failed, or the server turned it away for a quota, leaving its items dirty for the next poll */
   | { type: 'uploadFailed' }
-  /** The server turned uploads away for the quota: none goes up, in either phase, before `until` */
-  | { type: 'refused'; until: number }
-  /** A new rewrite tries once, even during a quota deferral: storage may have freed up */
-  | { type: 'deferralLifted' }
   /** Items left the queue without an upload: nothing stays due once none is left */
   | { type: 'dequeued' }
 
@@ -42,6 +36,11 @@ export interface SnapshotDueContext {
   now: number
   /** How many items are queued, after the change the event reports */
   dirtyCount: number
+  /**
+   * Nothing is due before this while outbound writes wait out a quota deferral
+   * (`OutboundQuota.deferredUntil`); 0 or absent when they don't
+   */
+  notBefore?: number
 }
 
 export const INITIAL_SNAPSHOT_DUE_STATE: SnapshotDueState = {
@@ -49,7 +48,6 @@ export const INITIAL_SNAPSHOT_DUE_STATE: SnapshotDueState = {
   maxWaitDueAt: undefined,
   requestedDueAt: undefined,
   retryAtNextPoll: false,
-  notBefore: 0,
 }
 
 function clearDue(state: SnapshotDueState): SnapshotDueState {
@@ -74,19 +72,13 @@ export function transitionSnapshotDue(
     }
 
     case 'requestNow':
-      return { ...state, requestedDueAt: now, notBefore: event.pastQuota ? 0 : state.notBefore }
+      return state.requestedDueAt === now ? state : { ...state, requestedDueAt: now }
 
     case 'uploadStarted':
       return clearDue(state)
 
     case 'uploadFailed':
       return state.retryAtNextPoll ? state : { ...state, retryAtNextPoll: true }
-
-    case 'refused':
-      return { ...state, notBefore: event.until, retryAtNextPoll: true }
-
-    case 'deferralLifted':
-      return state.notBefore === 0 ? state : { ...state, notBefore: 0 }
 
     case 'dequeued':
       return ctx.dirtyCount === 0 ? clearDue(state) : state
@@ -104,18 +96,18 @@ export function snapshotDueAt(state: SnapshotDueState, ctx: SnapshotDueContext):
     state.maxWaitDueAt ?? Number.POSITIVE_INFINITY,
     state.requestedDueAt ?? Number.POSITIVE_INFINITY,
   )
-  return Number.isFinite(dueAt) ? Math.max(dueAt, state.notBefore) : undefined
+  return Number.isFinite(dueAt) ? Math.max(dueAt, ctx.notBefore ?? 0) : undefined
 }
 
 /** Whether a poll now should upload the dirty items' snapshots */
 export function isSnapshotDue(state: SnapshotDueState, ctx: SnapshotDueContext): boolean {
   if (ctx.dirtyCount === 0) return false
-  if (state.retryAtNextPoll && !isSnapshotDeferred(state, ctx.now)) return true
+  if (state.retryAtNextPoll && !isOutboundDeferred(ctx)) return true
   const dueAt = snapshotDueAt(state, ctx)
   return dueAt !== undefined && dueAt <= ctx.now
 }
 
-/** Whether uploads are waiting out a quota deferral */
-export function isSnapshotDeferred(state: SnapshotDueState, now: number): boolean {
-  return now < state.notBefore
+/** Whether outbound writes are waiting out a quota deferral */
+function isOutboundDeferred(ctx: SnapshotDueContext): boolean {
+  return ctx.now < (ctx.notBefore ?? 0)
 }

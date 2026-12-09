@@ -299,7 +299,7 @@ export class ManifestSyncManager {
     if (itemSyncState.dirtyCount === 0) return
     try {
       // Not past a quota deferral, or every manifest sync of an account at its quota sends a batch to be refused
-      snapshotSchedule.requestNow({ pastQuota: false })
+      snapshotSchedule.requestNow()
       await snapshotPusher.pushDue(signal)
     } catch (flushErr) {
       if (signal.aborted || isAbortError(flushErr) || isRequestFailure(flushErr)) throw flushErr

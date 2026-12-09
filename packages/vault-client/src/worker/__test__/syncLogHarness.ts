@@ -207,18 +207,11 @@ export class Device {
     return this.services.docStore.getAutomergeItem(id) as Promise<Record<string, unknown> | null>
   }
 
-  /** Waits for the writes that marking an edit pending started */
-  async settle(): Promise<void> {
-    await new Promise(resolve => setTimeout(resolve, 0))
-  }
-
   async poll(): Promise<string> {
-    await this.settle()
     return this.services.poller.executePoll()
   }
 
   async uploadSnapshots(): Promise<void> {
-    await this.settle()
     await this.services.snapshotPusher.flushPendingSnapshots()
   }
 
