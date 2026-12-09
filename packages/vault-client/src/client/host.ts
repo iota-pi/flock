@@ -37,8 +37,8 @@ export interface SyncStateSink<TDoc extends VaultDoc = VaultDoc, TMeta extends V
    */
   onMigrationRequired?(reason: MigrationRequiredReason): void
   /**
-   * Called before the sync worker deletes the plaintext stores that sealed ones replaced. The app
-   * should ask its other tabs to stop syncing this account: the worker deletes them only once nothing
+   * Called before the sync worker deletes the plaintext stores that sealed ones replaced, which only a
+   * worker given `LegacyHooks.upgradeLocalEncryption` does. The app should ask its other tabs to stop syncing this account: the worker deletes them only once nothing
    * else holds the account's sync locks. Don't make this tab stop.
    */
   beforeRetiringLegacyStores?(accountId: string): void

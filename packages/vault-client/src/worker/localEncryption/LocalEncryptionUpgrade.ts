@@ -5,28 +5,22 @@ import { IndexStore } from '../stores/IndexStore'
 import { mergeIndexDocuments } from '../docStore/AutomergeIndexManager'
 import { databaseExists as defaultDatabaseExists } from '../../utils/databaseExists'
 import { retireLegacyStores as defaultRetireLegacyStores, type RetireLegacyStoresOptions } from './retireLegacyStores'
-import type { LocalCipher } from './LocalCipher'
-
-/** Set in the sealed database's `meta` store once a device's plaintext data has first been copied */
-export const UPGRADED_AT_KEY = 'upgradedAt'
+import { UPGRADED_AT_KEY } from './openLocalStorage'
+import type { LocalEncryptionUpgradeContext } from '../domain'
 
 const PAGE_SIZE = 200
 const STORAGE_ADAPTER_ID_KEY: StorageKey = ['storage-adapter-id']
 
-export interface LocalEncryptionUpgradeDeps {
-  accountId: string
-  sealed: VaultIndexedDBStorageAdapter
-  cipher: LocalCipher
-  /** Asks other tabs to stop syncing the account before the plaintext stores are deleted */
-  onRetiring?: () => void
+export interface LocalEncryptionUpgradeDeps extends LocalEncryptionUpgradeContext {
   databaseExists?: (name: string) => Promise<boolean>
   retireLegacyStores?: (options: RetireLegacyStoresOptions) => Promise<boolean>
 }
 
 /**
  * Copies a device's plaintext local data into the sealed stores, then retires the plaintext stores.
- * Runs at every start, under the account's local data lock: it costs a couple of existence checks once
- * nothing plaintext is left, and merges in anything an old build's tab has written since.
+ * Runs at every start of the migration app, under the account's local data lock: it costs a couple of
+ * existence checks once nothing plaintext is left, and merges in anything an old build's tab has
+ * written since.
  *
  * Every step is idempotent, so a crash at any point resumes at the next start:
  * - Automerge chunks are keyed by content hash, so copying one again writes the same bytes.
@@ -101,4 +95,13 @@ export class LocalEncryptionUpgrade {
       : plaintext
     await sealedStore.saveIndex(merged)
   }
+}
+
+/**
+ * The library's `LegacyHooks.upgradeLocalEncryption`: copies a device's plaintext local data into the
+ * sealed stores, then retires the plaintext stores. An app passes it only in its migration app, so its
+ * main app builds none of this.
+ */
+export function upgradeLocalEncryption(context: LocalEncryptionUpgradeContext): Promise<{ retired: boolean }> {
+  return new LocalEncryptionUpgrade(context).run()
 }

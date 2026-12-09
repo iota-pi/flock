@@ -132,7 +132,7 @@ No device can sign with a kver created this way before the server knows it.
 - **The library** exposes `registerSigningKey(account)`. It calls a new `accounts.registerSigningKey({ currentAuthToken, kver, publicKey })`, conditioned on `keyringVersion = :kver`, when the server lacks the active kver's key. It does nothing when the active key is password-derived.
   - `accounts.getKeyring` returns the registered `signingKeyVersion`, so the client can tell what's missing without another request. Unlock already calls it through `syncKeyringFromServer`.
 
-**Who calls it.** A `SyncBridge` option, `registerSigningKey: boolean`, decides. This follows the pattern of `upgradeLocalEncryption`. When it's on:
+**Who calls it.** A `SyncBridge` option, `registerSigningKey: boolean`, decides. When it's on:
 - the bridge calls `registerSigningKey` on unlock, after the keyring syncs from the server;
 - it calls it again when the server answers `SIGNING_KEY_UNKNOWN`.
 

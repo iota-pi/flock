@@ -1,6 +1,8 @@
 import type { ItemId } from '@vault/shared'
 import type { VaultDoc, VaultMetadata } from '../shared/types'
 import type { CryptoResult } from '../keys/crypto'
+import type { VaultIndexedDBStorageAdapter } from './VaultIndexedDBStorageAdapter'
+import type { LocalCipher } from './localEncryption/LocalCipher'
 
 /** A plain snapshot of an Automerge document, or a draft inside `handle.change` */
 export type RawDoc = Record<string, unknown>
@@ -99,6 +101,22 @@ export interface SyncDomain {
  * retired. The migration app is rebuilt against the current library, so these signatures must stay
  * stable while their level is live.
  */
+/** An account's sealed local storage, just opened with its device storage key */
+export interface SealedStorage {
+  accountId: string
+  sealed: VaultIndexedDBStorageAdapter
+  cipher: LocalCipher
+}
+
+/** What `LegacyHooks.upgradeLocalEncryption` is given */
+export interface LocalEncryptionUpgradeContext extends SealedStorage {
+  /**
+   * Asks the app's other tabs to stop syncing the account before the plaintext stores are deleted
+   * (the `retiringLegacyStores` event)
+   */
+  onRetiring?: () => void
+}
+
 export interface LegacyHooks {
   /**
    * Decodes an item stored in a format the library no longer reads. Called only for rows that have
@@ -135,6 +153,13 @@ export interface LegacyHooks {
    * starts has reset (or had nothing to reset), so the session doesn't. Level 4.
    */
   syncResetDataVersion?: number
+  /**
+   * Copies the account's plaintext local data into the sealed stores, then deletes the plaintext
+   * stores, returning whether none are left. Runs at every start once local storage is sealed, under
+   * the account's local data lock, before the Repo reads it. The library's is `upgradeLocalEncryption`
+   * (see docs/local-encryption.md, Part 2). Without it, plaintext stores are left alone. Level 3.
+   */
+  upgradeLocalEncryption?: (context: LocalEncryptionUpgradeContext) => Promise<{ retired: boolean }>
 }
 
 export const passthroughCodec: DocCodec = {

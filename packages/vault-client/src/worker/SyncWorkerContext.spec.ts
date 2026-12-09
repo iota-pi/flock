@@ -15,6 +15,9 @@ import * as syncResetModule from './syncReset'
 import { LocalCipher, LocalKeyUnavailableError } from './localEncryption/LocalCipher'
 import { toDocumentIdFromItemId } from './utils/automerge'
 import { DSK_KEY } from './localEncryption/openLocalStorage'
+import { IDBFactory, IDBKeyRange as FakeIDBKeyRange } from 'fake-indexeddb'
+import { VaultIndexedDBStorageAdapter } from './VaultIndexedDBStorageAdapter'
+import { getAutomergeDBName, getSealedAutomergeDBName } from '../shared/localDatabaseNames'
 import type { ChangeOutboxDeps } from './ChangeOutbox'
 import type { ItemReconcilerDeps } from './ItemReconciler'
 import type { SyncLogPullerDeps } from './SyncLogPuller'
@@ -49,6 +52,9 @@ const mockRecoveryEntries = new Map<string, any>()
 const mockHasIndex = vi.fn(async () => false)
 
 const mockPendingCount = vi.fn(async () => 0)
+
+// Captured before any test replaces it
+const realOpenLocalStorage = openLocalStorageModule.openLocalStorage
 
 const mockOpenLocalStorage = vi.fn(async (_: unknown): Promise<any> => ({
   mode: 'plaintext',
@@ -581,7 +587,6 @@ describe('SyncWorkerContext', () => {
         localKeys,
         clientEventHub,
         apiClient: new SyncApiClient(),
-        upgradeLocalEncryption: true,
       })
       vi.spyOn(ctx.lifecycle, 'start').mockResolvedValue(undefined)
       return { ctx, localKeys }
@@ -602,9 +607,10 @@ describe('SyncWorkerContext', () => {
         )
         expect(mockOpenLocalStorage).toHaveBeenCalledWith(expect.objectContaining({
           accountId: 'test-account-sealed',
-          upgradeLocalEncryption: true,
           keys: localKeys,
         }))
+        // Without the legacy hook, plaintext stores are left alone
+        expect(mockOpenLocalStorage.mock.lastCall![0]).toMatchObject({ upgrade: undefined })
       } finally {
         vi.unstubAllGlobals()
       }
@@ -623,15 +629,80 @@ describe('SyncWorkerContext', () => {
       expect(ctx.localStorageState).toEqual({ mode: 'sealed', retired: true })
     })
 
-    it('asks the app to stop other tabs before retiring the plaintext stores', async () => {
-      const { ctx } = createSealingContext()
+    it('runs the legacy upgrade, which asks the app to stop other tabs before retiring the plaintext stores', async () => {
+      const upgradeLocalEncryption = vi.fn(async (context: { onRetiring?: () => void }) => {
+        context.onRetiring?.()
+        return { retired: false }
+      })
+      const ctx = new SyncWorkerContext({
+        accountId: 'test-account-sealed',
+        keys: createMockKeyProvider(),
+        localKeys: { activeVersion: '2' } as any,
+        clientEventHub,
+        apiClient: new SyncApiClient(),
+        legacy: { upgradeLocalEncryption },
+      })
+      vi.spyOn(ctx.lifecycle, 'start').mockResolvedValue(undefined)
       const emitSpy = vi.spyOn(clientEventHub, 'emit')
       await ctx.initialize()
-      const options = mockOpenLocalStorage.mock.lastCall![0] as { onRetiring: () => void }
+      const options = mockOpenLocalStorage.mock.lastCall![0] as {
+        upgrade: (storage: { accountId: string }) => Promise<{ retired: boolean }>
+      }
 
-      options.onRetiring()
+      await expect(options.upgrade({ accountId: 'test-account-sealed' })).resolves.toEqual({ retired: false })
 
+      expect(upgradeLocalEncryption).toHaveBeenCalledWith(expect.objectContaining({ accountId: 'test-account-sealed' }))
       expect(emitSpy).toHaveBeenCalledWith({ type: 'retiringLegacyStores', accountId: 'test-account-sealed' })
+    })
+
+    describe('on a sealed device with plaintext stores left, without the legacy upgrade', () => {
+      const accountId = 'test-account-leftover'
+      const chunkKey = ['doc-1', 'snapshot', 'heads-1']
+      const chunk = new Uint8Array([1, 2, 3])
+
+      beforeEach(() => {
+        vi.stubGlobal('indexedDB', new IDBFactory())
+        vi.stubGlobal('IDBKeyRange', FakeIDBKeyRange)
+        mockOpenLocalStorage.mockImplementationOnce(options => realOpenLocalStorage(options as openLocalStorageModule.OpenLocalStorageOptions))
+      })
+
+      afterEach(() => {
+        vi.unstubAllGlobals()
+      })
+
+      it('opens the sealed stores, leaves the plaintext ones alone and records the device as sealed', async () => {
+        const keyring = new Keyring()
+        keyring.replace(new Map([['2', await generateVaultKey()]]), '2')
+        const { wrap } = await LocalCipher.create(keyring, accountId)
+        const sealed = new VaultIndexedDBStorageAdapter(getSealedAutomergeDBName(accountId), { version: 1, extraStores: ['meta'] })
+        await sealed.addMeta(DSK_KEY, wrap)
+        await sealed.close()
+        // An old build's tab wrote to the plaintext stores after the device was sealed
+        const plaintext = new VaultIndexedDBStorageAdapter(getAutomergeDBName(accountId))
+        await plaintext.save(chunkKey, chunk)
+        await plaintext.close()
+        const ctx = new SyncWorkerContext({
+          accountId,
+          keys: createMockKeyProvider(),
+          localKeys: keyring,
+          clientEventHub,
+          apiClient: new SyncApiClient(),
+          sealedDataVersion: 3,
+        })
+        vi.spyOn(ctx.lifecycle, 'start').mockResolvedValue(undefined)
+
+        await ctx.initialize()
+
+        expect(ctx.localStorageState).toEqual({ mode: 'sealed', retired: true })
+        await expect(readMaxDeviceVersion(ctx)()).resolves.toBe(Number.POSITIVE_INFINITY)
+        const reopened = new VaultIndexedDBStorageAdapter(getAutomergeDBName(accountId))
+        try {
+          expect(await reopened.load(chunkKey)).toEqual(chunk)
+        } finally {
+          await reopened.close()
+        }
+        await ctx.shutdown()
+      })
     })
 
     it('reports local data it cannot open, with the unpushed change count, and does not start', async () => {
@@ -656,7 +727,6 @@ describe('SyncWorkerContext', () => {
         keys: createMockKeyProvider(),
         clientEventHub,
         apiClient: new SyncApiClient(),
-        upgradeLocalEncryption: true,
         sealedDataVersion: 3,
       })
       vi.spyOn(ctx.lifecycle, 'start').mockResolvedValue(undefined)
@@ -742,7 +812,6 @@ describe('SyncWorkerContext', () => {
         localKeys: keyring,
         clientEventHub,
         apiClient: new SyncApiClient(),
-        upgradeLocalEncryption: true,
       })
       vi.spyOn(ctx.lifecycle, 'start').mockResolvedValue(undefined)
       await ctx.initialize()
@@ -796,7 +865,6 @@ describe('SyncWorkerContext', () => {
         keys: createMockKeyProvider(),
         clientEventHub,
         apiClient: new SyncApiClient(),
-        upgradeLocalEncryption: true,
       })
       vi.spyOn(ctx.lifecycle, 'start').mockResolvedValue(undefined)
       await ctx.initialize()
