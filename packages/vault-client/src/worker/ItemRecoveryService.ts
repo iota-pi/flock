@@ -8,14 +8,13 @@ import type { RecoveryManager } from './RecoveryManager'
 import type { SnapshotPusher } from './SnapshotPusher'
 import type { SnapshotSchedule } from './SnapshotSchedule'
 import { toDocumentIdFromItemId } from './utils/automerge'
-import { fireAndForget } from '../utils/fireAndForget'
 
 export interface ItemRecoveryServiceDeps {
   repoManager: AutomergeRepoManager
   docStore: AutomergeDocStore
   recoveryManager: RecoveryManager
   snapshotSchedule: Pick<SnapshotSchedule, 'markItemDirty'>
-  snapshotPusher: Pick<SnapshotPusher, 'flushPendingSnapshots' | 'clearOversized'>
+  snapshotPusher: Pick<SnapshotPusher, 'clearOversized'>
   reconciler: Pick<ItemReconciler, 'reconcile'>
   /**
    * Runs a poll that fetches the item's snapshot, and returns whether the server's copy merged. False
@@ -57,30 +56,24 @@ export class ItemRecoveryService {
   /**
    * Releases a quarantined item, pushes its snapshot again and fetches the server's. The fetch is a
    * merge, so it's harmless where the server's copy was never the problem; where it was (a snapshot
-   * that didn't decrypt or hydrate), a fetch that fails again quarantines the item again.
+   * that didn't decrypt or hydrate), a fetch that fails again quarantines the item again. The push is
+   * due now and the reconciler asks for the poll that runs both.
    */
   async retryRecoveryItem(itemId: ItemId): Promise<void> {
     const { recoveryManager, snapshotSchedule, snapshotPusher, reconciler } = this.deps
     await recoveryManager.unquarantine(itemId)
     snapshotPusher.clearOversized(itemId)
-    snapshotSchedule.markItemDirty(itemId)
+    snapshotSchedule.markItemDirty(itemId, 0)
     reconciler.reconcile(itemId, { fetch: true })
-    fireAndForget(
-      snapshotPusher.flushPendingSnapshots(),
-      'ItemRecoveryService:retryRecoveryItem:flushPendingSnapshots',
-    )
   }
 
   /** Copies an oversized item to a new ID and deletes the old one. Returns the new item's ID. */
   async recreateOversizedItem(itemId: ItemId): Promise<ItemId> {
-    const { itemOperations, snapshotPusher } = this.deps
+    const { itemOperations, snapshotPusher, snapshotSchedule } = this.deps
     const newItemId = await itemOperations.recreateOversizedItem(itemId)
-    // The deleted old item is too large to upload, so it is pushed as a metadata-only tombstone
+    // The deleted old item is too large to upload, so it is pushed as a metadata-only tombstone, due now
     snapshotPusher.clearOversized(itemId)
-    fireAndForget(
-      snapshotPusher.flushPendingSnapshots(),
-      'ItemRecoveryService:recreateOversizedItem:flushPendingSnapshots',
-    )
+    snapshotSchedule.markItemDirty(itemId, 0)
     return newItemId
   }
 }
