@@ -36,8 +36,7 @@ export interface FindSnapshotsCoveredLocallyParams {
 }
 
 function isNewerThanBase(entry: ManifestEntry, params: FindSnapshotsCoveredLocallyParams): boolean {
-  const serverVersion = typeof entry.version === 'number' ? entry.version : 1
-  return serverVersion > (params.localVersionsMap.get(entry.itemId)?.baseVersion ?? 0)
+  return entry.version > (params.localVersionsMap.get(entry.itemId)?.baseVersion ?? 0)
 }
 
 /**
@@ -68,7 +67,7 @@ export async function findSnapshotsCoveredLocally(params: FindSnapshotsCoveredLo
       if (!doc || !Automerge.hasHeads(doc, heads)) return null
       return {
         itemId: entry.itemId,
-        version: entry.version ?? 1,
+        version: entry.version,
         heads,
         docHeads: Automerge.getHeads(doc),
         isNewer: isNewerThanBase(entry, params),
