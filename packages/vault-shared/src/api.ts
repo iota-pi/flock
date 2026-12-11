@@ -104,7 +104,7 @@ export const FetchItemsInputSchema = z.object({
 
 export type ManifestEntry = {
   itemId: ItemId
-  version?: number
+  version: number
   isDeleted?: boolean
   /** The stored snapshot's encrypted heads, when the device that uploaded it sent them */
   heads?: z.infer<typeof CryptoResultSchema>

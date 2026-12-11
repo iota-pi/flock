@@ -321,9 +321,7 @@ export class ManifestHydrator {
     const itemId = item.item as ItemId
     try {
       const manifestEntry = manifestById.get(itemId)
-      const serverVersion = (manifestEntry?.version && manifestEntry.version > 0)
-        ? manifestEntry.version
-        : (item.version ?? 1)
+      const serverVersion = manifestEntry?.version ?? item.version ?? 1
 
       if (item.metadata?.deleted === true) {
         return {

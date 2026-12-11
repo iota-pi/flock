@@ -1442,9 +1442,9 @@ describe('ManifestSyncManager', () => {
 
       mockFetchManifest.mockResolvedValue({
         manifest: [
-          { itemId: 'item-active-1' },
-          { itemId: 'item-tombstone-1', isDeleted: true },
-          { itemId: 'item-tombstone-2', isDeleted: true },
+          { itemId: 'item-active-1', version: 1 },
+          { itemId: 'item-tombstone-1', version: 1, isDeleted: true },
+          { itemId: 'item-tombstone-2', version: 1, isDeleted: true },
         ],
       })
 
@@ -1491,7 +1491,7 @@ describe('ManifestSyncManager', () => {
 
       mockFetchManifest.mockResolvedValue({
         manifest: [
-          { itemId: 'item-local', isDeleted: true },
+          { itemId: 'item-local', version: 1, isDeleted: true },
         ],
       })
 

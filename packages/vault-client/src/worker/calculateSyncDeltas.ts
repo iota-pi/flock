@@ -45,7 +45,7 @@ function calculateInboundDeltas(ctx: DeltaContext) {
   for (const entry of ctx.manifest) {
     const id = entry.itemId
     if (!id) continue
-    const serverVersion = typeof entry.version === 'number' ? entry.version : 1
+    const serverVersion = entry.version
     const isDeleted = entry.isDeleted
 
     const baseVersion = ctx.localVersionsMap.get(id)?.baseVersion ?? 0

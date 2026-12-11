@@ -150,7 +150,7 @@ describe('ManifestHydrator', () => {
 
       const result = await hydrator.hydrateRemoteItem(
         item as any,
-        manifestOf({ itemId: 'item-binary' as ItemId }),
+        manifestOf({ itemId: 'item-binary' as ItemId, version: 1 }),
         new Set(['item-binary' as ItemId]),
       )
 
@@ -176,7 +176,7 @@ describe('ManifestHydrator', () => {
 
       const result = await hydrator.hydrateRemoteItem(
         item as any,
-        manifestOf({ itemId: 'item-no-heads' as ItemId }),
+        manifestOf({ itemId: 'item-no-heads' as ItemId, version: 1 }),
         new Set(['item-no-heads' as ItemId]),
       )
 
@@ -248,7 +248,7 @@ describe('ManifestHydrator', () => {
 
       const result = await hydrator.hydrateRemoteItem(
         item as any,
-        manifestOf({ itemId: 'item-un-decryptable' as ItemId }),
+        manifestOf({ itemId: 'item-un-decryptable' as ItemId, version: 1 }),
         new Set(),
       )
 
@@ -268,7 +268,7 @@ describe('ManifestHydrator', () => {
 
       const result = await hydrator.hydrateRemoteItem(
         item as any,
-        manifestOf({ itemId: 'item-crash' as ItemId }),
+        manifestOf({ itemId: 'item-crash' as ItemId, version: 1 }),
         new Set(),
       )
 
@@ -323,7 +323,7 @@ describe('ManifestHydrator', () => {
 
       const result = await createHydrator().fetchAndHydrateRemoteItems({
         missingIds: ['item-legacy' as ItemId],
-        manifest: [{ itemId: 'item-legacy' as ItemId }],
+        manifest: [{ itemId: 'item-legacy' as ItemId, version: 1 }],
         knownSet: new Set(),
         tombstoneSet: new Set(),
       })
@@ -454,7 +454,7 @@ describe('ManifestHydrator', () => {
 
       const result = await hydrator.fetchAndHydrateRemoteItems({
         missingIds: ['item-1' as ItemId],
-        manifest: [{ itemId: 'item-1' as ItemId }],
+        manifest: [{ itemId: 'item-1' as ItemId, version: 1 }],
         knownSet: new Set(),
         tombstoneSet: new Set(),
       })
@@ -556,7 +556,7 @@ describe('ManifestHydrator', () => {
 
       const result = await hydrator.fetchAndHydrateRemoteItems({
         missingIds: ['item-new-key' as ItemId],
-        manifest: [{ itemId: 'item-new-key' as ItemId }],
+        manifest: [{ itemId: 'item-new-key' as ItemId, version: 1 }],
         knownSet: new Set(),
         tombstoneSet: new Set(),
       })
@@ -628,7 +628,7 @@ describe('ManifestHydrator', () => {
       const ids = ['item-1', 'item-2', 'item-3'] as ItemId[]
       const fetchParams = {
         missingIds: ids,
-        manifest: ids.map(itemId => ({ itemId })),
+        manifest: ids.map(itemId => ({ itemId, version: 1 })),
         knownSet: new Set<ItemId>(),
         tombstoneSet: new Set<ItemId>(),
       }
@@ -662,7 +662,7 @@ describe('ManifestHydrator', () => {
     describe('a snapshot request that fails', () => {
       const params = {
         missingIds: ['item-err' as ItemId],
-        manifest: [{ itemId: 'item-err' as ItemId }],
+        manifest: [{ itemId: 'item-err' as ItemId, version: 1 }],
         knownSet: new Set<ItemId>(),
         tombstoneSet: new Set<ItemId>(),
       }
@@ -730,7 +730,7 @@ describe('ManifestHydrator', () => {
       })
 
       const missingIds = items.map(entry => entry.item as ItemId)
-      const manifest = items.map(entry => ({ itemId: entry.item as ItemId }))
+      const manifest = items.map(entry => ({ itemId: entry.item as ItemId, version: 1 }))
 
       const result = await customHydrator.fetchAndHydrateRemoteItems({
         missingIds,
@@ -767,7 +767,7 @@ describe('ManifestHydrator', () => {
         hydrator.fetchAndHydrateRemoteItems(
           {
             missingIds: items.map(e => e.item as ItemId),
-            manifest: items.map(e => ({ itemId: e.item as ItemId })),
+            manifest: items.map(e => ({ itemId: e.item as ItemId, version: 1 })),
             knownSet: new Set(),
             tombstoneSet: new Set(),
           },

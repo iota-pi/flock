@@ -114,7 +114,7 @@ describe('calculateSyncDeltas', () => {
     it('never resurrects locally tombstoned items with active server snapshot', () => {
       const result = calculateSyncDeltas({
         manifest: [
-          { itemId: 'item-tombstoned' as ItemId }, // active on server
+          { itemId: 'item-tombstoned' as ItemId, version: 1 }, // active on server
         ],
         force: false,
         knownItemIds: [],
