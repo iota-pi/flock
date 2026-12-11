@@ -161,7 +161,7 @@ describe('SnapshotPusher in a poll', () => {
     keys: KeyProvider
     onDueChanged: () => void
     isCaughtUp: () => boolean
-    hasPendingMarks: () => Promise<boolean>
+    hasPendingMarks: () => boolean
   }
   let caughtUp: boolean
   let pendingMarks: boolean
@@ -201,7 +201,7 @@ describe('SnapshotPusher in a poll', () => {
       keys,
       onDueChanged: () => onDueChanged(),
       isCaughtUp: () => caughtUp,
-      hasPendingMarks: async () => pendingMarks,
+      hasPendingMarks: () => pendingMarks,
     }
 
     records = createMemoryItemRecords()

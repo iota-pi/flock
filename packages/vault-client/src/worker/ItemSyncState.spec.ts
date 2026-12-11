@@ -557,4 +557,103 @@ describe('ItemSyncState', () => {
       expect(state.isCovered(ITEM_1, base())).toBe(true)
     })
   })
+
+  describe('pending marks', () => {
+    it('writes a mark through at once, and a save never touches it', async () => {
+      let now = 1_000
+      const state = createState(() => now)
+
+      await state.markPending([ITEM_1])
+      expect(state.isPending(ITEM_1)).toBe(true)
+      expect((await storedRecord(ITEM_1))?.pending).toEqual({ tick: state.getPendingTick(ITEM_1), createdAt: 1_000 })
+
+      state.raiseBaseVersion(ITEM_1, 3)
+      await db.update<ItemSyncRecord>(SYNC_LOG_STORES.items, [ITEM_1], current => current && {
+        ...current,
+        pending: { tick: 99, createdAt: 500 },
+      })
+      await state.save()
+      expect(await storedRecord(ITEM_1)).toEqual({ itemId: ITEM_1, baseVersion: 3, pending: { tick: 99, createdAt: 500 } })
+
+      now = 5_000
+      await state.markPending([ITEM_1])
+      const renewed = await storedRecord(ITEM_1)
+      // The stored mark's age wins, as a frozen session's would
+      expect(renewed?.pending?.createdAt).toBe(500)
+      expect(renewed?.pending?.tick).not.toBe(99)
+      expect(state.listPendingMarks().get(ITEM_1)).toEqual(renewed?.pending)
+    })
+
+    it('clears a mark only while its tick is still the one given', async () => {
+      const state = createState()
+      await state.markPending([ITEM_1])
+      const tick = state.getPendingTick(ITEM_1)!
+      await state.markPending([ITEM_1])
+
+      await state.clearPending(ITEM_1, tick)
+      expect(state.listPending()).toEqual([ITEM_1])
+      expect((await storedRecord(ITEM_1))?.pending).toBeDefined()
+
+      await state.clearPending(ITEM_1, state.getPendingTick(ITEM_1)!)
+      expect(state.isPending(ITEM_1)).toBe(false)
+      expect(await storedRecord(ITEM_1)).toEqual({ itemId: ITEM_1 })
+    })
+
+    it("keeps a frozen session's newer mark when clearing this session's", async () => {
+      const state = createState()
+      await state.markPending([ITEM_1])
+      const tick = state.getPendingTick(ITEM_1)!
+      await createState().markPending([ITEM_1])
+
+      await state.clearPending(ITEM_1, tick)
+
+      expect(state.isPending(ITEM_1)).toBe(false)
+      expect((await storedRecord(ITEM_1))?.pending?.tick).not.toBe(tick)
+    })
+
+    it('records why a push skipped an item, writing only when the reason changes', async () => {
+      const state = createState()
+      await state.recordPendingBlocked(ITEM_1, 'unloadable')
+      expect(await storedRecord(ITEM_1)).toBeUndefined()
+
+      await state.markPending([ITEM_1])
+      const update = vi.spyOn(db, 'update')
+      await state.recordPendingBlocked(ITEM_1, 'unloadable')
+      await state.recordPendingBlocked(ITEM_1, 'unloadable')
+
+      expect(update).toHaveBeenCalledTimes(1)
+      expect((await storedRecord(ITEM_1))?.pending?.blocked).toBe('unloadable')
+      // A new mark keeps the reason until a push records another
+      await state.markPending([ITEM_1])
+      expect(state.listPendingMarks().get(ITEM_1)?.blocked).toBe('unloadable')
+    })
+
+    it('loads the stored marks, keeping one set before the load', async () => {
+      await db.put(
+        SYNC_LOG_STORES.items,
+        { itemId: ITEM_1, pending: { tick: 1, createdAt: 100 } },
+        { itemId: ITEM_2, baseVersion: 2 },
+      )
+      const state = createState(() => 1_000)
+      const update = vi.spyOn(db, 'update').mockRejectedValueOnce(new Error('disk full'))
+      await expect(state.markPending([ITEM_2])).rejects.toThrow('disk full')
+      update.mockRestore()
+
+      await state.load()
+
+      expect(state.listPending().sort()).toEqual([ITEM_1, ITEM_2])
+      expect(state.getPendingTick(ITEM_1)).toBe(1)
+      expect(state.getBaseVersion(ITEM_2)).toBe(2)
+    })
+
+    it('stores a mark after the session has stopped, but keeps none in memory', async () => {
+      const state = createState()
+      await state.shutdown()
+
+      await state.markPending([ITEM_1])
+
+      expect(state.isPending(ITEM_1)).toBe(false)
+      expect((await storedRecord(ITEM_1))?.pending).toBeDefined()
+    })
+  })
 })

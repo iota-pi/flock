@@ -43,7 +43,7 @@ export interface SyncLogPullerDeps {
   keys: KeyProvider
   session: SyncSessionState
   /** Applies rows, records which docs gained changes for snapshot coverage, and indexes the items they were applied to */
-  incoming: Pick<IncomingChanges, 'apply' | 'readPending' | 'takeAddedChanges' | 'indexApplied'>
+  incoming: Pick<IncomingChanges, 'apply' | 'takeAddedChanges' | 'indexApplied'>
   reconciler: Pick<ItemReconciler, 'park' | 'onLogEntry'>
   /** Asks for the manifest syncs catching up and recovering lost rows need (`ManifestSyncManager.ask`) */
   askManifest: (options: ManifestAskOptions) => ManifestAsk
@@ -59,7 +59,6 @@ export interface SyncLogPullerDeps {
 /** What the rows of one page share */
 interface PageContext {
   timedOutKeys: Set<string>
-  pending?: ReadonlySet<ItemId>
 }
 
 /**
@@ -266,7 +265,6 @@ export class SyncLogPuller {
     if (this.deps.session.isShutdown) return
     const entries = [...page.entries].sort((a, b) => a.seq - b.seq)
     const appliedItems = new Set<ItemId>()
-    // One page shares a read of the pending marks, taken when its first row is applied
     const context: PageContext = { timedOutKeys: new Set<string>() }
     const start = { ...this.position }
     let stoppedAtGap = false
@@ -361,11 +359,9 @@ export class SyncLogPuller {
       return false
     }
 
-    // Outside the try: failing to read the marks is a storage failure, which fails the page rather than parking rows
-    context.pending ??= await this.deps.incoming.readPending()
     let applied: boolean
     try {
-      applied = await this.deps.incoming.apply(itemId, bytes, context.pending)
+      applied = await this.deps.incoming.apply(itemId, bytes)
     } catch (error) {
       log.warn(`Couldn't apply log row ${entry.seq} to ${itemId}`, error)
       await this.park(entry, 'apply')

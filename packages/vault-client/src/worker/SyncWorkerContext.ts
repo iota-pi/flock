@@ -16,10 +16,11 @@ import { ManifestHydrator } from './ManifestHydrator'
 import { ManifestSyncManager } from './ManifestSyncManager'
 import { ItemOperations } from './ItemOperations'
 import { INBOUND_MESSAGE_RESOLVABLE_KINDS, RecoveryManager } from './RecoveryManager'
-import { ChangeOutbox, readPendingMarks, type PendingMark } from './ChangeOutbox'
+import { ChangeOutbox } from './ChangeOutbox'
 import { ItemReconciler } from './ItemReconciler'
 import { IncomingChanges } from './IncomingChanges'
 import { ItemSyncState } from './ItemSyncState'
+import type { PendingMark } from './stores/itemSyncRecords'
 import { SyncLogPuller } from './SyncLogPuller'
 import type { ClientEventHub } from './SyncEventHub'
 import { SyncStatusManager } from './SyncStatusManager'
@@ -345,7 +346,6 @@ export class SyncWorkerContext {
     const incoming = new IncomingChanges({
       docStore,
       indexManager,
-      marks: readPendingMarks(syncLogDatabase),
       itemSyncState,
       onItemApplied: itemId => this.notifyDocumentReceived(itemId),
       isUnindexed: itemId => accountSettings.isSettingsDoc(itemId) || isIndexDocument(itemId),
@@ -392,7 +392,6 @@ export class SyncWorkerContext {
     const logExchange = createLogExchange({ accountId, session, puller, apiClient: this.apiClient })
 
     const changeOutbox = new ChangeOutbox({
-      db: syncLogDatabase,
       docStore,
       keys,
       session,
@@ -438,7 +437,7 @@ export class SyncWorkerContext {
       apiClient: this.apiClient,
       runPollNow: () => signals.raise.pollNow(),
       isCaughtUp: () => puller.isCaughtUp,
-      hasPendingMarks: async () => (await changeOutbox.listPending()).length > 0,
+      hasPendingMarks: () => itemSyncState.listPending().length > 0,
     })
 
     const dataVersionTracker = new DataVersionTracker({
@@ -795,7 +794,7 @@ export class SyncWorkerContext {
 
   /**
    * Tells the app this device's local data can't be opened, with how many items have changes that may
-   * not have been pushed (the outbox's records, which need no key), so it can offer recovery. The data
+   * not have been pushed (pending marks in the item sync records, which need no key), so it can offer recovery. The data
    * is never reset here.
    */
   private async reportLocalDataUnavailable(error: LocalKeyUnavailableError | LocalDataUnreadableError): Promise<void> {
@@ -999,9 +998,9 @@ export class SyncWorkerContext {
    */
   async countUnpushedChanges(): Promise<UnpushedChanges> {
     const { pending, quarantined } = await this.readUnsyncedMarks()
-    const stuckItems = countStuckItems(pending, Date.now())
+    const stuckItems = countStuckItems(pending.values(), Date.now())
     return {
-      pendingItems: pending.length,
+      pendingItems: pending.size,
       quarantinedItems: quarantined.size,
       ...(stuckItems ? { stuckItems } : {}),
     }
@@ -1010,7 +1009,7 @@ export class SyncWorkerContext {
   /** Counts the items with pending marks or in `otherItemIds` once each, and quarantined items apart */
   private async countChanges(otherItemIds: ItemId[]): Promise<UnsyncedChanges> {
     const { pending, quarantined } = await this.readUnsyncedMarks()
-    const pendingItems = new Set([...pending.map(mark => mark.itemId), ...otherItemIds])
+    const pendingItems = new Set([...pending.keys(), ...otherItemIds])
     for (const itemId of quarantined) {
       pendingItems.delete(itemId)
     }
@@ -1018,13 +1017,14 @@ export class SyncWorkerContext {
   }
 
   /** The pending marks of items that aren't quarantined, and the quarantined items */
-  private async readUnsyncedMarks(): Promise<{ pending: PendingMark[], quarantined: Set<ItemId> }> {
-    const { changeOutbox, recoveryManager } = this.services
-    const [marks, recoveryEntries] = await Promise.all([
-      changeOutbox.listMarks(),
-      recoveryManager.listRecoveryItems(),
-    ])
+  private async readUnsyncedMarks(): Promise<{ pending: Map<ItemId, PendingMark>, quarantined: Set<ItemId> }> {
+    const { itemSyncState, recoveryManager } = this.services
+    const recoveryEntries = await recoveryManager.listRecoveryItems()
     const quarantined = new Set(recoveryEntries.map(entry => entry.itemId))
-    return { pending: marks.filter(mark => !quarantined.has(mark.itemId)), quarantined }
+    const pending = itemSyncState.listPendingMarks()
+    for (const itemId of quarantined) {
+      pending.delete(itemId)
+    }
+    return { pending, quarantined }
   }
 }

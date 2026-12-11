@@ -234,6 +234,6 @@ export class Device {
   }
 
   async pending(): Promise<ItemId[]> {
-    return this.services.changeOutbox.listPending()
+    return this.services.itemSyncState.listPending()
   }
 }

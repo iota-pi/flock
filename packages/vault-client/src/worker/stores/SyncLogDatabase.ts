@@ -1,4 +1,10 @@
-import { getSyncLogDatabaseName, SYNC_LOG_STORES, type SyncLogStoreName } from '../../shared/syncLogStorage'
+import {
+  getSyncLogDatabaseName,
+  SYNC_LOG_STORES,
+  type ReservedSyncLogStoreName,
+  type SyncLogStoreName,
+} from '../../shared/syncLogStorage'
+import type { ItemSyncRecord } from './itemSyncRecords'
 import { runStorageOperation } from '../../utils/storageManager'
 import { createLogger } from '../../utils/logger'
 
@@ -14,18 +20,17 @@ const DB_VERSION = 3
 const REMOVED_STORES = ['snapshot-rechecks']
 
 /**
- * The stores a new database gets. The reserved names (`first-start`, `unconfirmed-pulls`) aren't
- * created: an older database keeps them untouched, which needs no version change.
+ * The stores a new database gets. The reserved names (`outbox`, `first-start`, `unconfirmed-pulls`)
+ * aren't created: an older database keeps them, which needs no version change.
  */
 const KEY_PATHS: Record<SyncLogStoreName, string> = {
-  [SYNC_LOG_STORES.outbox]: 'itemId',
   [SYNC_LOG_STORES.parked]: 'seq',
   [SYNC_LOG_STORES.items]: 'itemId',
 }
 
 /**
  * The account's sync log database, opened on first use. It talks to IndexedDB directly rather than
- * through localforage, because clearing a pending mark must compare and delete in one transaction:
+ * through localforage, because clearing a pending mark must compare and write in one transaction:
  * a displaced (frozen) session can still write one.
  */
 export class SyncLogDatabase {
@@ -42,7 +47,8 @@ export class SyncLogDatabase {
   static async countPending(accountId: string): Promise<number> {
     const database = new SyncLogDatabase(accountId)
     try {
-      return await database.count(SYNC_LOG_STORES.outbox)
+      const records = await database.getAll<ItemSyncRecord>(SYNC_LOG_STORES.items)
+      return records.filter(record => record.pending !== undefined).length
     } finally {
       await database.close()
     }
@@ -116,10 +122,6 @@ export class SyncLogDatabase {
     return await this.transact<T[]>(store, 'readonly', objectStore => objectStore.getAll()) ?? []
   }
 
-  async count(store: SyncLogStoreName): Promise<number> {
-    return await this.transact<number>(store, 'readonly', objectStore => objectStore.count()) ?? 0
-  }
-
   async put(store: SyncLogStoreName, ...records: object[]): Promise<void> {
     if (records.length === 0) return
     await this.transact(store, 'readwrite', objectStore => {
@@ -159,15 +161,27 @@ export class SyncLogDatabase {
     })
   }
 
-  /** Deletes the record at `key` if `matches` accepts it, in one transaction */
-  async deleteIf<T>(store: SyncLogStoreName, key: IDBValidKey, matches: (record: T) => boolean): Promise<void> {
-    await this.transact(store, 'readwrite', objectStore => {
-      const current = objectStore.get(key) as IDBRequest<T | undefined>
-      current.onsuccess = () => {
-        if (current.result !== undefined && matches(current.result)) {
-          objectStore.delete(key)
-        }
-      }
+  /**
+   * Runs `task` over a reserved store and a store in use, in one read-write transaction, for the
+   * migration app's imports. Returns false without running it if this database lacks the reserved
+   * store, as a new one does.
+   */
+  async migrateFromReserved(
+    reserved: ReservedSyncLogStoreName,
+    store: SyncLogStoreName,
+    task: (from: IDBObjectStore, to: IDBObjectStore) => void,
+  ): Promise<boolean> {
+    return runStorageOperation(async () => {
+      const db = await this.open()
+      if (!db.objectStoreNames.contains(reserved)) return false
+      await new Promise<void>((resolve, reject) => {
+        const transaction = db.transaction([reserved, store], 'readwrite')
+        task(transaction.objectStore(reserved), transaction.objectStore(store))
+        transaction.oncomplete = () => resolve()
+        transaction.onerror = () => reject(transaction.error)
+        transaction.onabort = () => reject(transaction.error)
+      })
+      return true
     })
   }
 

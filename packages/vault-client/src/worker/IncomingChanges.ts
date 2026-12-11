@@ -1,5 +1,4 @@
 import type { ItemId } from '@vault/shared'
-import type { PendingMarkReader } from './ChangeOutbox'
 import type { AutomergeDocStore, AutomergeIndexManager } from './docStore'
 import type { ItemSyncState } from './ItemSyncState'
 import { areHeadsEqual } from './utils/automerge'
@@ -8,9 +7,7 @@ import { AsyncMutex } from '../utils/AsyncMutex'
 export interface IncomingChangesDeps {
   docStore: Pick<AutomergeDocStore, 'applyIncomingChanges' | 'flushToStorage' | 'getAutomergeItem'>
   indexManager: Pick<AutomergeIndexManager, 'addItemIds' | 'removeItemIds'>
-  /** The outbox's pending marks (see `readPendingMarks`) */
-  marks: PendingMarkReader
-  itemSyncState: Pick<ItemSyncState, 'getServerHeads' | 'setServerHeads'>
+  itemSyncState: Pick<ItemSyncState, 'getServerHeads' | 'setServerHeads' | 'isPending'>
   /** Called for each item log changes were applied to, so the app sees a new document */
   onItemApplied: (itemId: ItemId) => void
   /** Whether an item is kept out of the index here, such as the account settings doc, which isn't an item */
@@ -32,24 +29,15 @@ export class IncomingChanges {
   constructor(private readonly deps: IncomingChangesDeps) {}
 
   /**
-   * Reads which items are marked pending, so a page of rows can share one read. A mark written after
-   * this is seen a page late, which the heads check in `apply` covers: the edit it marks moved the doc
-   * off its server heads.
-   */
-  async readPending(): Promise<ReadonlySet<ItemId>> {
-    return new Set(await this.deps.marks.listPending())
-  }
-
-  /**
    * Applies a row. Returns false when its dependencies are missing, and nothing was stored for an
-   * unloaded doc. Applying never marks an item pending. `pending` is a `readPending` result to use
-   * instead of reading the item's mark.
+   * unloaded doc. Applying never marks an item pending.
    *
-   * Server heads follow the doc only if the doc matched them before these changes. Otherwise it held
-   * changes of its own, which its mark may not have reached storage to say, so they'd never be pushed.
+   * Server heads follow the doc only if the item isn't pending and the doc matched them before these
+   * changes. Otherwise it held changes of its own, which no mark may say yet (an edit marks its item
+   * after changing the doc, and a frozen session's mark isn't known here), so they'd never be pushed.
    */
-  async apply(itemId: ItemId, bytes: Uint8Array, pending?: ReadonlySet<ItemId>): Promise<boolean> {
-    const isPending = pending ? pending.has(itemId) : await this.deps.marks.isPending(itemId)
+  async apply(itemId: ItemId, bytes: Uint8Array): Promise<boolean> {
+    const isPending = this.deps.itemSyncState.isPending(itemId)
     const result = await this.deps.docStore.applyIncomingChanges(itemId, bytes, ({ headsBefore, headsAfter }) => {
       if (isPending || !headsBefore || !areHeadsEqual(headsBefore, this.deps.itemSyncState.getServerHeads(itemId))) return
       this.deps.itemSyncState.setServerHeads(itemId, headsAfter)

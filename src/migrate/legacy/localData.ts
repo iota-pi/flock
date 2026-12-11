@@ -7,8 +7,8 @@ import {
   getSyncMetadataStorage,
   SYNC_METADATA_KEYS,
   databaseExists,
-  datePendingMarks,
   importItemSyncRecords,
+  importPendingMarks,
 } from '@vault/client/worker'
 import type { PersistedSyncCursors, ItemSyncRecord } from '@vault/client/worker'
 import { createLogger } from 'src/utils/logger'
@@ -22,6 +22,8 @@ const log = createLogger('localData')
  * - cursor arrays and numeric `lastModified` entries
  * - the whole-account `lastModified` and `syncedHeads` values, which became per-item sync records
  *   in the sync log database (level 4)
+ * - the pending marks of the sync log database's `outbox` store, which moved into those records
+ *   (level 4)
  * - the `manual-recovery-metadata` store and duplicate manual recovery entries
  *
  * A value is copied only when the current key is missing, and the old one is removed only after
@@ -350,7 +352,7 @@ export async function migrateLegacyLocalData(accountId: string): Promise<void> {
   }
   // After the values above, which bring older layouts into the keys it reads
   await migrateItemSyncRecords(accountId)
-  await datePendingMarks(accountId)
+  await importPendingMarks(accountId)
   await migrateManualRecoveryEntries(accountId)
 }
 

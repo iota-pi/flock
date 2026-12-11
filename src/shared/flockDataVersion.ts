@@ -7,8 +7,8 @@
  *   docs/local-encryption.md). It changes only the account's data, not the device's.
  * - Version 3 is local data sealed with a device storage key, with no plaintext stores left (Part 2
  *   of docs/local-encryption.md). It changes only the device's data, not the account's.
- * - Version 4 is per-item sync records and the sync reset. Each item's server heads, base version
- *   and dirty flag are in the sync log database, with no whole-account `lastModified` or
+ * - Version 4 is per-item sync records and the sync reset. Each item's server heads, base version,
+ *   dirty flag and pending mark are in the sync log database, with no whole-account `lastModified` or
  *   `syncedHeads` values left, and the device has moved onto the sync log, trusts no server heads
  *   from before it and holds no write-ahead log (see "Moving onto the log" in docs/sync-design.md).
  *   It changes only the device's data.

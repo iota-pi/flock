@@ -78,7 +78,7 @@ export interface SnapshotPusherOptions {
    * Whether any item has a pending mark. A pushed mark's acknowledgement makes its item dirty in
    * the same poll, so a flush with nothing dirty yet still has something to upload.
    */
-  hasPendingMarks: () => Promise<boolean>
+  hasPendingMarks: () => boolean
 }
 
 /** A push's result, and whether every batch in it was sent and accepted */
@@ -163,7 +163,7 @@ export class SnapshotPusher {
     // Saved first, in case the page is closing
     state.flushPendingSave()
     if (!session.isOperational) return { persisted: 0, total: 0 }
-    if (state.dirtyCount === 0 && !(await this.deps.hasPendingMarks())) {
+    if (state.dirtyCount === 0 && !this.deps.hasPendingMarks()) {
       return { persisted: 0, total: 0 }
     }
     // The page may be closing, or the user asked: worth one more try past a quota deferral

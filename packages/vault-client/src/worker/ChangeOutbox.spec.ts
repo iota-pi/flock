@@ -1,10 +1,11 @@
 import type { Mock } from 'vitest'
 import { IDBFactory } from 'fake-indexeddb'
 import { MAX_INCREMENTAL_MESSAGE_BYTES, type ItemId } from '@vault/shared'
-import { ChangeOutbox, readPendingMarks, type ChangeOutboxDeps, type PendingMark } from './ChangeOutbox'
+import { ChangeOutbox, type ChangeOutboxDeps } from './ChangeOutbox'
 import type { LogExchange } from './LogExchange'
 import { ItemSyncState } from './ItemSyncState'
 import { SyncLogDatabase } from './stores/SyncLogDatabase'
+import { readItemSyncRecords, type ItemSyncRecord, type PendingMark } from './stores/itemSyncRecords'
 import { SyncSessionState } from './SyncSessionState'
 import { SYNC_LOG_STORES } from '../shared/syncLogStorage'
 import { SYNC_BATCH_SIZES, SYNC_TIMEOUTS } from '../shared/syncConfig'
@@ -33,6 +34,18 @@ describe('ChangeOutbox', () => {
   let now: number
   let outbox: ChangeOutbox
 
+  /** The items pending in memory, checking that their stored records agree */
+  async function listPending(): Promise<ItemId[]> {
+    const stored = (await readItemSyncRecords(db)).filter(record => record.pending).map(record => record.itemId)
+    const inMemory = itemSyncState.listPending()
+    expect([...stored].sort()).toEqual([...inMemory].sort())
+    return inMemory
+  }
+
+  async function storedMark(itemId: ItemId): Promise<PendingMark | undefined> {
+    return (await db.get<ItemSyncRecord>(SYNC_LOG_STORES.items, itemId))?.pending
+  }
+
   /** The server acknowledges every row */
   const acknowledge: LogExchange = async (push, onResults) => {
     await onResults(push.map((message, index) => ({ itemId: message.itemId, seq: index + 1 })))
@@ -42,7 +55,7 @@ describe('ChangeOutbox', () => {
     vi.stubGlobal('indexedDB', new IDBFactory())
     db = new SyncLogDatabase('account-1')
     session = new SyncSessionState()
-    itemSyncState = new ItemSyncState({ db, session })
+    itemSyncState = new ItemSyncState({ db, session, now: () => now })
     docStore = {
       readChangesSince: vi.fn().mockResolvedValue({ changes: [bytes(10)], heads: ['head-2'] }),
       hasDataInStorage: vi.fn().mockResolvedValue(true),
@@ -57,7 +70,6 @@ describe('ChangeOutbox', () => {
     onAcknowledged = vi.fn((itemId: ItemId) => itemSyncState.markDirty(itemId))
     now = 1_000
     outbox = new ChangeOutbox({
-      db,
       docStore: docStore as unknown as ChangeOutboxDeps['docStore'],
       keys: { encryptBytes } as unknown as KeyProvider,
       session,
@@ -78,8 +90,8 @@ describe('ChangeOutbox', () => {
   it('marks an item pending and asks for a push', async () => {
     await outbox.mark(ITEM)
 
-    expect(await outbox.listPending()).toEqual([ITEM])
-    expect(await readPendingMarks(db).isPending(ITEM)).toBe(true)
+    expect(await listPending()).toEqual([ITEM])
+    expect(itemSyncState.isPending(ITEM)).toBe(true)
     expect(onMarked).toHaveBeenCalledTimes(1)
   })
 
@@ -87,7 +99,7 @@ describe('ChangeOutbox', () => {
   it('marks an item while the session shuts down, and rejects once the database has closed', async () => {
     session.markShutdown()
     await outbox.mark(ITEM)
-    expect(await outbox.listPending()).toEqual([ITEM])
+    expect(await storedMark(ITEM)).toBeDefined()
 
     await db.close()
     await expect(outbox.mark('item-2' as ItemId)).rejects.toThrow('closed')
@@ -96,22 +108,19 @@ describe('ChangeOutbox', () => {
   describe('mark age', () => {
     it('keeps when an item first had changes waiting, however often it is marked again', async () => {
       await outbox.mark(ITEM)
-      const [first] = await outbox.listMarks()
+      const first = await storedMark(ITEM)
       now = 5_000
 
       await outbox.markAll([ITEM])
 
-      const [second] = await outbox.listMarks()
-      expect(second.createdAt).toBe(1_000)
-      expect(second.tick).not.toBe(first.tick)
+      const second = await storedMark(ITEM)
+      expect(second?.createdAt).toBe(1_000)
+      expect(second?.tick).not.toBe(first?.tick)
+      expect(itemSyncState.listPendingMarks().get(ITEM)).toEqual(second)
     })
   })
 
   describe('why a push skipped an item', () => {
-    async function markOf(itemId: ItemId): Promise<PendingMark | undefined> {
-      return db.get<PendingMark>(SYNC_LOG_STORES.outbox, itemId)
-    }
-
     it('records a change only a snapshot can deliver, once', async () => {
       docStore.readChangesSince.mockResolvedValue({ changes: [bytes(MAX_INCREMENTAL_MESSAGE_BYTES + 1)], heads: ['h'] })
       await outbox.mark(ITEM)
@@ -120,7 +129,7 @@ describe('ChangeOutbox', () => {
       await outbox.pushPending(signal)
       await outbox.pushPending(signal)
 
-      expect((await markOf(ITEM))?.blocked).toBe('snapshotOnly')
+      expect((await storedMark(ITEM))?.blocked).toBe('snapshotOnly')
       const blockedWrites = update.mock.calls.filter(([, keys]) => keys.includes(ITEM))
       expect(blockedWrites).toHaveLength(1)
     })
@@ -131,7 +140,7 @@ describe('ChangeOutbox', () => {
 
       await outbox.pushPending(signal)
 
-      expect((await markOf(ITEM))?.blocked).toBe('unloadable')
+      expect((await storedMark(ITEM))?.blocked).toBe('unloadable')
     })
   })
 
@@ -153,7 +162,7 @@ describe('ChangeOutbox', () => {
     expect(encryptBytes).toHaveBeenCalledWith(expect.any(Uint8Array), ITEM)
     expect(exchange).toHaveBeenCalledTimes(1)
     expect(itemSyncState.getServerHeads(ITEM)).toEqual(['head-2'])
-    expect(await outbox.listPending()).toEqual([])
+    expect(await listPending()).toEqual([])
   })
 
   it('marks an acknowledged item dirty in the same save as its server heads', async () => {
@@ -163,8 +172,9 @@ describe('ChangeOutbox', () => {
     await outbox.pushPending(signal)
 
     expect(onAcknowledged).toHaveBeenCalledWith(ITEM)
+    // The save, then the mark's clear
     const recordWrites = update.mock.calls.filter(([store]) => store === SYNC_LOG_STORES.items)
-    expect(recordWrites).toHaveLength(1)
+    expect(recordWrites).toHaveLength(2)
     expect(await db.get(SYNC_LOG_STORES.items, ITEM)).toEqual({ itemId: ITEM, serverHeads: ['head-2'], dirty: true })
   })
 
@@ -184,7 +194,8 @@ describe('ChangeOutbox', () => {
     let failRecordSaves: boolean
 
     beforeEach(() => {
-      failRecordSaves = true
+      // Set once the item is marked, so only the acknowledgement's save fails
+      failRecordSaves = false
       const update = db.update.bind(db)
       vi.spyOn(db, 'update').mockImplementation((async (store: string, ...rest: unknown[]) => {
         if (store === SYNC_LOG_STORES.items && failRecordSaves) throw new Error('disk full')
@@ -195,10 +206,11 @@ describe('ChangeOutbox', () => {
     it('keeps the mark and the item queued, and asks for the save again', async () => {
       const requestSave = vi.spyOn(itemSyncState, 'requestSave')
       await outbox.mark(ITEM)
+      failRecordSaves = true
 
       await outbox.pushPending(signal)
 
-      expect(await outbox.listPending()).toEqual([ITEM])
+      expect(await listPending()).toEqual([ITEM])
       expect(onAcknowledged).toHaveBeenCalledWith(ITEM)
       expect(itemSyncState.hasUnsaved(ITEM, 'serverHeads')).toBe(true)
       expect(itemSyncState.hasUnsaved(ITEM, 'dirty')).toBe(true)
@@ -207,19 +219,20 @@ describe('ChangeOutbox', () => {
 
     it('keeps the mark while the heads are unsaved, and clears it at the next push once they are saved', async () => {
       await outbox.mark(ITEM)
+      failRecordSaves = true
       await outbox.pushPending(signal)
       // The doc has nothing after the heads the acknowledgement recorded
       docStore.readChangesSince.mockResolvedValue({ changes: [], heads: ['head-2'] })
 
       await outbox.pushPending(signal)
-      expect(await outbox.listPending()).toEqual([ITEM])
+      expect(await listPending()).toEqual([ITEM])
       expect(exchange).toHaveBeenCalledTimes(1)
 
       failRecordSaves = false
       await itemSyncState.save()
       await outbox.pushPending(signal)
 
-      expect(await outbox.listPending()).toEqual([])
+      expect(await listPending()).toEqual([])
       expect(await db.get(SYNC_LOG_STORES.items, ITEM)).toEqual({ itemId: ITEM, serverHeads: ['head-2'], dirty: true })
     })
   })
@@ -239,7 +252,7 @@ describe('ChangeOutbox', () => {
 
       expect(docStore.flushToStorage).toHaveBeenCalledWith([ITEM])
       expect(docStore.flushToStorage.mock.invocationCallOrder[0]).toBeLessThan(save.mock.invocationCallOrder[0])
-      expect(await outbox.listPending()).toEqual([])
+      expect(await listPending()).toEqual([])
     })
 
     it('keeps the mark and the item queued, saving nothing first', async () => {
@@ -248,7 +261,7 @@ describe('ChangeOutbox', () => {
 
       await outbox.pushPending(signal)
 
-      expect(await outbox.listPending()).toEqual([ITEM])
+      expect(await listPending()).toEqual([ITEM])
       expect(onAcknowledged).toHaveBeenCalledWith(ITEM)
       expect(save).not.toHaveBeenCalled()
       expect(itemSyncState.hasUnsaved(ITEM, 'serverHeads')).toBe(true)
@@ -262,12 +275,12 @@ describe('ChangeOutbox', () => {
       docStore.readChangesSince.mockResolvedValue({ changes: [], heads: ['head-2'] })
 
       await outbox.pushPending(signal)
-      expect(await outbox.listPending()).toEqual([ITEM])
+      expect(await listPending()).toEqual([ITEM])
       expect(exchange).toHaveBeenCalledTimes(1)
 
       docStore.flushToStorage.mockResolvedValue(undefined)
       await outbox.pushPending(signal)
-      expect(await outbox.listPending()).toEqual([])
+      expect(await listPending()).toEqual([])
     })
   })
 
@@ -287,7 +300,7 @@ describe('ChangeOutbox', () => {
     await outbox.pushPending(signal)
 
     expect(exchange).not.toHaveBeenCalled()
-    expect(await outbox.listPending()).toEqual([])
+    expect(await listPending()).toEqual([])
   })
 
   it('keeps the mark of an edit made while a push was in flight', async () => {
@@ -299,7 +312,7 @@ describe('ChangeOutbox', () => {
 
     await outbox.pushPending(signal)
 
-    expect(await outbox.listPending()).toEqual([ITEM])
+    expect(await listPending()).toEqual([ITEM])
   })
 
   it('changes nothing locally when a push fails', async () => {
@@ -309,7 +322,7 @@ describe('ChangeOutbox', () => {
     await expect(outbox.pushPending(signal)).rejects.toThrow('offline')
 
     expect(itemSyncState.hasServerHeads(ITEM)).toBe(false)
-    expect(await outbox.listPending()).toEqual([ITEM])
+    expect(await listPending()).toEqual([ITEM])
   })
 
   it('groups changes in order into rows under the limit', async () => {
@@ -336,12 +349,12 @@ describe('ChangeOutbox', () => {
     await expect(outbox.pushPending(signal)).rejects.toThrow('offline')
 
     expect(itemSyncState.hasServerHeads(ITEM)).toBe(false)
-    expect(await outbox.listPending()).toEqual([ITEM])
+    expect(await listPending()).toEqual([ITEM])
 
     await outbox.pushPending(signal)
 
     expect(itemSyncState.getServerHeads(ITEM)).toEqual(['head-2'])
-    expect(await outbox.listPending()).toEqual([])
+    expect(await listPending()).toEqual([])
     const sent = exchange.mock.calls.slice(2).flatMap(([push]) => push)
     expect(sent).toHaveLength(rowCount)
   })
@@ -352,7 +365,7 @@ describe('ChangeOutbox', () => {
 
     await expect(outbox.pushPending(signal)).rejects.toThrow("didn't acknowledge")
 
-    expect(await outbox.listPending()).toEqual([ITEM])
+    expect(await listPending()).toEqual([ITEM])
   })
 
   it('sends a single oversized change by snapshot instead, keeping the mark', async () => {
@@ -364,7 +377,7 @@ describe('ChangeOutbox', () => {
     expect(exchange).not.toHaveBeenCalled()
     expect(markSnapshotOnly).toHaveBeenCalledWith(ITEM)
     expect(itemSyncState.isSnapshotOnly(ITEM)).toBe(true)
-    expect(await outbox.listPending()).toEqual([ITEM])
+    expect(await listPending()).toEqual([ITEM])
 
     itemSyncState.confirmSnapshotOnly(ITEM, ['head-2'])
 
@@ -381,7 +394,6 @@ describe('ChangeOutbox', () => {
     itemSyncState = new ItemSyncState({ db, session })
     await itemSyncState.load()
     const reloaded = new ChangeOutbox({
-      db,
       docStore: docStore as unknown as ChangeOutboxDeps['docStore'],
       keys: { encryptBytes } as unknown as KeyProvider,
       session,
@@ -410,7 +422,7 @@ describe('ChangeOutbox', () => {
 
       expect(exchange).toHaveBeenCalledTimes(1)
       expect(exchange.mock.calls[0][0]).toHaveLength(40)
-      expect(await outbox.listPending()).toEqual([])
+      expect(await listPending()).toEqual([])
     })
 
     it('starts a new request at the row limit, never splitting an item across two', async () => {
@@ -485,7 +497,7 @@ describe('ChangeOutbox', () => {
       expect(markSnapshotOnly).toHaveBeenCalledWith(ITEM)
       expect(itemSyncState.getServerHeads(OTHER)).toEqual(['head-2'])
       // The snapshot carries ITEM's changes, so its mark stays until that's confirmed
-      expect(await outbox.listPending()).toEqual([ITEM])
+      expect(await listPending()).toEqual([ITEM])
 
       exchange.mockClear()
       await outbox.pushPending(signal)
@@ -510,7 +522,7 @@ describe('ChangeOutbox', () => {
 
       expect(itemSyncState.isSnapshotOnly(ITEM)).toBe(true)
       expect(others.every(itemId => itemSyncState.getServerHeads(itemId)?.[0] === 'head-2')).toBe(true)
-      expect(await outbox.listPending()).toEqual([ITEM])
+      expect(await listPending()).toEqual([ITEM])
       // 32 items take a refused request per halving down to ITEM, and one accepted request per other half
       expect(exchange.mock.calls.length).toBeLessThanOrEqual(1 + 2 * Math.log2(32))
     })
@@ -537,7 +549,7 @@ describe('ChangeOutbox', () => {
       expect(session.outboundQuota.isDeferred(now)).toBe(true)
       expect(itemSyncState.isSnapshotOnly(ITEM)).toBe(false)
       expect(markSnapshotOnly).not.toHaveBeenCalled()
-      expect(await outbox.listPending()).toEqual([ITEM])
+      expect(await listPending()).toEqual([ITEM])
 
       // Neither the poll's push nor a snapshot build's sends anything meanwhile
       exchange.mockClear()
@@ -563,7 +575,7 @@ describe('ChangeOutbox', () => {
       expect(await outbox.pushPending(signal)).toBe(false)
       expect(await outbox.pushItems([ITEM], signal)).toBe(false)
       expect(exchange).not.toHaveBeenCalled()
-      expect(await outbox.listPending()).toEqual([ITEM])
+      expect(await listPending()).toEqual([ITEM])
     })
 
     it('still fails the push when the server refuses the session', async () => {
@@ -580,11 +592,11 @@ describe('ChangeOutbox', () => {
     await outbox.mark(ITEM)
 
     await outbox.pushPending(signal)
-    expect(await outbox.listPending()).toEqual([ITEM])
+    expect(await listPending()).toEqual([ITEM])
 
     docStore.hasDataInStorage.mockResolvedValue(false)
     await outbox.pushPending(signal)
-    expect(await outbox.listPending()).toEqual([])
+    expect(await listPending()).toEqual([])
   })
 
   it('pushes the given items whether or not they are marked', async () => {

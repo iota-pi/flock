@@ -37,8 +37,15 @@ describe('SyncLogDatabase', () => {
 
     await database.put(SYNC_LOG_STORES.items, { itemId: 'item-1', baseVersion: 2 })
 
-    expect(await database.getAll(SYNC_LOG_STORES.outbox)).toEqual([{ itemId: 'item-1', tick: 1 }])
     expect(await database.getAll(SYNC_LOG_STORES.items)).toEqual([{ itemId: 'item-1', baseVersion: 2 }])
+    let kept: unknown[] = []
+    await database.migrateFromReserved(SYNC_LOG_STORES.outbox, SYNC_LOG_STORES.items, outbox => {
+      const request = outbox.getAll()
+      request.onsuccess = () => {
+        kept = request.result
+      }
+    })
+    expect(kept).toEqual([{ itemId: 'item-1', tick: 1 }])
     await database.close()
     const storeNames = await new Promise<string[]>((resolve, reject) => {
       const request = indexedDB.open(name)
@@ -54,7 +61,7 @@ describe('SyncLogDatabase', () => {
   })
 
   it('creates only the stores in use for a new database', async () => {
-    await database.put(SYNC_LOG_STORES.outbox, { itemId: 'item-1', tick: 1 })
+    await database.put(SYNC_LOG_STORES.items, { itemId: 'item-1' })
     await database.close()
     const storeNames = await new Promise<string[]>((resolve, reject) => {
       const request = indexedDB.open(getSyncLogDatabaseName('account-1'))
@@ -65,36 +72,37 @@ describe('SyncLogDatabase', () => {
       }
       request.onerror = () => reject(request.error)
     })
-    expect(storeNames.sort()).toEqual([SYNC_LOG_STORES.items, SYNC_LOG_STORES.outbox, SYNC_LOG_STORES.parked].sort())
+    expect(storeNames.sort()).toEqual([SYNC_LOG_STORES.items, SYNC_LOG_STORES.parked].sort())
+  })
+
+  it("doesn't run a migration from a reserved store the database lacks", async () => {
+    const task = vi.fn()
+
+    expect(await database.migrateFromReserved(SYNC_LOG_STORES.outbox, SYNC_LOG_STORES.items, task)).toBe(false)
+    expect(task).not.toHaveBeenCalled()
   })
 
   it('stores records by item, and parked entries by seq', async () => {
-    await database.put(SYNC_LOG_STORES.outbox, { itemId: 'item-1', tick: 1 })
+    await database.put(SYNC_LOG_STORES.items, { itemId: 'item-1', baseVersion: 1 })
     await database.put(SYNC_LOG_STORES.parked, { seq: 7, itemId: 'item-1' })
 
-    expect(await database.get(SYNC_LOG_STORES.outbox, 'item-1')).toEqual({ itemId: 'item-1', tick: 1 })
+    expect(await database.get(SYNC_LOG_STORES.items, 'item-1')).toEqual({ itemId: 'item-1', baseVersion: 1 })
     expect(await database.getAll(SYNC_LOG_STORES.parked)).toEqual([{ seq: 7, itemId: 'item-1' }])
-    expect(await database.count(SYNC_LOG_STORES.outbox)).toBe(1)
-  })
-
-  it('deletes a record only if it still matches', async () => {
-    await database.put(SYNC_LOG_STORES.outbox, { itemId: 'item-1', tick: 2 })
-
-    await database.deleteIf<{ tick: number }>(SYNC_LOG_STORES.outbox, 'item-1', record => record.tick === 1)
-    expect(await database.count(SYNC_LOG_STORES.outbox)).toBe(1)
-
-    await database.deleteIf<{ tick: number }>(SYNC_LOG_STORES.outbox, 'item-1', record => record.tick === 2)
-    expect(await database.count(SYNC_LOG_STORES.outbox)).toBe(0)
   })
 
   it('counts pending items without staying open', async () => {
-    await database.put(SYNC_LOG_STORES.outbox, { itemId: 'item-1', tick: 1 }, { itemId: 'item-2', tick: 2 })
+    await database.put(
+      SYNC_LOG_STORES.items,
+      { itemId: 'item-1', pending: { tick: 1, createdAt: 0 } },
+      { itemId: 'item-2', pending: { tick: 2, createdAt: 0 } },
+      { itemId: 'item-3', dirty: true },
+    )
 
     expect(await SyncLogDatabase.countPending('account-1')).toBe(2)
   })
 
   it('lets local data cleanup delete it while a connection is open', async () => {
-    await database.put(SYNC_LOG_STORES.outbox, { itemId: 'item-1', tick: 1 })
+    await database.put(SYNC_LOG_STORES.items, { itemId: 'item-1' })
 
     await clearSyncLogStorage('account-1')
 
@@ -103,12 +111,12 @@ describe('SyncLogDatabase', () => {
   })
 
   it('rejects requests once closed, rather than recreating a database cleanup deleted', async () => {
-    await database.put(SYNC_LOG_STORES.outbox, { itemId: 'item-1', tick: 1 })
+    await database.put(SYNC_LOG_STORES.items, { itemId: 'item-1' })
     await database.close()
     await clearSyncLogStorage('account-1')
 
-    await expect(database.put(SYNC_LOG_STORES.outbox, { itemId: 'item-2', tick: 2 })).rejects.toThrow('closed')
-    await expect(database.getAll(SYNC_LOG_STORES.outbox)).rejects.toThrow('closed')
+    await expect(database.put(SYNC_LOG_STORES.items, { itemId: 'item-2' })).rejects.toThrow('closed')
+    await expect(database.getAll(SYNC_LOG_STORES.items)).rejects.toThrow('closed')
     const names = (await indexedDB.databases()).map(db => db.name)
     expect(names).not.toContain(getSyncLogDatabaseName('account-1'))
   })

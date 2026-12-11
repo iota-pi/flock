@@ -4,9 +4,7 @@ import type { AutomergeDocStore } from './docStore'
 import type { ItemSyncState } from './ItemSyncState'
 import type { LogExchange } from './LogExchange'
 import type { SnapshotSchedule } from './SnapshotSchedule'
-import type { SyncLogDatabase } from './stores/SyncLogDatabase'
 import type { SyncSessionState } from './SyncSessionState'
-import { SYNC_LOG_STORES } from '../shared/syncLogStorage'
 import { SYNC_BATCH_SIZES, SYNC_TIMEOUTS } from '../shared/syncConfig'
 import { checkAlive } from '../utils/abort'
 import { classifySyncError } from '../utils/errorClassifier'
@@ -23,31 +21,6 @@ function isRefusedRequest(error: unknown): boolean {
   return status !== undefined && REFUSED_REQUEST_STATUSES.has(status)
 }
 
-/** Why the last push skipped an item */
-export type PendingBlockReason = 'snapshotOnly' | 'unloadable'
-
-/** An item's pending mark. A new mark gets a new tick, so a push never clears an edit it didn't send. */
-export interface PendingMark {
-  itemId: ItemId
-  tick: number
-  /**
-   * When the item first had changes waiting, kept by later marks, so an item that stays stuck shows
-   * its age however often it's edited. The migration app dates marks from builds before it existed
-   * (`datePendingMarks`).
-   */
-  createdAt: number
-  /** Why the last push skipped the item, kept on the mark so it can be counted */
-  blocked?: PendingBlockReason
-}
-
-function createTick(): number {
-  return Math.floor(Math.random() * Number.MAX_SAFE_INTEGER)
-}
-
-export function createPendingMark(itemId: ItemId, createdAt = Date.now()): PendingMark {
-  return { itemId, tick: createTick(), createdAt }
-}
-
 /** One item's outgoing rows, and what to record once the server has acknowledged every one */
 interface PreparedPush {
   itemId: ItemId
@@ -57,34 +30,20 @@ interface PreparedPush {
   messages: SyncLogMessage[]
 }
 
-/** Reads which items have pending marks */
-export interface PendingMarkReader {
-  isPending(itemId: ItemId): Promise<boolean>
-  listPending(): Promise<ItemId[]>
-}
-
-/** Reads pending marks straight from the outbox store, for a component built before the outbox */
-export function readPendingMarks(db: Pick<SyncLogDatabase, 'get' | 'getAll'>): PendingMarkReader {
-  return {
-    isPending: async itemId => await db.get<PendingMark>(SYNC_LOG_STORES.outbox, itemId) !== undefined,
-    listPending: async () => (await db.getAll<PendingMark>(SYNC_LOG_STORES.outbox)).map(mark => mark.itemId),
-  }
-}
-
 export interface LogPushResult {
   itemId: ItemId
   seq: number
 }
 
 export interface ChangeOutboxDeps {
-  db: SyncLogDatabase
   docStore: Pick<AutomergeDocStore, 'readChangesSince' | 'hasDataInStorage' | 'flushToStorage'>
   keys: KeyProvider
   session: SyncSessionState
-  /** Each item's server heads and whether only a snapshot can deliver it */
+  /** Each item's server heads and pending mark, and whether only a snapshot can deliver it */
   itemSyncState: Pick<
     ItemSyncState,
-    'getServerHeads' | 'setServerHeads' | 'isSnapshotOnly' | 'save' | 'requestSave' | 'hasUnsaved'
+    | 'getServerHeads' | 'setServerHeads' | 'isSnapshotOnly' | 'save' | 'requestSave' | 'hasUnsaved'
+    | 'markPending' | 'clearPending' | 'recordPendingBlocked' | 'getPendingTick' | 'listPending'
   >
   /** Sends messages in one `pollLog` and handles the log it reads (see LogExchange) */
   exchange: LogExchange
@@ -159,9 +118,10 @@ function packRequests(messages: SyncLogMessage[]): SyncLogMessage[][] {
 }
 
 /**
- * Tracks which items may have changes the server lacks, and pushes them from the doc. The doc stays
- * the only copy of a change (sync rule 1), so nothing here can lose one: a failure before the server
- * acknowledges a push changes nothing, and the next push reads the same changes again.
+ * Marks the items that may have changes the server lacks, in their sync records (`ItemSyncState`),
+ * and pushes them from the doc. The doc stays the only copy of a change (sync rule 1), so nothing
+ * here can lose one: a failure before the server acknowledges a push changes nothing, and the next
+ * push reads the same changes again.
  *
  * A pending mark is a hint. A false one costs an empty check at push time.
  */
@@ -178,34 +138,18 @@ export class ChangeOutbox {
   }
 
   /**
-   * Gives each item a new mark, keeping when an existing one first had changes waiting. It writes
-   * while the session shuts down too: an edit can still land then, and its doc is stored as the Repo
-   * stops. Once the database has closed, the write rejects.
+   * Gives each item a new mark, keeping when an existing one first had changes waiting
+   * (`ItemSyncState.markPending`), and resolves once the marks are stored
    */
   async markAll(itemIds: ItemId[]): Promise<void> {
     if (itemIds.length === 0) return
-    const now = this.now()
-    await this.deps.db.update<PendingMark>(SYNC_LOG_STORES.outbox, itemIds, (current, key) => ({
-      ...current,
-      itemId: key as ItemId,
-      tick: createTick(),
-      createdAt: current ? current.createdAt : now,
-    }))
+    await this.deps.itemSyncState.markPending(itemIds)
     this.deps.onMarked()
-  }
-
-  async listPending(): Promise<ItemId[]> {
-    const marks = await this.listMarks()
-    return marks.map(mark => mark.itemId)
-  }
-
-  async listMarks(): Promise<PendingMark[]> {
-    return this.deps.db.getAll<PendingMark>(SYNC_LOG_STORES.outbox)
   }
 
   private async clearMark(itemId: ItemId, tick: number | undefined): Promise<void> {
     if (tick === undefined) return
-    await this.deps.db.deleteIf<PendingMark>(SYNC_LOG_STORES.outbox, itemId, mark => mark.tick === tick)
+    await this.deps.itemSyncState.clearPending(itemId, tick)
   }
 
   /**
@@ -219,7 +163,7 @@ export class ChangeOutbox {
   /** Pushes every item with a pending mark, returning whether a push read the log */
   async pushPending(signal: AbortSignal): Promise<boolean> {
     if (this.isDeferred()) return false
-    return this.pushItems(await this.listPending(), signal)
+    return this.pushItems(this.deps.itemSyncState.listPending(), signal)
   }
 
   /**
@@ -244,16 +188,13 @@ export class ChangeOutbox {
   }
 
   private async pushItemsOrThrow(itemIds: ItemId[], signal: AbortSignal): Promise<boolean> {
-    const marks = await this.listMarks()
-    const marksById = new Map(marks.map(mark => [mark.itemId, mark]))
-
     let exchanged = false
     let batch: PreparedPush[] = []
     let rows = 0
     let chars = 0
     for (const itemId of itemIds) {
       checkAlive(signal, () => !this.deps.session.isShutdown)
-      const push = await this.preparePush(itemId, marksById.get(itemId))
+      const push = await this.preparePush(itemId)
       if (!push) continue
       const pushChars = messageChars(push.messages)
       const isFull = (
@@ -297,30 +238,21 @@ export class ChangeOutbox {
     }
   }
 
-  /** Records why a push skipped the item, writing only when the reason changes */
-  private async recordBlocked(mark: PendingMark | undefined, reason: PendingBlockReason): Promise<void> {
-    if (!mark || mark.blocked === reason) return
-    mark.blocked = reason
-    await this.deps.db.update<PendingMark>(
-      SYNC_LOG_STORES.outbox,
-      [mark.itemId],
-      current => (current ? { ...current, blocked: reason } : undefined),
-    )
-  }
-
   /** Reads and encrypts an item's outgoing rows. Returns null when there's nothing to send. */
-  private async preparePush(itemId: ItemId, mark: PendingMark | undefined): Promise<PreparedPush | null> {
-    if (this.deps.itemSyncState.isSnapshotOnly(itemId)) {
-      await this.recordBlocked(mark, 'snapshotOnly')
+  private async preparePush(itemId: ItemId): Promise<PreparedPush | null> {
+    const state = this.deps.itemSyncState
+    if (state.isSnapshotOnly(itemId)) {
+      await state.recordPendingBlocked(itemId, 'snapshotOnly')
       return null
     }
 
-    const tick = mark?.tick
+    // Read before the changes, so a mark set after they're read survives the push
+    const tick = state.getPendingTick(itemId)
     const outgoing = await this.deps.docStore.readChangesSince(itemId, this.deps.itemSyncState.getServerHeads(itemId))
     if (!outgoing) {
       // A doc that exists but won't load keeps its mark, and so do its unpushed changes
       if (await this.deps.docStore.hasDataInStorage(itemId)) {
-        await this.recordBlocked(mark, 'unloadable')
+        await state.recordPendingBlocked(itemId, 'unloadable')
       } else {
         await this.clearMark(itemId, tick)
       }
@@ -330,7 +262,7 @@ export class ChangeOutbox {
     if (outgoing.changes.length === 0) {
       // Server heads a failed save left unsaved would be lost in a crash, and the mark with them. So
       // would changes a failed flush left out of storage (`recordAcknowledged`).
-      if (!this.deps.itemSyncState.hasUnsaved(itemId, 'serverHeads') && await this.isStored(itemId)) {
+      if (await this.areServerHeadsSaved(itemId) && await this.isStored(itemId)) {
         await this.clearMark(itemId, tick)
       }
       return null
@@ -339,7 +271,7 @@ export class ChangeOutbox {
     if (outgoing.changes.some(change => change.byteLength > MAX_INCREMENTAL_MESSAGE_BYTES)) {
       log.warn(`A change to item ${itemId} is over the row limit; delivering it with a snapshot`)
       this.deps.snapshotSchedule.markSnapshotOnly(itemId)
-      await this.recordBlocked(mark, 'snapshotOnly')
+      await state.recordPendingBlocked(itemId, 'snapshotOnly')
       return null
     }
 
@@ -377,6 +309,22 @@ export class ChangeOutbox {
       throw new Error(`The server didn't acknowledge every row of ${unconfirmed} items`)
     }
     return true
+  }
+
+  /**
+   * Saves the records if this session changed the item's server heads, or a save of them is in
+   * flight, and returns whether they're stored
+   */
+  private async areServerHeadsSaved(itemId: ItemId): Promise<boolean> {
+    const state = this.deps.itemSyncState
+    if (!state.hasUnsaved(itemId, 'serverHeads')) return true
+    try {
+      await state.save()
+    } catch (error) {
+      log.warn(`Failed to save the server heads of item ${itemId}; keeping its pending mark`, error)
+      return false
+    }
+    return !state.hasUnsaved(itemId, 'serverHeads')
   }
 
   /** Writes the item's doc to storage if it isn't there yet, and returns whether it's stored */
