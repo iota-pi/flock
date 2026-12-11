@@ -68,7 +68,7 @@ export class SingleFlightGuard<T = void> {
 
   /**
    * Resets the running state reference without aborting the underlying promise.
-   * Useful when demoting leadership, clearing accounts, or tearing down state.
+   * Useful when giving up the active tab, clearing accounts, or tearing down state.
    */
   clear(): void {
     this.running = null

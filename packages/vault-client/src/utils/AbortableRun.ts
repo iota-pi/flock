@@ -2,7 +2,7 @@ import { checkAlive } from './abort'
 
 /**
  * Gives each run of an operation its own AbortSignal and keeps the latest one abortable from outside,
- * for components whose work must stop when they go offline, lose leadership or shut down.
+ * for components whose work must stop when they go offline, lose the active tab or shut down.
  *
  * A run throws an AbortError if it starts while not alive, or if it fails once its signal has aborted
  * or it is no longer alive, so callers can treat any error after an abort as the abort itself.

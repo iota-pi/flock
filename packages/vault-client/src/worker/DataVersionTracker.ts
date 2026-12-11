@@ -45,7 +45,7 @@ export interface DataVersionTrackerDeps {
  *   local data starts at the current version. Each status check writes it again after such a sync,
  *   so a level reached between syncs (the WAL cleared, say) doesn't wait for the next one.
  * - The account level is raised by the server, which checks the account's stored data first. The
- *   leader asks once per session, after this device has rewritten its snapshots.
+ *   active tab asks once per session, after this device has rewritten its snapshots.
  */
 export class DataVersionTracker {
   private hasAskedServer = false

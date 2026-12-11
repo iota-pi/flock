@@ -12,7 +12,6 @@ import type { ManifestAsk, ManifestAskOptions } from './ManifestSyncManager'
 import { decryptWithKeyResolution } from './utils/decryptWithKeyResolution'
 import { AsyncMutex } from '../utils/AsyncMutex'
 import { untilAborted } from '../utils/abort'
-import { BoundedSet } from '../utils/BoundedSet'
 import { classifySyncError } from '../utils/errorClassifier'
 import { fireAndForget } from '../utils/fireAndForget'
 import { SYNC_TIMEOUTS } from '../shared/syncConfig'
@@ -29,8 +28,6 @@ import {
 } from './logPullState'
 
 const log = createLogger('SyncLogPuller')
-
-const OWN_PUSH_CACHE_MAX = 1000
 
 /** What `pollLog` returns for the log */
 export interface LogPage {
@@ -73,7 +70,8 @@ export class SyncLogPuller {
   private position = { cursor: 0, lastPullAt: null as number | null }
   /** Where reading stopped, and whether it's catching up (`logPullState.ts`) */
   private state: LogPullState = INITIAL_LOG_PULL_STATE
-  private readonly ownSeqs = new BoundedSet<number>(OWN_PUSH_CACHE_MAX)
+  /** Seqs of this device's own rows that the cursor hasn't passed yet */
+  private readonly ownSeqs = new Set<number>()
   /**
    * Items log rows were applied to, or this device's own rows echoed for, that may not have reached
    * storage under a saved cursor yet
@@ -203,7 +201,7 @@ export class SyncLogPuller {
   /** Remembers this device's own rows, so that their echoes only advance the cursor */
   recordOwnPushes(results: LogPushResult[]): void {
     for (const { seq } of results) {
-      this.ownSeqs.add(seq)
+      if (seq > this.position.cursor) this.ownSeqs.add(seq)
     }
   }
 
@@ -303,6 +301,7 @@ export class SyncLogPuller {
       // the page failed, that error is the one thrown, and the next save stores the records.
       recording = this.deps.itemSyncState.recordPulledChanges(this.deps.incoming.takeAddedChanges())
       recording.catch(() => {})
+      this.forgetPassedOwnSeqs()
       if (this.position.cursor !== start.cursor || this.position.lastPullAt !== start.lastPullAt) {
         this.saveDebounced()
       }
@@ -316,6 +315,13 @@ export class SyncLogPuller {
     // Stored before indexed, and not once shutdown may be clearing local data
     if (!this.deps.session.isShutdown) {
       await this.deps.incoming.indexApplied()
+    }
+  }
+
+  /** Own rows the cursor has passed, such as those a gap skipped, can no longer echo */
+  private forgetPassedOwnSeqs(): void {
+    for (const seq of this.ownSeqs) {
+      if (seq <= this.position.cursor) this.ownSeqs.delete(seq)
     }
   }
 

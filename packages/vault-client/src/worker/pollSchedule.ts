@@ -3,7 +3,7 @@ import { SYNC_TIMEOUTS } from '../shared/syncConfig'
 import type { PollOutcome } from './SyncPoller'
 
 /**
- * When the leader polls, as one state value and a pure transition function. `SyncOrchestrator` owns
+ * When the active tab polls, as one state value and a pure transition function. `SyncOrchestrator` owns
  * the timers and the poll itself: it arms the poll timer for `waiting.until`, the flush timer while
  * `flushQueued`, and carries out the effects each transition returns.
  */
@@ -31,7 +31,7 @@ export type WaitReason =
 
 export type PollPhase =
   /**
-   * No poll in flight or scheduled: the tab can't poll (a follower, offline or shut down), or an
+   * No poll in flight or scheduled: the tab can't poll (offline or shut down), or an
    * auth pause was just lifted by a flush. `flushPending` records a flush to honour once it polls.
    */
   | { kind: 'idle'; flushPending: boolean }
@@ -58,9 +58,9 @@ export interface PollState {
 export type PollResult = PollOutcome | 'aborted'
 
 export type PollEvent =
-  /** This tab can poll now: it became the leader, or came back online (`resetBackoff`) */
+  /** This tab can poll now: its engine started, or it came back online (`resetBackoff`) */
   | { type: 'start'; resetBackoff?: boolean }
-  /** This tab can no longer poll: it stopped leading, went offline or is shutting down */
+  /** This tab can no longer poll: it went offline or is shutting down */
   | { type: 'stop' }
   /** The user came back to one of the account's tabs */
   | { type: 'foreground' }
@@ -89,7 +89,7 @@ export type PollEffect =
 /** What a transition reads besides the state */
 export interface PollContext {
   now: number
-  /** The session is running, online and leading */
+  /** The session is running and online */
   isOperational: boolean
   cadence: PollCadence
   snapshotDueAt: number | undefined

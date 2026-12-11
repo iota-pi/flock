@@ -211,39 +211,39 @@ describe('ItemSyncState', () => {
       ])
     })
 
-    it('keeps the leader\'s newer heads when a follower with stale ones marks the item dirty', async () => {
+    it('keeps the active tab\'s newer heads when a tab with stale ones marks the item dirty', async () => {
       await db.put(SYNC_LOG_STORES.items, { itemId: ITEM_1, serverHeads: ['old'] })
-      const leader = createState()
-      const follower = createState()
-      await Promise.all([leader.load(), follower.load()])
+      const activeTab = createState()
+      const staleTab = createState()
+      await Promise.all([activeTab.load(), staleTab.load()])
 
-      leader.setServerHeads(ITEM_1, ['new'])
-      leader.setSnapshotOnly(ITEM_1)
-      await leader.save()
-      follower.markDirty(ITEM_1)
-      await follower.save()
+      activeTab.setServerHeads(ITEM_1, ['new'])
+      activeTab.setSnapshotOnly(ITEM_1)
+      await activeTab.save()
+      staleTab.markDirty(ITEM_1)
+      await staleTab.save()
 
-      expect(follower.getServerHeads(ITEM_1)).toEqual(['old'])
+      expect(staleTab.getServerHeads(ITEM_1)).toEqual(['old'])
       expect(await storedRecord(ITEM_1)).toEqual({ itemId: ITEM_1, serverHeads: ['new'], snapshotOnly: true, dirty: true })
     })
 
-    it('keeps the new leader\'s fields when a tab that stopped leading saves after it loaded', async () => {
-      const oldLeader = createState()
-      const newLeader = createState()
-      oldLeader.setServerHeads(ITEM_1, ['from the old leader'])
-      oldLeader.markDirty(ITEM_1)
-      await oldLeader.save()
-      newLeader.queueFlagged(await newLeader.load())
+    it('keeps the new active tab\'s fields when a displaced tab saves after it loaded', async () => {
+      const oldTab = createState()
+      const newTab = createState()
+      oldTab.setServerHeads(ITEM_1, ['from the old tab'])
+      oldTab.markDirty(ITEM_1)
+      await oldTab.save()
+      newTab.queueFlagged(await newTab.load())
 
-      // The new leader uploads the item's snapshot, and then the old one saves a late change
-      newLeader.clearDirty(ITEM_1)
-      newLeader.raiseBaseVersion(ITEM_1, 4)
-      newLeader.setServerHeads(ITEM_1, ['from the new leader'])
-      await newLeader.save()
-      oldLeader.raiseBaseVersion(ITEM_1, 2)
-      await oldLeader.save()
+      // The new active tab uploads the item's snapshot, and then the old one saves a late change
+      newTab.clearDirty(ITEM_1)
+      newTab.raiseBaseVersion(ITEM_1, 4)
+      newTab.setServerHeads(ITEM_1, ['from the new tab'])
+      await newTab.save()
+      oldTab.raiseBaseVersion(ITEM_1, 2)
+      await oldTab.save()
 
-      expect(await storedRecord(ITEM_1)).toEqual({ itemId: ITEM_1, serverHeads: ['from the new leader'], baseVersion: 4 })
+      expect(await storedRecord(ITEM_1)).toEqual({ itemId: ITEM_1, serverHeads: ['from the new tab'], baseVersion: 4 })
     })
 
     it('keeps the rest of the item\'s record', async () => {
@@ -281,11 +281,11 @@ describe('ItemSyncState', () => {
       const state = createState()
       state.setServerHeads(ITEM_1, ['mine'])
       await state.save()
-      await db.put(SYNC_LOG_STORES.items, { itemId: ITEM_1, serverHeads: ['from the leader'] })
+      await db.put(SYNC_LOG_STORES.items, { itemId: ITEM_1, serverHeads: ['from the active tab'] })
 
       await state.load()
 
-      expect(state.getServerHeads(ITEM_1)).toEqual(['from the leader'])
+      expect(state.getServerHeads(ITEM_1)).toEqual(['from the active tab'])
     })
 
     it('lists items flagged dirty or snapshot-only', async () => {

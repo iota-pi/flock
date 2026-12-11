@@ -73,8 +73,8 @@ export async function startMigration(account: string, password: string): Promise
   })
 
   setMigrationAccount(account)
-  // The main app's tabs lock themselves, so this tab's engine is the only one running (and the
-  // leader, which the snapshot rewrite needs)
+  // The main app's tabs lock themselves, so this tab's engine is the only one running (and holds
+  // the active-tab lock, which the snapshot rewrite needs)
   announce({ type: 'started', account })
   return { needsNewPassword: !params.kdf }
 }

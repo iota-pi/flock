@@ -20,7 +20,7 @@ const log = createLogger('syncReset')
  * until its push has landed. Nothing local is reset (rule 10).
  *
  * The flag comes last, so an interrupted run repeats, and it never runs again once set, because a
- * later tab would otherwise clear heads the leader has set. It keeps its first start name, which a
+ * later tab would otherwise clear heads the active tab has set. It keeps its first start name, which a
  * device that ran first start's local part has already set: that device's items are pending without
  * server heads, which is all the reset does.
  */

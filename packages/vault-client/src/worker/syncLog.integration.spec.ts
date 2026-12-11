@@ -116,7 +116,7 @@ describe('sync log', () => {
     const a = await startDevice('device-a')
     await a.poll()
     await a.create('item-1', { title: 'first' })
-    // As stealing leadership does, with the request already answered
+    // As another tab taking over does, with the request already answered
     const controller = new AbortController()
     const pollLog = server.pollLog.bind(server)
     vi.spyOn(server, 'pollLog').mockImplementationOnce(input => {
@@ -487,7 +487,7 @@ describe('sync log', () => {
   })
 
   describe('dirty on acknowledgement', () => {
-    it(`pushes and uploads a leader's unpushed edit before counting unsynced changes`, async () => {
+    it(`pushes and uploads an unpushed edit before counting unsynced changes`, async () => {
       const a = await startDevice('device-a')
       const itemId = await a.create('item-1', { title: 'first' })
       await a.sync()

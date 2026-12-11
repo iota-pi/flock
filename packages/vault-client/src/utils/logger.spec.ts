@@ -82,8 +82,8 @@ describe('createLogger', () => {
 
   it('avoids double-prefixing if message already starts with tag', () => {
     const log = createLogger('SyncWorker')
-    log.warn('[SyncWorker] Multiple leaders detected.')
-    expect(warnSpy).toHaveBeenCalledWith('[SyncWorker] Multiple leaders detected.')
+    log.warn('[SyncWorker] Multiple engines detected.')
+    expect(warnSpy).toHaveBeenCalledWith('[SyncWorker] Multiple engines detected.')
   })
 
   it('handles empty or whitespace tag gracefully', () => {
