@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { zxcvbn, zxcvbnOptions } from '@zxcvbn-ts/core'
+import { ZxcvbnFactory } from '@zxcvbn-ts/core'
 import type { ZxcvbnResult } from '@zxcvbn-ts/core'
 import customDomainWords from '../utils/customDomainWords'
 
@@ -13,12 +13,12 @@ interface PasswordFeedback {
   scoredPassword: string,
 }
 
-let optionsSet = false
-async function scorePassword(password: string) {
-  if (!optionsSet) {
+let zxcvbn: ZxcvbnFactory | undefined
+async function getZxcvbn() {
+  if (!zxcvbn) {
     const { dictionary: commonDictionary, adjacencyGraphs } = await import('@zxcvbn-ts/language-common')
     const { dictionary: enDictionary, translations } = await import('@zxcvbn-ts/language-en')
-    zxcvbnOptions.setOptions({
+    zxcvbn ??= new ZxcvbnFactory({
       dictionary: {
         ...commonDictionary,
         ...enDictionary,
@@ -26,10 +26,14 @@ async function scorePassword(password: string) {
       graphs: adjacencyGraphs,
       translations,
     })
-    optionsSet = true
   }
-  const mainScore = zxcvbn(password, customDomainWords)
-  const harshScore = zxcvbn(password.slice(3), customDomainWords)
+  return zxcvbn
+}
+
+async function scorePassword(password: string) {
+  const factory = await getZxcvbn()
+  const mainScore = factory.check(password, customDomainWords)
+  const harshScore = factory.check(password.slice(3), customDomainWords)
   mainScore.score = Math.min(mainScore.score, harshScore.score) as ZxcvbnResult['score']
   return mainScore
 }

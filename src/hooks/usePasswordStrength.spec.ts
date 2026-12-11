@@ -1,6 +1,7 @@
 import { renderHook, waitFor } from '@testing-library/react'
-import * as zxcvbnCore from '@zxcvbn-ts/core'
-import { zxcvbn, zxcvbnOptions } from '@zxcvbn-ts/core'
+import { ZxcvbnFactory } from '@zxcvbn-ts/core'
+import type { ZxcvbnResult } from '@zxcvbn-ts/core'
+import type { MockInstance } from 'vitest'
 import { usePasswordStrength } from './usePasswordStrength'
 
 describe('usePasswordStrength', () => {
@@ -10,12 +11,13 @@ describe('usePasswordStrength', () => {
     await Promise.all([import('@zxcvbn-ts/language-common'), import('@zxcvbn-ts/language-en')])
   })
 
+  let check: MockInstance<ZxcvbnFactory['check']>
+
   beforeEach(() => {
-    vi.spyOn(zxcvbnOptions, 'setOptions').mockImplementation(() => {})
-    vi.spyOn(zxcvbnCore, 'zxcvbn').mockReturnValue({
+    check = vi.spyOn(ZxcvbnFactory.prototype, 'check').mockReturnValue({
       score: 4,
       feedback: { warning: '', suggestions: [] },
-    } as unknown as ReturnType<typeof zxcvbn>)
+    } as unknown as ZxcvbnResult)
   })
 
   it('returns default state initially', () => {
@@ -34,14 +36,14 @@ describe('usePasswordStrength', () => {
     await waitFor(() => {
       expect(result.current.score).toBe(0)
     })
-    expect(zxcvbn).not.toHaveBeenCalled()
+    expect(check).not.toHaveBeenCalled()
   })
 
   it('calculates score for a valid password', async () => {
-    (zxcvbn as any).mockReturnValue({
+    check.mockReturnValue({
       score: 3,
       feedback: { warning: '', suggestions: [] }
-    })
+    } as unknown as ZxcvbnResult)
 
     const { result } = renderHook(() => usePasswordStrength('correct-horse-battery-staple'))
 
@@ -53,14 +55,14 @@ describe('usePasswordStrength', () => {
       expect(result.current.score).toBe(3)
     })
 
-    expect(zxcvbn).toHaveBeenCalledTimes(2) // Once for mainScore, once for harshScore
+    expect(check).toHaveBeenCalledTimes(2) // Once for mainScore, once for harshScore
   })
 
   it('returns error for short password', async () => {
-    (zxcvbn as any).mockReturnValue({
+    check.mockReturnValue({
       score: 4,
       feedback: { warning: '', suggestions: [] }
-    })
+    } as unknown as ZxcvbnResult)
     const shortPass = 'short'
     const { result } = renderHook(() => usePasswordStrength(shortPass))
 
@@ -70,10 +72,10 @@ describe('usePasswordStrength', () => {
   })
 
   it('returns error for weak password score', async () => {
-    (zxcvbn as any).mockReturnValue({
+    check.mockReturnValue({
       score: 2, // Less than MIN_PASSWORD_STRENGTH (3)
       feedback: { warning: '', suggestions: [] }
-    })
+    } as unknown as ZxcvbnResult)
 
     const { result } = renderHook(() => usePasswordStrength('weakpassword123'))
 
@@ -83,10 +85,10 @@ describe('usePasswordStrength', () => {
   })
 
   it('returns error from zxcvbn feedback warning', async () => {
-    (zxcvbn as any).mockReturnValue({
+    check.mockReturnValue({
       score: 2,
       feedback: { warning: 'This is a common password', suggestions: [] }
-    })
+    } as unknown as ZxcvbnResult)
 
     const { result } = renderHook(() => usePasswordStrength('password123'))
 
@@ -95,11 +97,11 @@ describe('usePasswordStrength', () => {
     })
   })
 
-  it('initializes options only once', async () => {
-    (zxcvbn as any).mockReturnValue({
+  it('builds the estimator only once', async () => {
+    check.mockReturnValue({
       score: 4,
       feedback: { warning: '', suggestions: [] }
-    })
+    } as unknown as ZxcvbnResult)
 
     const { result, rerender } = renderHook(({ pw }) => usePasswordStrength(pw), {
       initialProps: { pw: 'passwordOne' }
@@ -107,13 +109,12 @@ describe('usePasswordStrength', () => {
 
     await waitFor(() => expect(result.current.score).toBe(4))
 
-    const setOptionsMock = zxcvbnOptions.setOptions
-    const initialCallCount = (setOptionsMock as any).mock.calls.length
-
     rerender({ pw: 'passwordTwo' })
     await waitFor(
       () => expect(result.current.scoredPassword).toBe('passwordTwo'),
     )
-    expect(setOptionsMock).toHaveBeenCalledTimes(initialCallCount)
+    // Both passwords were scored by the same estimator
+    expect(check).toHaveBeenCalledTimes(4)
+    expect(new Set(check.mock.contexts).size).toBe(1)
   })
 })
