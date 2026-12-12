@@ -472,8 +472,12 @@ export class ItemSyncState {
     this.saveDebounced()
   }
 
-  /** Starts a pending save now, such as when the page is hidden and may be closed */
+  /**
+   * Saves what this tab changed now, such as when the page is hidden and may be closed. That includes
+   * fields a failed save left unsaved, which no pending save would otherwise write.
+   */
   flushPendingSave(): void {
+    if (this.unsaved.size > 0 && !this.stopped) this.saveDebounced()
     this.saveDebounced.flush()
   }
 
