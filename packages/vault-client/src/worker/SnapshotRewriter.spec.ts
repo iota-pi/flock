@@ -133,7 +133,7 @@ function createRewriter(deps: TestDeps) {
     maxPayloadBytes: deps.maxPayloadBytes,
     runPollNow: vi.fn().mockResolvedValue(undefined),
     isCaughtUp: () => deps.catchUp.isCaughtUp,
-    hasPendingMarks: vi.fn().mockResolvedValue(false),
+    hasPendingMarks: vi.fn().mockReturnValue(false),
   })
   parts.rewriter = rewriter
   parts.pusher = pusher

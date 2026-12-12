@@ -6,7 +6,11 @@ import { getVaultStorageNames } from './storageNames'
  * hold item IDs, heads and counters, and parked entries hold the server's ciphertext.
  */
 export const SYNC_LOG_STORES = {
-  /** One record per item with changes the server may lack, so tabs never race on a shared value */
+  /**
+   * Reserved: pending marks, before they moved into each item's record (`pending`). New databases
+   * don't create it, and older ones keep it until the migration app moves its marks across
+   * (`importPendingMarks`). Kept because names never change.
+   */
   outbox: 'outbox',
   /** Log entries that couldn't be applied yet, by seq */
   parked: 'parked',
@@ -27,8 +31,11 @@ export const SYNC_LOG_STORES = {
 /** The stores the database creates and code reads: every name but the reserved ones */
 export type SyncLogStoreName = Exclude<
   typeof SYNC_LOG_STORES[keyof typeof SYNC_LOG_STORES],
-  typeof SYNC_LOG_STORES.firstStart | typeof SYNC_LOG_STORES.unconfirmedPulls
+  typeof SYNC_LOG_STORES.outbox | typeof SYNC_LOG_STORES.firstStart | typeof SYNC_LOG_STORES.unconfirmedPulls
 >
+
+/** The reserved stores, which only the migration app's imports read (`SyncLogDatabase.migrateFromReserved`) */
+export type ReservedSyncLogStoreName = Exclude<typeof SYNC_LOG_STORES[keyof typeof SYNC_LOG_STORES], SyncLogStoreName>
 
 export function getSyncLogDatabaseName(accountId: string): string {
   return `${getVaultStorageNames().accountPrefixes.syncLogDatabase}${accountId}`

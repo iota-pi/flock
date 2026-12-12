@@ -119,7 +119,6 @@ beforeEach(() => {
       put = vi.fn().mockResolvedValue(undefined)
       update = vi.fn().mockResolvedValue(undefined)
       delete = vi.fn().mockResolvedValue(undefined)
-      deleteIf = vi.fn().mockResolvedValue(undefined)
       close = vi.fn().mockResolvedValue(undefined)
     },
   })
@@ -420,10 +419,10 @@ describe('SyncWorkerContext', () => {
       markedAt?: number
     }) {
       const marked = (options.marked ?? []) as ItemId[]
-      vi.spyOn(context.services.changeOutbox, 'listPending').mockResolvedValue(marked)
-      vi.spyOn(context.services.changeOutbox, 'listMarks').mockResolvedValue(
-        marked.map(itemId => ({ itemId, tick: 1, createdAt: options.markedAt ?? Date.now() })),
-      )
+      vi.spyOn(context.services.itemSyncState, 'listPending').mockReturnValue(marked)
+      vi.spyOn(context.services.itemSyncState, 'listPendingMarks').mockImplementation(() => new Map(
+        marked.map(itemId => [itemId, { tick: 1, createdAt: options.markedAt ?? Date.now() }]),
+      ))
       vi.spyOn(context.services.itemSyncState, 'load').mockResolvedValue([])
       vi.spyOn(context.services.itemSyncState, 'listFlagged').mockReturnValue(
         (options.dirty ?? []) as ItemId[],

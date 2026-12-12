@@ -14,5 +14,4 @@ export { createAccountStore, getAccountDatabaseName } from '../shared/createAcco
 export { runStorageOperation } from '../utils/storageManager'
 export { databaseExists } from '../utils/databaseExists'
 export { getSyncMetadataStorage, SYNC_METADATA_KEYS, type PersistedSyncCursors } from './stores/syncMetadataStorage'
-export { importItemSyncRecords, type ItemSyncRecord } from './stores/itemSyncRecords'
-export { datePendingMarks } from './stores/datePendingMarks'
+export { importItemSyncRecords, importPendingMarks, type ItemSyncRecord } from './stores/itemSyncRecords'

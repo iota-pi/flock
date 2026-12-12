@@ -1,9 +1,7 @@
 import type { ItemId } from '@vault/shared'
-import { createPendingMark } from './ChangeOutbox'
 import { SyncLogDatabase } from './stores/SyncLogDatabase'
-import { clearServerHeads } from './stores/itemSyncRecords'
+import { resetServerHeads } from './stores/itemSyncRecords'
 import { getSyncMetadataStorage, SYNC_METADATA_KEYS } from './stores/syncMetadataStorage'
-import { SYNC_LOG_STORES } from '../shared/syncLogStorage'
 import { clearWriteAheadLog } from '../shared/writeAheadLogStorage'
 import { createLogger } from '../utils/logger'
 import { runStorageOperation } from '../utils/storageManager'
@@ -30,9 +28,7 @@ export async function resetSyncState(accountId: string, listItemIds: () => Promi
 
   const db = new SyncLogDatabase(accountId)
   try {
-    const itemIds = await listItemIds()
-    await db.put(SYNC_LOG_STORES.outbox, ...itemIds.map(createPendingMark))
-    await clearServerHeads(db)
+    await resetServerHeads(db, await listItemIds())
   } finally {
     await db.close()
   }

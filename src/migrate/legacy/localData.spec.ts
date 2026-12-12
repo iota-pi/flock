@@ -110,13 +110,13 @@ beforeEach(() => {
 
 describe('migrateLegacyLocalData', () => {
   let importRecords: MockInstance<typeof vaultWorker.importItemSyncRecords>
-  let dateMarks: MockInstance<typeof vaultWorker.datePendingMarks>
+  let importMarks: MockInstance<typeof vaultWorker.importPendingMarks>
 
   beforeEach(() => {
     vi.clearAllMocks()
     resetStores()
     importRecords = vi.spyOn(vaultWorker, 'importItemSyncRecords').mockResolvedValue(undefined)
-    dateMarks = vi.spyOn(vaultWorker, 'datePendingMarks').mockResolvedValue(undefined)
+    importMarks = vi.spyOn(vaultWorker, 'importPendingMarks').mockResolvedValue(undefined)
     // Most tests don't care about manual recovery, so mark it done
     metadataStore().data.set('manualRecoveryMigrated', true)
   })
@@ -211,10 +211,10 @@ describe('migrateLegacyLocalData', () => {
     expect(importRecords).not.toHaveBeenCalled()
   })
 
-  it('dates pending marks from builds before marks had an age', async () => {
+  it("moves the outbox's pending marks into the item records", async () => {
     await migrateLegacyLocalData(accountId)
 
-    expect(dateMarks).toHaveBeenCalledWith(accountId)
+    expect(importMarks).toHaveBeenCalledWith(accountId)
   })
 
   it('keeps the whole-account values when the records fail to import, so a later run repeats', async () => {
@@ -331,7 +331,7 @@ describe('manual recovery migration', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     resetStores()
-    vi.spyOn(vaultWorker, 'datePendingMarks').mockResolvedValue(undefined)
+    vi.spyOn(vaultWorker, 'importPendingMarks').mockResolvedValue(undefined)
   })
 
   it('keys legacy entries by item ID and sets the flag', async () => {

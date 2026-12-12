@@ -1,4 +1,4 @@
-import type { PendingMark } from './ChangeOutbox'
+import type { PendingMark } from './stores/itemSyncRecords'
 import type { StuckItems, StuckReason } from '../shared/types'
 import { SYNC_TIMEOUTS } from '../shared/syncConfig'
 
@@ -7,7 +7,7 @@ import { SYNC_TIMEOUTS } from '../shared/syncConfig'
  * up, as this tab's last push recorded it. Returns undefined when none has.
  */
 export function countStuckItems(
-  marks: readonly PendingMark[],
+  marks: Iterable<PendingMark>,
   now: number,
 ): StuckItems | undefined {
   const counts: StuckItems = {}

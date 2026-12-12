@@ -11,20 +11,16 @@ const SERVER_HEADS = ['a']
 const HEADS_AFTER = ['b']
 
 describe('IncomingChanges', () => {
-  let outbox: { isPending: AnyMock; listPending: AnyMock }
-  let itemSyncState: { getServerHeads: AnyMock; setServerHeads: AnyMock }
+  let itemSyncState: { getServerHeads: AnyMock; setServerHeads: AnyMock; isPending: AnyMock }
   let docStore: { applyIncomingChanges: AnyMock; flushToStorage: AnyMock; getAutomergeItem: AnyMock }
   let indexManager: { addItemIds: AnyMock; removeItemIds: AnyMock }
   let incoming: IncomingChanges
 
   beforeEach(() => {
-    outbox = {
-      isPending: vi.fn().mockResolvedValue(false),
-      listPending: vi.fn().mockResolvedValue([]),
-    }
     itemSyncState = {
       getServerHeads: vi.fn().mockReturnValue(SERVER_HEADS),
       setServerHeads: vi.fn(),
+      isPending: vi.fn().mockReturnValue(false),
     }
     docStore = {
       flushToStorage: vi.fn().mockResolvedValue(undefined),
@@ -41,43 +37,29 @@ describe('IncomingChanges', () => {
     incoming = new IncomingChanges({
       docStore: docStore as unknown as IncomingChangesDeps['docStore'],
       indexManager,
-      marks: outbox,
       itemSyncState,
       onItemApplied: vi.fn(),
       isUnindexed: itemId => itemId === SETTINGS,
     })
   })
 
-  it('reads the pending marks as a set', async () => {
-    outbox.listPending.mockResolvedValue([ITEM, ITEM])
+  it('moves server heads with the doc for an item that matched them', async () => {
+    await incoming.apply(ITEM, new Uint8Array())
 
-    expect(await incoming.readPending()).toEqual(new Set([ITEM]))
-  })
-
-  it("uses a given set instead of reading the item's mark", async () => {
-    await incoming.apply(ITEM, new Uint8Array(), new Set())
-
-    expect(outbox.isPending).not.toHaveBeenCalled()
+    expect(itemSyncState.isPending).toHaveBeenCalledWith(ITEM)
     expect(itemSyncState.setServerHeads).toHaveBeenCalledWith(ITEM, HEADS_AFTER)
   })
 
-  it("doesn't move server heads for an item the given set marks pending", async () => {
-    await incoming.apply(ITEM, new Uint8Array(), new Set([ITEM]))
-
-    expect(itemSyncState.setServerHeads).not.toHaveBeenCalled()
-  })
-
-  it("reads the item's mark without a set", async () => {
-    outbox.isPending.mockResolvedValue(true)
+  it("doesn't move server heads for a pending item", async () => {
+    itemSyncState.isPending.mockReturnValue(true)
 
     await incoming.apply(ITEM, new Uint8Array())
 
-    expect(outbox.isPending).toHaveBeenCalledWith(ITEM)
     expect(itemSyncState.setServerHeads).not.toHaveBeenCalled()
   })
 
   it('hands over the items whose docs gained changes once', async () => {
-    await incoming.apply(ITEM, new Uint8Array(), new Set())
+    await incoming.apply(ITEM, new Uint8Array())
 
     expect(incoming.takeAddedChanges()).toEqual([ITEM])
     expect(incoming.takeAddedChanges()).toEqual([])
@@ -86,8 +68,8 @@ describe('IncomingChanges', () => {
   describe('indexApplied', () => {
     it('stores the applied docs, then indexes the live items and tombstones the deleted ones', async () => {
       docStore.getAutomergeItem.mockImplementation(async (itemId: ItemId) => ({ id: itemId, deleted: itemId === DELETED }))
-      await incoming.apply(ITEM, new Uint8Array(), new Set())
-      await incoming.apply(DELETED, new Uint8Array(), new Set())
+      await incoming.apply(ITEM, new Uint8Array())
+      await incoming.apply(DELETED, new Uint8Array())
 
       await incoming.indexApplied()
 
@@ -99,7 +81,7 @@ describe('IncomingChanges', () => {
     })
 
     it('indexes each item once', async () => {
-      await incoming.apply(ITEM, new Uint8Array(), new Set())
+      await incoming.apply(ITEM, new Uint8Array())
       await incoming.indexApplied()
       await incoming.indexApplied()
 
@@ -107,9 +89,9 @@ describe('IncomingChanges', () => {
     })
 
     it('leaves out items kept out of the index, and items with missing dependencies', async () => {
-      await incoming.apply(SETTINGS, new Uint8Array(), new Set())
+      await incoming.apply(SETTINGS, new Uint8Array())
       docStore.applyIncomingChanges.mockResolvedValueOnce({ status: 'missingDeps' })
-      await incoming.apply(ITEM, new Uint8Array(), new Set())
+      await incoming.apply(ITEM, new Uint8Array())
 
       await incoming.indexApplied()
 
@@ -119,7 +101,7 @@ describe('IncomingChanges', () => {
 
     it("doesn't index an item whose doc failed to store, and keeps it for the next call", async () => {
       docStore.flushToStorage.mockRejectedValueOnce(new Error('disk full'))
-      await incoming.apply(ITEM, new Uint8Array(), new Set())
+      await incoming.apply(ITEM, new Uint8Array())
 
       await expect(incoming.indexApplied()).rejects.toThrow('disk full')
       expect(indexManager.addItemIds).not.toHaveBeenCalled()
@@ -131,12 +113,12 @@ describe('IncomingChanges', () => {
     it('runs one call at a time, so an older read never lists an item a newer one tombstoned', async () => {
       const liveRead = Promise.withResolvers<unknown>()
       docStore.getAutomergeItem.mockReturnValueOnce(liveRead.promise)
-      await incoming.apply(ITEM, new Uint8Array(), new Set())
+      await incoming.apply(ITEM, new Uint8Array())
       const first = incoming.indexApplied()
       await vi.waitFor(() => expect(docStore.getAutomergeItem).toHaveBeenCalledTimes(1))
 
       docStore.getAutomergeItem.mockResolvedValue({ id: ITEM, deleted: true })
-      await incoming.apply(ITEM, new Uint8Array(), new Set())
+      await incoming.apply(ITEM, new Uint8Array())
       const second = incoming.indexApplied()
       await new Promise(resolve => setTimeout(resolve, 0))
       liveRead.resolve({ id: ITEM })

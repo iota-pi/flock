@@ -2,9 +2,17 @@ import * as Automerge from '@automerge/automerge/slim'
 import { debounce } from 'lodash-es'
 import type { ItemId } from '@vault/shared'
 import type { SyncLogDatabase } from './stores/SyncLogDatabase'
-import { readItemSyncRecords, updateItemSyncRecords, type ItemSyncRecord } from './stores/itemSyncRecords'
+import {
+  readItemSyncRecords,
+  renewPendingMark,
+  updateItemSyncRecords,
+  type ItemSyncRecord,
+  type PendingBlockReason,
+  type PendingMark,
+} from './stores/itemSyncRecords'
 import type { SyncSessionState } from './SyncSessionState'
 import { areHeadsEqual, frontierOf } from './utils/automerge'
+import { SYNC_LOG_STORES } from '../shared/syncLogStorage'
 import { SYNC_TIMEOUTS } from '../shared/syncConfig'
 import { AsyncMutex } from '../utils/AsyncMutex'
 import { fireAndForget } from '../utils/fireAndForget'
@@ -12,8 +20,11 @@ import { createLogger } from '../utils/logger'
 
 const log = createLogger('ItemSyncState')
 
-/** A field of an item's sync record, which a save writes only if this tab changed it */
-type ItemSyncField = Exclude<keyof ItemSyncRecord, 'itemId'>
+/**
+ * A field of an item's sync record, which a save writes only if this tab changed it. The pending mark
+ * isn't one: it's written at once (`markPending`), and a save never touches it.
+ */
+type ItemSyncField = Exclude<keyof ItemSyncRecord, 'itemId' | 'pending'>
 
 type ItemState = Omit<ItemSyncRecord, 'itemId'>
 
@@ -26,16 +37,22 @@ export interface ItemSyncStateDeps {
 /**
  * What this device knows of each item's copy on the server, kept in each item's sync record: its
  * server heads, its base version, whether it owes the server a snapshot (`dirty`), whether only a
- * snapshot can deliver its changes (`snapshotOnly`), and when it first pulled changes no snapshot has
- * confirmed (`pulledAt`). It also holds the session's queue of items owing a snapshot, with a tick for
- * each, which the stored `dirty` flag follows (`markDirty`, `clearDirty`). `SnapshotSchedule` decides
- * only when their uploads are due.
+ * snapshot can deliver its changes (`snapshotOnly`), when it first pulled changes no snapshot has
+ * confirmed (`pulledAt`), and whether it may have changes the server lacks (its pending mark, which
+ * `ChangeOutbox` pushes). It also holds the session's queue of items owing a snapshot, with a tick
+ * for each, which the stored `dirty` flag follows (`markDirty`, `clearDirty`). `SnapshotSchedule`
+ * decides only when their uploads are due.
  *
  * Only the account's active tab runs an engine, but a tab that was frozen when another took over can
  * still save after the new session loaded, before it learns it was displaced (see "One active tab" in
  * docs/sync-design.md). So this session's changes are tracked per item and per field, and a save
  * writes only the fields this session changed, in one transaction, keeping the stored values of the
  * rest. Base versions only rise (sync rule 8), in memory and against the stored value on save.
+ *
+ * Pending marks are written through rather than saved: an edit resolves only once its mark is stored,
+ * and a mark clears only if the stored one still has the tick the push read. Either compares against
+ * the stored record in its own transaction. A mark a frozen session writes after this one loaded is
+ * stored but not known here, so the next session pushes it.
  */
 export class ItemSyncState {
   private items = new Map<ItemId, ItemState>()
@@ -87,6 +104,13 @@ export class ItemSyncState {
     const loaded = new Map<ItemId, ItemState>()
     for (const { itemId, ...state } of records) {
       loaded.set(itemId, state)
+    }
+    // A mark set meanwhile is newer than the stored one, which its write keeps the age of
+    for (const [itemId, { pending }] of this.items) {
+      if (!pending) continue
+      const entry = loaded.get(itemId) ?? {}
+      entry.pending = { ...pending, createdAt: Math.min(pending.createdAt, entry.pending?.createdAt ?? Infinity) }
+      loaded.set(itemId, entry)
     }
     this.items = loaded
     return this.listFlagged().filter(itemId => !this.dirtyTicks.has(itemId))
@@ -357,6 +381,89 @@ export class ItemSyncState {
       this.markUnsaved(itemId, 'pulledAt')
     }
     await this.save()
+  }
+
+  /**
+   * Marks the items pending, so their changes are pushed, and resolves once the marks are stored. Each
+   * gets a new tick, keeping when the item first had changes waiting and why a push last skipped it.
+   * It writes after the session has stopped too: an edit can still land while it shuts down, and the
+   * Repo stores its doc as it closes. Once the database has closed, the write rejects. A mark whose
+   * write fails, such as while storage is full, stays in memory, so this session still pushes it.
+   */
+  async markPending(itemIds: ItemId[]): Promise<void> {
+    if (itemIds.length === 0) return
+    const now = this.now()
+    const marks = new Map<ItemId, PendingMark>()
+    for (const itemId of itemIds) {
+      const mark = renewPendingMark(this.items.get(itemId)?.pending, now)
+      marks.set(itemId, mark)
+      if (!this.stopped) this.entry(itemId).pending = mark
+    }
+    const written = new Map<ItemId, PendingMark>()
+    await updateItemSyncRecords(this.deps.db, Array.from(marks.keys()), record => {
+      const mark = marks.get(record.itemId)!
+      const pending = { ...record.pending, ...mark, createdAt: Math.min(record.pending?.createdAt ?? Infinity, mark.createdAt) }
+      written.set(record.itemId, pending)
+      return { ...record, pending }
+    })
+    // The stored mark may be older, as a frozen session's or one this session couldn't load
+    for (const [itemId, pending] of written) {
+      const entry = this.items.get(itemId)
+      if (entry?.pending?.tick === pending.tick) entry.pending = pending
+    }
+  }
+
+  /**
+   * Clears the item's mark if its tick is still `tick`, the one a push read before reading the item's
+   * changes, so a push never clears an edit it didn't send. The stored mark is compared in the same
+   * transaction, since a frozen session can still write one.
+   */
+  async clearPending(itemId: ItemId, tick: number): Promise<void> {
+    await this.deps.db.update<ItemSyncRecord>(SYNC_LOG_STORES.items, [itemId], current => {
+      if (current?.pending?.tick !== tick) return undefined
+      const { pending: _, ...rest } = current
+      return rest
+    })
+    const entry = this.items.get(itemId)
+    if (entry?.pending?.tick === tick) delete entry.pending
+  }
+
+  /** Records why a push skipped the item on its mark, writing only when the reason changes */
+  async recordPendingBlocked(itemId: ItemId, reason: PendingBlockReason): Promise<void> {
+    const mark = this.items.get(itemId)?.pending
+    if (!mark || mark.blocked === reason) return
+    mark.blocked = reason
+    await this.deps.db.update<ItemSyncRecord>(
+      SYNC_LOG_STORES.items,
+      [itemId],
+      current => (current?.pending ? { ...current, pending: { ...current.pending, blocked: reason } } : undefined),
+    )
+  }
+
+  /** The tick of the item's mark, or undefined if it isn't pending */
+  getPendingTick(itemId: ItemId): number | undefined {
+    return this.items.get(itemId)?.pending?.tick
+  }
+
+  /** Whether the item may have changes the server lacks */
+  isPending(itemId: ItemId): boolean {
+    return this.items.get(itemId)?.pending !== undefined
+  }
+
+  /** The items with pending marks */
+  listPending(): ItemId[] {
+    return Array.from(this.items)
+      .filter(([, { pending }]) => pending !== undefined)
+      .map(([itemId]) => itemId)
+  }
+
+  /** Every pending mark, by item */
+  listPendingMarks(): Map<ItemId, PendingMark> {
+    const marks = new Map<ItemId, PendingMark>()
+    for (const [itemId, { pending }] of this.items) {
+      if (pending) marks.set(itemId, pending)
+    }
+    return marks
   }
 
   /** Saves what this tab changed after the usual delay, such as to retry a save that failed */
