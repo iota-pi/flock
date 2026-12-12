@@ -15,13 +15,11 @@ export interface SyncSignalHandlers {
   pollNow: () => Promise<void>
   /** The user is active in the tab, or changes came from another device */
   activity: () => void
-  /** An item was edited: marks it pending, resolving once the mark is stored */
-  edited: (itemId: ItemId) => Promise<void>
   /**
-   * An item's doc holds changes a snapshot merged into it lacks, so they still have to be pushed:
-   * marks it pending, resolving once the mark is stored
+   * An item's doc has local changes still to push, because it was edited or because a snapshot merged
+   * into it lacks them: marks it pending, resolving once the mark is stored
    */
-  localChangesFound: (itemId: ItemId) => Promise<void>
+  unsentChanges: (itemId: ItemId) => Promise<void>
   /** An item's doc has no data in local storage, so only its snapshot can restore it */
   localDataMissing: (itemId: ItemId) => void
   /** The account's metadata changed */

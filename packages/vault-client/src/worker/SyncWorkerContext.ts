@@ -277,7 +277,7 @@ export class SyncWorkerContext {
     const snapshotBuilder = new SnapshotBuilder(docStore, keys, this.domain.codec, itemSyncState)
 
     // Only the mark: the push's acknowledgement marks the item dirty for its snapshot
-    const markDocumentDirty = (itemId: ItemId) => signals.raise.edited(itemId)
+    const markDocumentDirty = (itemId: ItemId) => signals.raise.unsentChanges(itemId)
 
     const itemOperations = new ItemOperations({
       accountId,
@@ -340,7 +340,7 @@ export class SyncWorkerContext {
         recoveryManager.resolveQuarantines(itemIds, isServerCopyQuarantine),
         'SyncWorkerContext:resolveServerCopyQuarantines',
       ),
-      onLocalChangesFound: itemId => signals.raise.localChangesFound(itemId),
+      onLocalChangesFound: itemId => signals.raise.unsentChanges(itemId),
     })
 
     const incoming = new IncomingChanges({
@@ -557,8 +557,7 @@ export class SyncWorkerContext {
       snapshotDue: () => orchestrator.onSnapshotDue(),
       pollNow: () => orchestrator.pollNow(),
       activity: () => orchestrator.onActivity(),
-      edited: markPending,
-      localChangesFound: markPending,
+      unsentChanges: markPending,
       localDataMissing: itemId => itemReconciler.reconcile(itemId, { fetch: true }),
       metadataUpdated: metadata => accountSettings.handleLocalMetadata(metadata),
       askManifest: options => manifestSyncManager.ask(options),
