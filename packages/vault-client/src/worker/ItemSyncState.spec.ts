@@ -172,6 +172,17 @@ describe('ItemSyncState', () => {
       expect(await stored()).toEqual([{ itemId: ITEM_1, serverHeads: ['a'], dirty: true }])
     })
 
+    it('saves fields a failed save left unsaved when flushed, though no save is pending', async () => {
+      const state = createState()
+      vi.spyOn(db, 'update').mockRejectedValueOnce(new Error('IndexedDB write failed'))
+      state.markDirty(ITEM_1)
+      await expect(state.save()).rejects.toThrow('IndexedDB write failed')
+
+      state.flushPendingSave()
+
+      await vi.waitFor(async () => expect(await stored()).toEqual([{ itemId: ITEM_1, dirty: true }]))
+    })
+
     it('saves on shutdown, unless local data is being cleared', async () => {
       const clearing = createState()
       clearing.setServerHeads(ITEM_1, ['a'])
