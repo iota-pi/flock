@@ -7,8 +7,7 @@ function handlers(overrides: Partial<SyncSignalHandlers> = {}): SyncSignalHandle
     snapshotDue: vi.fn(),
     pollNow: vi.fn().mockResolvedValue(undefined),
     activity: vi.fn(),
-    edited: vi.fn(),
-    localChangesFound: vi.fn(),
+    unsentChanges: vi.fn(),
     localDataMissing: vi.fn(),
     metadataUpdated: vi.fn(),
     askManifest: vi.fn(),
@@ -19,12 +18,12 @@ function handlers(overrides: Partial<SyncSignalHandlers> = {}): SyncSignalHandle
 describe('SyncSignals', () => {
   it('carries a signal to its bound handler', () => {
     const signals = new SyncSignals()
-    const edited = vi.fn()
-    signals.bind(handlers({ edited }))
+    const unsentChanges = vi.fn()
+    signals.bind(handlers({ unsentChanges }))
 
-    signals.raise.edited('item-1' as ItemId)
+    signals.raise.unsentChanges('item-1' as ItemId)
 
-    expect(edited).toHaveBeenCalledWith('item-1')
+    expect(unsentChanges).toHaveBeenCalledWith('item-1')
   })
 
   // A signal raised before binding is a wiring bug, which must not be dropped silently
