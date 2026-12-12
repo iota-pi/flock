@@ -94,26 +94,37 @@ export class ItemSyncState {
    */
   async load(): Promise<ItemId[]> {
     if (!this.isAlive()) return []
-    if (this.unsaved.size > 0 || this.saving.size > 0) {
-      throw new Error('Item sync records must load before anything changes them')
-    }
+    this.assertUnchanged()
     const records = await readItemSyncRecords(this.deps.db)
     // A session that stopped meanwhile has nothing to load into
     if (!this.isAlive()) return []
+    // A mark set during the read would be lost, so this fails rather than drop it
+    this.assertUnchanged()
 
     const loaded = new Map<ItemId, ItemState>()
     for (const { itemId, ...state } of records) {
       loaded.set(itemId, state)
     }
-    // A mark set meanwhile is newer than the stored one, which its write keeps the age of
-    for (const [itemId, { pending }] of this.items) {
-      if (!pending) continue
-      const entry = loaded.get(itemId) ?? {}
-      entry.pending = { ...pending, createdAt: Math.min(pending.createdAt, entry.pending?.createdAt ?? Infinity) }
-      loaded.set(itemId, entry)
-    }
     this.items = loaded
     return this.listFlagged().filter(itemId => !this.dirtyTicks.has(itemId))
+  }
+
+  /**
+   * The records load at start (`SyncLogPuller.loadState`), before the API answers, so nothing can
+   * have changed them or marked an item pending yet. A pending mark isn't saved with the rest, so
+   * `unsaved` doesn't show it.
+   */
+  private assertUnchanged(): void {
+    if (this.unsaved.size > 0 || this.saving.size > 0 || this.hasPendingMarks()) {
+      throw new Error('Item sync records must load before anything changes them')
+    }
+  }
+
+  private hasPendingMarks(): boolean {
+    for (const { pending } of this.items.values()) {
+      if (pending) return true
+    }
+    return false
   }
 
   private entry(itemId: ItemId): ItemState {

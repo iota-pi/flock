@@ -1,7 +1,6 @@
 import type { ItemId } from '@vault/shared'
 import { SnapshotPusher, type SnapshotPusherOptions } from './SnapshotPusher'
 import { SnapshotSchedule } from './SnapshotSchedule'
-import { queueFlaggedItems } from './startupAudit'
 import { SyncSessionState } from './SyncSessionState'
 import { ItemSyncState } from './ItemSyncState'
 import { RecoveryManager } from './RecoveryManager'
@@ -95,8 +94,7 @@ function createSnapshots(
       runPollNow: () => runPollNow(created),
     }),
     load: async () => {
-      const flagged = await state.load()
-      await queueFlaggedItems(flagged, { recoveryManager: deps.recoveryManager, schedule, session })
+      schedule.queueRestored(await state.load())
     },
   }
   return created

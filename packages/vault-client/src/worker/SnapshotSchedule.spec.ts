@@ -92,6 +92,13 @@ describe('SnapshotSchedule', () => {
       expect(schedule.nextDueAt).toBe(SYNC_TIMEOUTS.snapshotDebounce)
       expect(onDueChanged).not.toHaveBeenCalled()
     })
+
+    it('queues nothing once the session has stopped', () => {
+      session.markShutdown()
+
+      expect(schedule.queueRestored(restored)).toBe(0)
+      expect(state.isDirty('item-flagged' as ItemId)).toBe(false)
+    })
   })
 
   describe('deleteDirtyItem', () => {
