@@ -37,51 +37,12 @@ export function resetQuotaExceededStatus(): void {
   lastReportedTime = 0
 }
 
-export type QuotaRecoveryHandler = () => Promise<void>
-
-let quotaRecoveryHandler: QuotaRecoveryHandler | null = null
-
-export function registerQuotaRecoveryHandler(handler: QuotaRecoveryHandler | null): () => void {
-  quotaRecoveryHandler = handler
-  return () => {
-    if (quotaRecoveryHandler === handler) {
-      quotaRecoveryHandler = null
-    }
-  }
-}
-
-export function clearQuotaRecoveryHandlerForTesting(): void {
-  quotaRecoveryHandler = null
-}
-
-export interface RunStorageOperationOptions {
-  retryOnQuotaError?: boolean
-}
-
-/**
- * Runs a storage operation, intercepts IndexedDB write/quota errors, and reports them centrally.
- * If a QuotaRecoveryHandler is registered, attempts recovery and retries the operation once.
- */
-export async function runStorageOperation<T>(
-  operation: () => Promise<T>,
-  options?: RunStorageOperationOptions
-): Promise<T> {
+/** Runs a storage operation and reports a quota error centrally before rethrowing it */
+export async function runStorageOperation<T>(operation: () => Promise<T>): Promise<T> {
   try {
     return await operation()
   } catch (error) {
     if (isQuotaError(error)) {
-      if (options?.retryOnQuotaError !== false && quotaRecoveryHandler) {
-        try {
-          await quotaRecoveryHandler()
-          // Retry once after the recovery attempt
-          return await operation()
-        } catch (retryError) {
-          if (isQuotaError(retryError)) {
-            reportQuotaExceeded()
-          }
-          throw retryError
-        }
-      }
       reportQuotaExceeded()
     }
     throw error

@@ -18,8 +18,9 @@ export interface PollLogResult {
 
 /**
  * Appends the client's messages to the account's log, then reads the log after `after`. A push past
- * the daily log quota throws `QuotaExceededError`, failing the whole poll, so the client backs off. A
- * push over one transaction throws `PushTooLargeError`, so the client splits it.
+ * the daily log quota throws `QuotaExceededError`, failing the whole request, so the client defers its
+ * outbound writes and keeps reading the log with empty pushes. A push over one transaction throws
+ * `PushTooLargeError`, so the client splits it.
  */
 export async function pollLog(
   vault: SyncRepository,

@@ -2,7 +2,7 @@ import crypto from 'node:crypto'
 import { configureVaultStorageNames, createVaultStorageNames } from '../src/shared/storageNames'
 import { enableTestKeyDerivation } from '@vault/shared'
 import { clearAccountStoreInstancesCacheForTesting } from '../src/shared/createAccountStore'
-import { clearQuotaRecoveryHandlerForTesting, resetQuotaExceededStatus } from '../src/utils/storageManager'
+import { resetQuotaExceededStatus } from '../src/utils/storageManager'
 
 // Packages that specs spy on (see moduleMocks.ts). Test files share module state, so these
 // mocks are the only module mocks: specs use `vi.spyOn` instead of `vi.mock`.
@@ -34,6 +34,5 @@ sessionStorage.clear()
 // `vi.spyOn(localforage, 'createInstance')`, so cached instances must not outlive a test.
 beforeEach(() => {
   clearAccountStoreInstancesCacheForTesting()
-  clearQuotaRecoveryHandlerForTesting()
   resetQuotaExceededStatus()
 })
