@@ -1,9 +1,15 @@
 import type { Mock } from 'vitest'
+import { IDBFactory } from 'fake-indexeddb'
 import type { ItemId, SyncLogEntry } from '@vault/shared'
 import type { KeyProvider } from '../keys/Keyring'
 import type { ManifestAsk, ManifestAskOptions } from './ManifestSyncManager'
 import { SyncLogPuller, type LogPage, type SyncLogPullerDeps } from './SyncLogPuller'
+import { IncomingChanges, type IncomingChangesDeps } from './IncomingChanges'
+import { ItemSyncState } from './ItemSyncState'
 import { SyncSessionState } from './SyncSessionState'
+import { SyncLogDatabase } from './stores/SyncLogDatabase'
+import type { ItemSyncRecord } from './stores/itemSyncRecords'
+import { SYNC_LOG_STORES } from '../shared/syncLogStorage'
 import { MissingKeyError } from './utils/decryptWithKeyResolution'
 import { SYNC_TIMEOUTS } from '../shared/syncConfig'
 
@@ -66,11 +72,9 @@ describe('SyncLogPuller', () => {
   let cursorStore: { load: AnyMock; save: AnyMock }
   let docs: { flushToStorage: AnyMock }
   let keys: { hasKey: AnyMock; decryptBytes: AnyMock; waitForKey: AnyMock }
-  let incoming: { apply: AnyMock; takeAddedChanges: () => ItemId[]; indexApplied: AnyMock }
-  /** Items whose docs gained changes, which `incoming` hands over */
-  let addedChanges: Set<ItemId>
+  let incoming: { apply: AnyMock; indexApplied: AnyMock }
   let reconciler: { park: AnyMock; onLogEntry: AnyMock }
-  let itemSyncState: { recordPulledChanges: AnyMock; save: AnyMock }
+  let itemSyncState: { save: AnyMock }
   let onRemoteChangesApplied: AnyMock
   let manifest: FakeManifest
   let puller: SyncLogPuller
@@ -90,21 +94,12 @@ describe('SyncLogPuller', () => {
       decryptBytes: vi.fn(async () => new Uint8Array([1, 2, 3])),
       waitForKey: vi.fn().mockResolvedValue(false),
     }
-    addedChanges = new Set()
     incoming = {
       apply: vi.fn().mockResolvedValue(true),
-      takeAddedChanges: () => {
-        const itemIds = Array.from(addedChanges)
-        addedChanges.clear()
-        return itemIds
-      },
       indexApplied: vi.fn().mockResolvedValue(undefined),
     }
     reconciler = { park: vi.fn().mockResolvedValue(undefined), onLogEntry: vi.fn() }
-    itemSyncState = {
-      recordPulledChanges: vi.fn().mockResolvedValue(undefined),
-      save: vi.fn().mockResolvedValue(undefined),
-    }
+    itemSyncState = { save: vi.fn().mockResolvedValue(undefined) }
     onRemoteChangesApplied = vi.fn()
     manifest = new FakeManifest()
     puller = new SyncLogPuller({
@@ -226,17 +221,6 @@ describe('SyncLogPuller', () => {
     await puller.process(page([entry(1)]))
 
     expect(reconciler.onLogEntry).toHaveBeenCalledWith(ITEM)
-  })
-
-  it('records items whose docs gained changes', async () => {
-    incoming.apply.mockImplementationOnce(async () => {
-      addedChanges.add(ITEM)
-      return true
-    })
-
-    await puller.process(page([entry(1)]))
-
-    expect(itemSyncState.recordPulledChanges).toHaveBeenCalledWith([ITEM])
   })
 
   it('indexes the items a page applied once the page is done', async () => {
@@ -459,13 +443,6 @@ describe('SyncLogPuller', () => {
 
     it('stores the S2 records for pulled changes before saving the cursor', async () => {
       const order: string[] = []
-      incoming.apply.mockImplementationOnce(async () => {
-        addedChanges.add(ITEM)
-        return true
-      })
-      itemSyncState.recordPulledChanges.mockImplementation(async (itemIds: ItemId[]) => {
-        order.push(`record:${itemIds.join(',')}`)
-      })
       itemSyncState.save.mockImplementation(async () => {
         order.push('records')
       })
@@ -477,7 +454,7 @@ describe('SyncLogPuller', () => {
       await puller.process(page([entry(1)]))
       await puller.shutdown()
 
-      expect(order).toEqual([`record:${ITEM}`, 'records', 'save:1'])
+      expect(order).toEqual(['records', 'save:1'])
     })
 
     it("doesn't save the cursor if the S2 records fail to store, and stores it again next time", async () => {
@@ -494,20 +471,71 @@ describe('SyncLogPuller', () => {
       expect(stored.cursor).toBe(2)
     })
 
-    it('records pulled changes from a page that fails part way, before the cursor can be saved', async () => {
-      incoming.apply.mockImplementationOnce(async () => {
-        addedChanges.add(ITEM)
-        return true
-      }).mockResolvedValueOnce(false)
-      reconciler.park.mockRejectedValueOnce(new Error('quota'))
+    // C1: a debounced save can run while a page is still being applied, and S2 must cover every row
+    // under the cursor it stores
+    describe('with the real records', () => {
+      let db: SyncLogDatabase
+      let state: ItemSyncState
+      let realPuller: SyncLogPuller
 
-      await expect(puller.process(page([entry(1), entry(2)]))).rejects.toThrow('quota')
-      await puller.shutdown()
+      beforeEach(() => {
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+        vi.stubGlobal('indexedDB', new IDBFactory())
+        db = new SyncLogDatabase('account-1')
+        state = new ItemSyncState({ db, session })
+        const docStore = {
+          applyIncomingChanges: vi.fn(async () => ({ status: 'applied', addedChanges: true })),
+          flushToStorage: vi.fn().mockResolvedValue(undefined),
+          getAutomergeItem: vi.fn(async (itemId: ItemId) => ({ id: itemId })),
+        }
+        const realIncoming = new IncomingChanges({
+          docStore: docStore as unknown as IncomingChangesDeps['docStore'],
+          indexManager: { addItemIds: vi.fn().mockResolvedValue(undefined), removeItemIds: vi.fn().mockResolvedValue(undefined) },
+          itemSyncState: state,
+          onItemApplied: vi.fn(),
+        })
+        realPuller = new SyncLogPuller({
+          cursorStore: cursorStore as unknown as SyncLogPullerDeps['cursorStore'],
+          docs,
+          keys: keys as unknown as KeyProvider,
+          session,
+          incoming: realIncoming,
+          reconciler: reconciler as unknown as SyncLogPullerDeps['reconciler'],
+          askManifest: manifest.ask,
+          itemSyncState: state,
+        })
+      })
 
-      expect(itemSyncState.recordPulledChanges).toHaveBeenCalledWith([ITEM])
-      expect(itemSyncState.recordPulledChanges.mock.invocationCallOrder[0])
-        .toBeLessThan(itemSyncState.save.mock.invocationCallOrder[0])
-      expect(stored.cursor).toBe(1)
+      afterEach(async () => {
+        await realPuller.shutdown({ clearLocalData: true })
+        await state.shutdown({ clearLocalData: true })
+        await db.close()
+        vi.useRealTimers()
+      })
+
+      it('has pulledAt saved for every item under a cursor saved part way through a page', async () => {
+        const [A, B, C] = ['item-a', 'item-b', 'item-c'] as ItemId[]
+        const stalled = Promise.withResolvers<Uint8Array>()
+        keys.decryptBytes.mockImplementation(async (payload: { cipher: string }) => (
+          payload.cipher === 'row-3' ? stalled.promise : new Uint8Array([1])
+        ))
+        await realPuller.loadState()
+
+        await realPuller.process(page([entry(1, { itemId: A })]))
+        // B applies, then C stalls while the save page 1 armed comes due
+        const second = realPuller.process(page([entry(2, { itemId: B }), entry(3, { itemId: C })]))
+        await vi.waitFor(() => expect(keys.decryptBytes).toHaveBeenCalledTimes(3))
+        await vi.advanceTimersByTimeAsync(1500)
+        await vi.waitFor(() => expect(cursorStore.save).toHaveBeenCalled())
+
+        expect(stored.cursor).toBe(2)
+        const records = await db.getAll<ItemSyncRecord>(SYNC_LOG_STORES.items)
+        const pulled = records.filter(record => record.pulledAt !== undefined).map(record => record.itemId)
+        expect(pulled.sort()).toEqual([A, B])
+
+        stalled.resolve(new Uint8Array([1]))
+        await second
+      })
     })
 
     it("doesn't store a doc again once a saved cursor covers it", async () => {

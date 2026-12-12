@@ -31,6 +31,8 @@ export type HydrateItemResult =
     /** Content decoded from a legacy format, which has to be uploaded as a snapshot */
     legacySnapshot?: VaultDoc
     versionUpdate?: [ItemId, number]
+    /** The heads of the snapshot that merged, which the server has, reported once the doc is stored */
+    serverHeads?: string[]
   }
   | {
     status: 'decryption_failure'
@@ -76,6 +78,7 @@ export interface ManifestHydratorDeps {
   storeItems: (items: VaultDoc[], options?: StoreItemsOptions) => Promise<void>
   /** `serverVersion` is the manifest version of the snapshot that failed, when known */
   onDecryptionFailure?: (itemId: ItemId, error: unknown, serverVersion?: number) => void
+  /** Called with a merged snapshot's heads once the doc is stored, so the server heads never get ahead of storage */
   onItemSnapshotHydrated?: (itemId: ItemId, heads: string[]) => void
   /**
    * Called, without waiting for it, with the items whose server copy merged and is stored (or is
@@ -192,6 +195,7 @@ export class ManifestHydrator {
     const legacySnapshots: VaultDoc[] = []
     const hydratedIds: ItemId[] = []
     const versionUpdates: [ItemId, number][] = []
+    const serverHeads: Array<[ItemId, string[]]> = []
     const settled: ItemId[] = []
     let hasHydrationFailures = false
     let hasMigrationRequired = false
@@ -230,6 +234,9 @@ export class ManifestHydrator {
           }
           if (result.versionUpdate) {
             versionUpdates.push(result.versionUpdate)
+          }
+          if (result.serverHeads) {
+            serverHeads.push([result.itemId, result.serverHeads])
           }
           break
         case 'decryption_failure':
@@ -279,18 +286,28 @@ export class ManifestHydrator {
       await this.deps.storeItems(legacySnapshots, { markDirty: true })
     }
 
-    // The docs must be in storage before the index lists them or their base versions say this device
-    // has the snapshot. Otherwise a crash before the Repo's throttled save leaves an item whose
-    // snapshot is never fetched again (rule 1).
+    // The docs must be in storage before the index lists them, their base versions say this device
+    // has the snapshot, or their server heads move. Otherwise a crash before the Repo's throttled save
+    // leaves an item whose snapshot is never fetched again (rule 1), or heads whose changes it lacks.
     const changedIds = [...new Set<ItemId>([
       ...hydratedIds,
       ...versionUpdates.map(([itemId]) => itemId),
+      ...serverHeads.map(([itemId]) => itemId),
     ])]
     try {
       await this.deps.docStore.flushToStorage(changedIds)
     } catch (error) {
       log.error('Failed to store hydrated docs; will fetch them again at the next sync', { error })
       return { added: [], hasFailures: true, settled: [] }
+    }
+
+    for (const [itemId, heads] of serverHeads) {
+      try {
+        this.deps.onItemSnapshotHydrated?.(itemId, heads)
+      } catch (error) {
+        // Best-effort: the doc is already stored, so a failed notification mustn't fail the sync
+        log.warn(`Couldn't record the server heads of ${itemId}`, error)
+      }
     }
 
     if (hydratedIds.length > 0) {
@@ -394,14 +411,6 @@ export class ManifestHydrator {
     const hydrationResult = await this.deps.docStore.hydrateAutomergeDocumentBinary(itemId, binary, {
       knownToExist: knownSet.has(itemId),
     })
-    const heads = hydrationResult?.incomingHeads
-    if (heads) {
-      try {
-        this.deps.onItemSnapshotHydrated?.(itemId, heads)
-      } catch {
-        // Best-effort: the doc is already hydrated, so a failed notification mustn't fail the item
-      }
-    }
 
     const isDeleted = Boolean(hydrationResult?.isDeleted || tombstoneSet.has(itemId))
     if (isDeleted) {
@@ -418,6 +427,7 @@ export class ManifestHydrator {
       itemId,
       hydratedId: isDeleted ? undefined : itemId,
       versionUpdate: [itemId, serverVersion],
+      ...(hydrationResult?.incomingHeads && { serverHeads: hydrationResult.incomingHeads }),
     }
   }
 

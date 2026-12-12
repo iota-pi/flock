@@ -3,6 +3,7 @@ import type { KeyProvider } from '../keys/Keyring'
 import type { AutomergeDocStore } from './docStore'
 import type { AutomergeIndexManager } from './docStore/AutomergeIndexManager'
 import type { IncomingChanges } from './IncomingChanges'
+import type { ItemSyncState } from './ItemSyncState'
 import type { RecoveryManager } from './RecoveryManager'
 import type { SyncLogDatabase } from './stores/SyncLogDatabase'
 import { decryptWithKeyResolution } from './utils/decryptWithKeyResolution'
@@ -71,6 +72,8 @@ export interface ItemReconcilerDeps {
   docStore: Pick<AutomergeDocStore, 'getMissingDeps' | 'flushToStorage'>
   indexManager: Pick<AutomergeIndexManager, 'listTombstoneIds'>
   incoming: Pick<IncomingChanges, 'apply' | 'indexApplied'>
+  /** Stores the `pulledAt` S2 records applying a row noted, which has to happen before the row is deleted */
+  itemSyncState: Pick<ItemSyncState, 'save'>
   recoveryManager: Pick<
     RecoveryManager,
     'quarantine' | 'reportDecryptionFailure' | 'resolveQuarantines' | 'listRecoveryItems'
@@ -333,15 +336,17 @@ export class ItemReconciler {
   }
 
   /**
-   * Deletes the rows that healed their items, once their docs are stored. Applying a row changes the
-   * doc only in memory, and the cursor has moved past the row, so deleting it first would leave a crash
-   * before the Repo's throttled save with neither the row nor its change. If the save fails, the rows
-   * stay parked and are applied again (a no-op) at the next run.
+   * Deletes the rows that healed their items, once their docs and `pulledAt` records are stored.
+   * Applying a row changes the doc only in memory, and the cursor has moved past the row, so deleting
+   * it first would leave a crash before the Repo's throttled save with neither the row nor its change,
+   * or with the change but no S2 record of it. If either save fails, the rows stay parked and are
+   * applied again (a no-op) at the next run.
    */
   private async deleteHealedRows(healed: Array<[ItemId, number[]]>): Promise<void> {
     const withRows = healed.filter(([, seqs]) => seqs.length > 0)
     if (withRows.length === 0) return
     await this.deps.docStore.flushToStorage(withRows.map(([itemId]) => itemId))
+    await this.deps.itemSyncState.save()
     await this.deps.db.delete(SYNC_LOG_STORES.parked, ...withRows.flatMap(([, seqs]) => seqs))
   }
 

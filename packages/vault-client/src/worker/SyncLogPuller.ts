@@ -42,13 +42,13 @@ export interface SyncLogPullerDeps {
   docs: Pick<AutomergeDocStore, 'flushToStorage'>
   keys: KeyProvider
   session: SyncSessionState
-  /** Applies rows, records which docs gained changes for snapshot coverage, and indexes the items they were applied to */
-  incoming: Pick<IncomingChanges, 'apply' | 'takeAddedChanges' | 'indexApplied'>
+  /** Applies rows, recording `pulledAt` for the docs that gained changes (S2), and indexes the items they were applied to */
+  incoming: Pick<IncomingChanges, 'apply' | 'indexApplied'>
   reconciler: Pick<ItemReconciler, 'park' | 'onLogEntry'>
   /** Asks for the manifest syncs catching up and recovering lost rows need (`ManifestSyncManager.ask`) */
   askManifest: (options: ManifestAskOptions) => ManifestAsk
-  /** Records pulled changes for snapshot coverage's S2, which has to be stored before the cursor moves past their rows */
-  itemSyncState: Pick<ItemSyncState, 'recordPulledChanges' | 'save'>
+  /** Stores the `pulledAt` S2 records applying rows set, which has to happen before the cursor moves past their rows */
+  itemSyncState: Pick<ItemSyncState, 'save'>
   onKeyVersionMissing?: (kver: string) => void
   /** Called once a page with the items it applied changes other devices pushed to */
   onRemoteChangesApplied?: (itemIds: ItemId[]) => void
@@ -268,7 +268,6 @@ export class SyncLogPuller {
     const context: PageContext = { timedOutKeys: new Set<string>() }
     const start = { ...this.position }
     let stoppedAtGap = false
-    let recording: Promise<void>
 
     try {
       for (const entry of entries) {
@@ -295,10 +294,6 @@ export class SyncLogPuller {
         this.notifyChanged()
       }
     } finally {
-      // Sets `pulledAt` before the cursor can be saved past these rows, and `save` stores it first. If
-      // the page failed, that error is the one thrown, and the next save stores the records.
-      recording = this.deps.itemSyncState.recordPulledChanges(this.deps.incoming.takeAddedChanges())
-      recording.catch(() => {})
       this.forgetPassedOwnSeqs()
       if (this.position.cursor !== start.cursor || this.position.lastPullAt !== start.lastPullAt) {
         this.saveDebounced()
@@ -309,8 +304,7 @@ export class SyncLogPuller {
       }
     }
 
-    await recording
-    // Stored before indexed, and not once shutdown may be clearing local data
+    // Not once shutdown may be clearing local data
     if (!this.deps.session.isShutdown) {
       await this.deps.incoming.indexApplied()
     }

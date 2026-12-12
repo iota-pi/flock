@@ -11,7 +11,7 @@ const SERVER_HEADS = ['a']
 const HEADS_AFTER = ['b']
 
 describe('IncomingChanges', () => {
-  let itemSyncState: { getServerHeads: AnyMock; setServerHeads: AnyMock; isPending: AnyMock }
+  let itemSyncState: { getServerHeads: AnyMock; setServerHeads: AnyMock; isPending: AnyMock; recordPulledChange: AnyMock }
   let docStore: { applyIncomingChanges: AnyMock; flushToStorage: AnyMock; getAutomergeItem: AnyMock }
   let indexManager: { addItemIds: AnyMock; removeItemIds: AnyMock }
   let incoming: IncomingChanges
@@ -21,6 +21,7 @@ describe('IncomingChanges', () => {
       getServerHeads: vi.fn().mockReturnValue(SERVER_HEADS),
       setServerHeads: vi.fn(),
       isPending: vi.fn().mockReturnValue(false),
+      recordPulledChange: vi.fn(),
     }
     docStore = {
       flushToStorage: vi.fn().mockResolvedValue(undefined),
@@ -58,11 +59,18 @@ describe('IncomingChanges', () => {
     expect(itemSyncState.setServerHeads).not.toHaveBeenCalled()
   })
 
-  it('hands over the items whose docs gained changes once', async () => {
+  it('records pulled changes (S2) for a doc that gained them, as the row applies', async () => {
     await incoming.apply(ITEM, new Uint8Array())
 
-    expect(incoming.takeAddedChanges()).toEqual([ITEM])
-    expect(incoming.takeAddedChanges()).toEqual([])
+    expect(itemSyncState.recordPulledChange).toHaveBeenCalledExactlyOnceWith(ITEM)
+  })
+
+  it("doesn't record pulled changes for a row the doc already had", async () => {
+    docStore.applyIncomingChanges.mockResolvedValueOnce({ status: 'applied', addedChanges: false })
+
+    await incoming.apply(ITEM, new Uint8Array())
+
+    expect(itemSyncState.recordPulledChange).not.toHaveBeenCalled()
   })
 
   describe('indexApplied', () => {
