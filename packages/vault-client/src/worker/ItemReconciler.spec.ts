@@ -3,6 +3,10 @@ import { IDBFactory } from 'fake-indexeddb'
 import type { ItemId, SyncLogEntry } from '@vault/shared'
 import type { KeyProvider } from '../keys/Keyring'
 import { ItemReconciler, MAX_PULL_RETRIES, type ItemReconcilerDeps, type ParkedEntry } from './ItemReconciler'
+import { IncomingChanges, type IncomingChangesDeps } from './IncomingChanges'
+import { ItemSyncState } from './ItemSyncState'
+import { SyncSessionState } from './SyncSessionState'
+import type { ItemSyncRecord } from './stores/itemSyncRecords'
 import { SyncLogDatabase } from './stores/SyncLogDatabase'
 import { SYNC_LOG_STORES } from '../shared/syncLogStorage'
 import { GAP_HEAL_DELAYS, SYNC_TIMEOUTS } from '../shared/syncConfig'
@@ -21,6 +25,7 @@ describe('ItemReconciler', () => {
   let docStore: { getMissingDeps: AnyMock; flushToStorage: AnyMock }
   let indexManager: { listTombstoneIds: AnyMock }
   let incoming: { apply: AnyMock; indexApplied: AnyMock }
+  let itemSyncState: { save: AnyMock }
   let recoveryManager: {
     quarantine: AnyMock
     reportDecryptionFailure: AnyMock
@@ -32,17 +37,19 @@ describe('ItemReconciler', () => {
   let onHealingChange: AnyMock
   let reconciler: ItemReconciler
 
-  function createReconciler(): ItemReconciler {
+  function createReconciler(overrides: Partial<ItemReconcilerDeps> = {}): ItemReconciler {
     return new ItemReconciler({
       db,
       keys: keys as unknown as KeyProvider,
       docStore: docStore as unknown as ItemReconcilerDeps['docStore'],
       indexManager: indexManager as unknown as ItemReconcilerDeps['indexManager'],
       incoming: incoming as unknown as ItemReconcilerDeps['incoming'],
+      itemSyncState,
       recoveryManager: recoveryManager as unknown as ItemReconcilerDeps['recoveryManager'],
       fetchSnapshots,
       onWorkDue,
       onHealingChange,
+      ...overrides,
     })
   }
 
@@ -61,6 +68,7 @@ describe('ItemReconciler', () => {
     }
     indexManager = { listTombstoneIds: vi.fn().mockResolvedValue([]) }
     incoming = { apply: vi.fn().mockResolvedValue(true), indexApplied: vi.fn().mockResolvedValue(undefined) }
+    itemSyncState = { save: vi.fn().mockResolvedValue(undefined) }
     recoveryManager = {
       quarantine: vi.fn().mockResolvedValue(undefined),
       reportDecryptionFailure: vi.fn().mockResolvedValue(undefined),
@@ -113,6 +121,51 @@ describe('ItemReconciler', () => {
     expect(docStore.flushToStorage).toHaveBeenCalledWith([ITEM, other])
     expect(docStore.flushToStorage.mock.invocationCallOrder[0]).toBeLessThan(remove.mock.invocationCallOrder[0])
     expect(await parked()).toEqual([])
+  })
+
+  it('stores the S2 records applying the rows set after the docs and before deleting the rows', async () => {
+    await reconciler.park(entry(1), 'missingDeps')
+    const remove = vi.spyOn(db, 'delete')
+
+    await reconciler.runDue()
+
+    expect(itemSyncState.save).toHaveBeenCalledTimes(1)
+    expect(docStore.flushToStorage.mock.invocationCallOrder[0]).toBeLessThan(itemSyncState.save.mock.invocationCallOrder[0])
+    expect(itemSyncState.save.mock.invocationCallOrder[0]).toBeLessThan(remove.mock.invocationCallOrder[0])
+  })
+
+  it('keeps the rows when the S2 records fail to store', async () => {
+    itemSyncState.save.mockRejectedValueOnce(new Error('IndexedDB write failed'))
+    await reconciler.park(entry(1), 'missingDeps')
+
+    await expect(reconciler.runDue()).rejects.toThrow('IndexedDB write failed')
+    expect(await parked()).toHaveLength(1)
+
+    await reconciler.runDue()
+    expect(await parked()).toEqual([])
+  })
+
+  // C1: the cursor passed a parked row long ago, so once it's deleted only S2's record covers its change
+  it('has pulledAt saved for an item whose parked rows it deleted', async () => {
+    const state = new ItemSyncState({ db, session: new SyncSessionState(), now: () => 100 })
+    const realIncoming = new IncomingChanges({
+      docStore: {
+        applyIncomingChanges: vi.fn(async () => ({ status: 'applied', addedChanges: true })),
+        flushToStorage: vi.fn().mockResolvedValue(undefined),
+        getAutomergeItem: vi.fn(async (itemId: ItemId) => ({ id: itemId })),
+      } as unknown as IncomingChangesDeps['docStore'],
+      indexManager: { addItemIds: vi.fn().mockResolvedValue(undefined), removeItemIds: vi.fn().mockResolvedValue(undefined) },
+      itemSyncState: state,
+      onItemApplied: vi.fn(),
+    })
+    reconciler = createReconciler({ incoming: realIncoming, itemSyncState: state })
+    await reconciler.park(entry(1), 'missingDeps')
+
+    await reconciler.runDue()
+
+    expect(await parked()).toEqual([])
+    expect(await db.getAll<ItemSyncRecord>(SYNC_LOG_STORES.items)).toEqual([{ itemId: ITEM, pulledAt: 100 }])
+    await state.shutdown({ clearLocalData: true })
   })
 
   it('indexes the items it healed once their rows are applied', async () => {

@@ -7,7 +7,7 @@ import { AsyncMutex } from '../utils/AsyncMutex'
 export interface IncomingChangesDeps {
   docStore: Pick<AutomergeDocStore, 'applyIncomingChanges' | 'flushToStorage' | 'getAutomergeItem'>
   indexManager: Pick<AutomergeIndexManager, 'addItemIds' | 'removeItemIds'>
-  itemSyncState: Pick<ItemSyncState, 'getServerHeads' | 'setServerHeads' | 'isPending'>
+  itemSyncState: Pick<ItemSyncState, 'getServerHeads' | 'setServerHeads' | 'isPending' | 'recordPulledChange'>
   /** Called for each item log changes were applied to, so the app sees a new document */
   onItemApplied: (itemId: ItemId) => void
   /** Whether an item is kept out of the index here, such as the account settings doc, which isn't an item */
@@ -16,8 +16,6 @@ export interface IncomingChangesDeps {
 
 /** Applies decrypted log rows to docs, for the puller and for the gap healer's retries */
 export class IncomingChanges {
-  /** Items whose docs gained changes they didn't have, until the puller records them for snapshot coverage */
-  private readonly addedChanges = new Set<ItemId>()
   /** Items changes were applied to, until `indexApplied` lists or tombstones them */
   private readonly unindexed = new Set<ItemId>()
   /**
@@ -43,25 +41,16 @@ export class IncomingChanges {
       this.deps.itemSyncState.setServerHeads(itemId, headsAfter)
     })
     if (result.status === 'missingDeps') return false
+    if (result.addedChanges) {
+      // Recorded at once, so no save can store the cursor past the row without it (S2)
+      this.deps.itemSyncState.recordPulledChange(itemId)
+    }
 
     if (!this.deps.isUnindexed?.(itemId)) {
       this.unindexed.add(itemId)
     }
     this.deps.onItemApplied(itemId)
-    if (result.addedChanges) {
-      this.addedChanges.add(itemId)
-    }
     return true
-  }
-
-  /**
-   * Returns the items whose docs gained changes since the last call, from the puller's rows and the
-   * gap healer's retries alike, and forgets them
-   */
-  takeAddedChanges(): ItemId[] {
-    const itemIds = Array.from(this.addedChanges)
-    this.addedChanges.clear()
-    return itemIds
   }
 
   /**

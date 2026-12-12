@@ -357,6 +357,7 @@ export class SyncWorkerContext {
       docStore,
       indexManager,
       incoming,
+      itemSyncState,
       recoveryManager,
       fetchSnapshots: (itemIds, signal) => manifestHydrator.fetchSnapshots(itemIds, signal),
       onWorkDue: () => signals.raise.workDue(),

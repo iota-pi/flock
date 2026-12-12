@@ -159,11 +159,13 @@ describe('ManifestHydrator', () => {
         itemId: 'item-binary',
         hydratedId: 'item-binary',
         versionUpdate: ['item-binary', 1],
+        serverHeads: ['head-1'],
       })
-      expect(onItemSnapshotHydratedSpy).toHaveBeenCalledWith('item-binary', ['head-1'])
+      // Reported once the batch's docs are stored
+      expect(onItemSnapshotHydratedSpy).not.toHaveBeenCalled()
     })
 
-    it('does not notify onItemSnapshotHydrated when incomingHeads is missing', async () => {
+    it('returns no server heads when incomingHeads is missing', async () => {
       mockDecryptBytes.mockResolvedValue(new Uint8Array([1, 2, 3]))
       mockDocStore.hydrateAutomergeDocumentBinary.mockResolvedValue({
         hasLocalChanges: false,
@@ -212,6 +214,7 @@ describe('ManifestHydrator', () => {
         itemId: 'item-binary-changes',
         hydratedId: 'item-binary-changes',
         versionUpdate: ['item-binary-changes', 3],
+        serverHeads: ['head-1'],
       })
       expect(mockSnapshotSchedule.markItemDirty).toHaveBeenCalledWith('item-binary-changes', 2000)
     })
@@ -507,12 +510,24 @@ describe('ManifestHydrator', () => {
         expect(order).toEqual(['flush', 'index', 'versions'])
       })
 
+      it('reports the snapshots\' server heads once the docs are stored', async () => {
+        mockDocStore.hydrateAutomergeDocumentBinary.mockResolvedValue({ hasLocalChanges: false, incomingHeads: ['head-1'] })
+
+        await hydrator.fetchAndHydrateRemoteItems(params())
+
+        expect(onItemSnapshotHydratedSpy.mock.calls).toEqual([['item-new', ['head-1']], ['item-known', ['head-1']]])
+        expect(mockDocStore.flushToStorage.mock.invocationCallOrder[0])
+          .toBeLessThan(onItemSnapshotHydratedSpy.mock.invocationCallOrder[0])
+      })
+
       it('records nothing, and fails the sync, when the docs can\'t be stored', async () => {
         mockDocStore.flushToStorage.mockRejectedValue(new Error('QuotaExceededError'))
+        mockDocStore.hydrateAutomergeDocumentBinary.mockResolvedValue({ hasLocalChanges: false, incomingHeads: ['head-1'] })
 
         const result = await hydrator.fetchAndHydrateRemoteItems(params())
 
         expect(result).toEqual({ added: [], hasFailures: true, settled: [] })
+        expect(onItemSnapshotHydratedSpy).not.toHaveBeenCalled()
         expect(onItemsSettledSpy).not.toHaveBeenCalled()
         expect(mockIndexManager.addItemIds).not.toHaveBeenCalled()
         expect(mockItemSyncState.importBaseVersions).not.toHaveBeenCalled()

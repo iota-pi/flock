@@ -487,13 +487,15 @@ describe('ItemSyncState', () => {
   })
 
   describe('unconfirmed pulls (S2)', () => {
-    it('keeps when an item first gained pulled changes, saved before it resolves', async () => {
+    it('keeps when an item first gained pulled changes, which the next save stores', async () => {
       const now = vi.fn().mockReturnValueOnce(100).mockReturnValueOnce(200)
       const state = createState(now)
 
-      await state.recordPulledChanges([ITEM_1])
+      state.recordPulledChange(ITEM_1)
+      await state.save()
       expect(await storedRecord(ITEM_1)).toEqual({ itemId: ITEM_1, pulledAt: 100 })
-      await state.recordPulledChanges([ITEM_1])
+      state.recordPulledChange(ITEM_1)
+      await state.save()
 
       expect(state.listUnconfirmedPulls()).toEqual(new Map([[ITEM_1, 100]]))
       expect(await storedRecord(ITEM_1)).toEqual({ itemId: ITEM_1, pulledAt: 100 })
@@ -503,21 +505,28 @@ describe('ItemSyncState', () => {
       const state = createState(() => 200)
       await db.put(SYNC_LOG_STORES.items, { itemId: ITEM_1, pulledAt: 100 })
 
-      await state.recordPulledChanges([ITEM_1])
+      state.recordPulledChange(ITEM_1)
+      await state.save()
 
       expect(await storedRecord(ITEM_1)).toEqual({ itemId: ITEM_1, pulledAt: 100 })
     })
 
-    it('throws when the record can\'t be saved', async () => {
-      const state = createState()
+    it('keeps the record unsaved when a save fails, for the next save', async () => {
+      const state = createState(() => 100)
       vi.spyOn(db, 'update').mockRejectedValueOnce(new Error('IndexedDB write failed'))
+      state.recordPulledChange(ITEM_1)
 
-      await expect(state.recordPulledChanges([ITEM_1])).rejects.toThrow('IndexedDB write failed')
+      await expect(state.save()).rejects.toThrow('IndexedDB write failed')
+      expect(state.hasUnsaved(ITEM_1, 'pulledAt')).toBe(true)
+      await state.save()
+
+      expect(await storedRecord(ITEM_1)).toEqual({ itemId: ITEM_1, pulledAt: 100 })
     })
 
     it('forgets items a snapshot has confirmed', async () => {
       const state = createState()
-      await state.recordPulledChanges([ITEM_1])
+      state.recordPulledChange(ITEM_1)
+      await state.save()
 
       await state.confirmPulledChanges([ITEM_1])
 
@@ -527,7 +536,8 @@ describe('ItemSyncState', () => {
 
     it('survive a reload', async () => {
       const state = createState(() => 100)
-      await state.recordPulledChanges([ITEM_1])
+      state.recordPulledChange(ITEM_1)
+      await state.save()
 
       const reloaded = createState()
       await reloaded.load()

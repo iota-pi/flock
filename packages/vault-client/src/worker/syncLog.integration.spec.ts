@@ -744,7 +744,7 @@ describe('sync log', () => {
       await b.poll()
       const itemId = await a.create('item-1', { title: 'first' })
       await a.poll()
-      vi.spyOn(b.services.itemSyncState, 'recordPulledChanges').mockRejectedValueOnce(new Error('IndexedDB write failed'))
+      vi.spyOn(b.services.itemReconciler, 'onLogEntry').mockImplementationOnce(() => { throw new Error('Applying the page failed') })
 
       expect(await b.poll()).toBe('failure')
 

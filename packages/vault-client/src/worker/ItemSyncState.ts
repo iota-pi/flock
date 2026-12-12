@@ -348,20 +348,15 @@ export class ItemSyncState {
 
   /**
    * S2. Starts the day an item's author has to upload a snapshot of pulled changes, keeping the time
-   * an item first had them. Resolves once that's saved, and throws if it can't be.
+   * an item first had them. It's set in memory as the changes are applied, so every save from then on
+   * stores it, including the one the log cursor waits for before it moves past their row.
    */
-  async recordPulledChanges(itemIds: ItemId[]): Promise<void> {
-    if (itemIds.length === 0 || this.stopped) return
-    const now = this.now()
-    for (const itemId of itemIds) {
-      const entry = this.entry(itemId)
-      if (entry.pulledAt !== undefined) continue
-      entry.pulledAt = now
-      this.markUnsaved(itemId, 'pulledAt')
-    }
-    if (itemIds.some(itemId => this.isUnsaved(itemId, 'pulledAt'))) {
-      await this.save()
-    }
+  recordPulledChange(itemId: ItemId): void {
+    if (this.stopped) return
+    const entry = this.entry(itemId)
+    if (entry.pulledAt !== undefined) return
+    entry.pulledAt = this.now()
+    this.markUnsaved(itemId, 'pulledAt')
   }
 
   /** Items with pulled changes no snapshot has confirmed, with when each first had them */
