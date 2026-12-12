@@ -7,7 +7,6 @@ import { LogCursorStore } from './stores/LogCursorStore'
 import { SyncLogDatabase } from './stores/SyncLogDatabase'
 import { SnapshotPusher } from './SnapshotPusher'
 import { SnapshotSchedule } from './SnapshotSchedule'
-import { queueFlaggedItems } from './startupAudit'
 import { SnapshotBuilder } from './SnapshotBuilder'
 import { SyncOrchestrator } from './SyncOrchestrator'
 import { SyncPoller } from './SyncPoller'
@@ -47,7 +46,7 @@ import { DEFAULT_SYNC_DOMAIN, type LegacyHooks, type SyncDomain } from './domain
 import { AccountSettings, withSettingsDocPassthrough } from './AccountSettings'
 import { getVaultStorageNames } from '../shared/storageNames'
 import { isServerCopyQuarantine } from '../shared/manualRecoveryStore'
-import { AbortError, untilAborted, withTimeout } from '../utils/abort'
+import { AbortError, isAbortError, untilAborted, withTimeout } from '../utils/abort'
 import { SYNC_TIMEOUTS } from '../shared/syncConfig'
 import { DSK_KEY, openLocalStorage, type LocalStorage } from './localEncryption/openLocalStorage'
 import { LocalCipher, LocalDataUnreadableError, LocalKeyUnavailableError } from './localEncryption/LocalCipher'
@@ -386,7 +385,19 @@ export class SyncWorkerContext {
       // At start, so this is the one place the item records load
       onLoad: async () => {
         const [flagged] = await Promise.all([itemSyncState.load(), itemReconciler.load()])
-        await queueFlaggedItems(flagged, { recoveryManager, schedule: snapshotSchedule, session })
+        if (flagged.length === 0) return
+        // The startup audit: re-queues what an earlier session left flagged, apart from quarantined
+        // items. A quarantine that can't be read quarantines nothing, so every flagged item goes up.
+        const quarantined = new Set<ItemId>()
+        try {
+          for (const { itemId } of await recoveryManager.listRecoveryItems()) {
+            quarantined.add(itemId)
+          }
+        } catch (error) {
+          if (isAbortError(error)) return
+          log.error('Failed to read manual recovery entries during startup audit', error)
+        }
+        snapshotSchedule.queueRestored(flagged.filter(itemId => !quarantined.has(itemId)))
       },
     })
 

@@ -252,6 +252,16 @@ describe('SyncWorkerContext', () => {
     expect(snapshotSchedule.queueRestored).toHaveBeenCalledExactlyOnceWith(['item-flagged'])
   })
 
+  it('queues every flagged item when the quarantine cannot be read', async () => {
+    const { itemSyncState, recoveryManager, snapshotSchedule } = context.services
+    vi.spyOn(itemSyncState, 'load').mockResolvedValue(['item-flagged'] as ItemId[])
+    vi.spyOn(recoveryManager, 'listRecoveryItems').mockRejectedValue(new Error('unreadable'))
+
+    await depsOf<SyncLogPullerDeps>(context.services.puller).onLoad!()
+
+    expect(snapshotSchedule.queueRestored).toHaveBeenCalledExactlyOnceWith(['item-flagged'])
+  })
+
   it('shuts down cleanly without clearLocalData', async () => {
     const pullerShutdown = vi.spyOn(context.services.puller, 'shutdown')
     const stateShutdown = vi.spyOn(context.services.itemSyncState, 'shutdown')

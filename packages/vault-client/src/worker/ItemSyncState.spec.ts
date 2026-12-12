@@ -649,22 +649,38 @@ describe('ItemSyncState', () => {
       expect(state.listPendingMarks().get(ITEM_1)?.blocked).toBe('unloadable')
     })
 
-    it('loads the stored marks, keeping one set before the load', async () => {
-      await db.put(
-        SYNC_LOG_STORES.items,
-        { itemId: ITEM_1, pending: { tick: 1, createdAt: 100 } },
-        { itemId: ITEM_2, baseVersion: 2 },
-      )
-      const state = createState(() => 1_000)
-      const update = vi.spyOn(db, 'update').mockRejectedValueOnce(new Error('disk full'))
-      await expect(state.markPending([ITEM_2])).rejects.toThrow('disk full')
-      update.mockRestore()
+    it('loads the stored marks', async () => {
+      await db.put(SYNC_LOG_STORES.items, { itemId: ITEM_1, pending: { tick: 1, createdAt: 100 } })
+      const state = createState()
 
       await state.load()
 
-      expect(state.listPending().sort()).toEqual([ITEM_1, ITEM_2])
+      expect(state.listPending()).toEqual([ITEM_1])
       expect(state.getPendingTick(ITEM_1)).toBe(1)
-      expect(state.getBaseVersion(ITEM_2)).toBe(2)
+    })
+
+    it('refuses to load once an item is marked, even by a mark that failed to store', async () => {
+      const state = createState()
+      vi.spyOn(db, 'update').mockRejectedValueOnce(new Error('disk full'))
+      await expect(state.markPending([ITEM_1])).rejects.toThrow('disk full')
+
+      await expect(state.load()).rejects.toThrow('must load before anything changes them')
+    })
+
+    it('refuses a load that an item was marked during', async () => {
+      const state = createState()
+      const { promise, resolve } = Promise.withResolvers<void>()
+      const getAll = db.getAll.bind(db)
+      vi.spyOn(db, 'getAll').mockImplementationOnce(async (...args: Parameters<typeof db.getAll>) => {
+        await promise
+        return getAll(...args)
+      })
+
+      const load = state.load()
+      await state.markPending([ITEM_1])
+      resolve()
+
+      await expect(load).rejects.toThrow('must load before anything changes them')
     })
 
     it('stores a mark after the session has stopped, but keeps none in memory', async () => {
