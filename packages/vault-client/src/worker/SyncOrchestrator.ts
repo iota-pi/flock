@@ -40,7 +40,7 @@ export interface SyncOrchestratorDeps {
 
 /**
  * Runs the session's sync: polls on the schedule `transitionPoll` decides. The
- * manifest sync is a phase of the poll, which this asks for (`ManifestSyncManager.request`). This
+ * manifest sync is a phase of the poll, which this asks for (`ManifestSyncManager.ask`). This
  * class owns the timers and runs the poll; every decision about when to poll is a transition of
  * `pollState` (see `pollSchedule.ts`).
  */

@@ -27,8 +27,8 @@ export const TOO_MANY_REQUESTS_MESSAGE = 'TOO_MANY_REQUESTS'
 
 /**
  * Message of the error (TOO_MANY_REQUESTS) the server returns for a write that would take an account
- * past its storage quota or its daily log quota. Clients treat it as any other 429: they back off and
- * try again later, and never quarantine an item for it, because the item isn't at fault.
+ * past its storage quota or its daily log quota. Clients defer every outbound write for a while but
+ * keep pulling, and never quarantine an item for it, because the item isn't at fault.
  */
 export const QUOTA_EXCEEDED_MESSAGE = 'QUOTA_EXCEEDED'
 

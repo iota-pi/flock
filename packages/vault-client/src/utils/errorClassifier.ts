@@ -294,10 +294,6 @@ export function classifySyncError(error: unknown): ClassifiedError {
   }
 }
 
-export function isAuthError(error: unknown): boolean {
-  return classifySyncError(error).isAuth
-}
-
 /**
  * Whether a request failed as a whole: the network or server is down, the session was rejected or
  * this build is too old. Such an error says nothing about the items the request was for, so callers

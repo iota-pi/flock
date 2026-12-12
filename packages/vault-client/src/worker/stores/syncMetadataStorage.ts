@@ -1,5 +1,5 @@
 import type { ItemId } from '@vault/shared'
-import { runStorageOperation, type RunStorageOperationOptions } from '../../utils/storageManager'
+import { runStorageOperation } from '../../utils/storageManager'
 import { createAccountStore } from '../../shared/createAccountStore'
 import { SYNC_METADATA_STORE_NAME } from '../../shared/syncMetadataStorage'
 
@@ -66,8 +66,8 @@ export abstract class ScopedMetadataStore<T> {
     return this.store.getItem<V>(key)
   }
 
-  protected async setItem<V>(key: string, value: V, options?: RunStorageOperationOptions): Promise<V> {
-    return runStorageOperation(() => this.store.setItem(key, value), options)
+  protected async setItem<V>(key: string, value: V): Promise<V> {
+    return runStorageOperation(() => this.store.setItem(key, value))
   }
 
   protected async getScopedData(): Promise<T | null> {
@@ -76,13 +76,13 @@ export abstract class ScopedMetadataStore<T> {
     return this.normalizeValue ? this.normalizeValue(raw) : raw as T
   }
 
-  protected async setScopedData(data: T, options?: RunStorageOperationOptions): Promise<void> {
-    await this.setItem(this.metadataKey, data, options)
+  protected async setScopedData(data: T): Promise<void> {
+    await this.setItem(this.metadataKey, data)
   }
 
   /** Removes this store's key, leaving the rest of the consolidated database intact */
-  async clear(options?: RunStorageOperationOptions): Promise<void> {
-    await runStorageOperation(() => this.store.removeItem(this.metadataKey), options)
+  async clear(): Promise<void> {
+    await runStorageOperation(() => this.store.removeItem(this.metadataKey))
   }
 
   /**
@@ -91,13 +91,10 @@ export abstract class ScopedMetadataStore<T> {
    */
   async testStorageAvailable(): Promise<boolean> {
     const probeKey = '__quota_probe__'
-    await runStorageOperation(
-      async () => {
-        await this.store.setItem(probeKey, Date.now())
-        await this.store.removeItem(probeKey)
-      },
-      { retryOnQuotaError: false }
-    )
+    await runStorageOperation(async () => {
+      await this.store.setItem(probeKey, Date.now())
+      await this.store.removeItem(probeKey)
+    })
     return true
   }
 }

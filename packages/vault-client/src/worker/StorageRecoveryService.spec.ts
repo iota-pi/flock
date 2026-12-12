@@ -53,7 +53,6 @@ describe('StorageRecoveryService', () => {
   afterEach(() => {
     service.stop()
     storageManager.resetQuotaExceededStatus()
-    storageManager.clearQuotaRecoveryHandlerForTesting()
     vi.restoreAllMocks()
   })
 

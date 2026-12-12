@@ -29,7 +29,6 @@ export interface RecoveryManagerDeps {
 
 export interface QuarantineOptions {
   checkCooldown?: boolean
-  cooldownMs?: number
   /** The server version that failed, recorded so manifest sync waits for a newer one */
   serverVersion?: number
 }
@@ -126,8 +125,7 @@ export class RecoveryManager {
       await upsertManualRecoveryEntry(accountId, { itemId, detail, kind, serverVersion: options?.serverVersion })
       await this.pushRecoveryItems()
 
-      const cooldownMs = options?.cooldownMs ?? SYNC_TIMEOUTS.recoveryCooldown
-      this.setRecoveryCooldown(itemId, kind, Date.now() + cooldownMs)
+      this.setRecoveryCooldown(itemId, kind, Date.now() + SYNC_TIMEOUTS.recoveryCooldown)
     } catch (err) {
       log.error(`Failed to quarantine item ${itemId}:`, err)
       throw err

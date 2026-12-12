@@ -110,12 +110,6 @@ export type ManifestEntry = {
   heads?: z.infer<typeof CryptoResultSchema>
 }
 
-export const PutSnapshotResultItemSchema = z.object({
-  itemId: ItemIdSchema,
-  version: z.number().int().min(1),
-})
-export type PutSnapshotResultItem = z.infer<typeof PutSnapshotResultItemSchema>
-
 export const FetchSnapshotsByIdsInputSchema = z.object({
   account: AccountIdInputSchema,
   itemIds: z.array(ItemIdSchema).min(1).max(50),

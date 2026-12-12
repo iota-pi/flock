@@ -38,8 +38,9 @@ export async function persistSnapshots(
   if (atQuota && input.snapshots.some(snapshot => snapshot.snapshot && !snapshot.deleted)) {
     throw new QuotaExceededError(`Account has used ${storage.usedBytes} of its ${storage.quotaBytes} bytes of storage`)
   }
-  // Older clients send tombstones with their full payload. Exempting those from the quota as they
-  // are would let them create rows for IDs the server has never seen, so they lose the payload.
+  // Clients send a deleted item the server has never seen with its full payload, so its tombstone
+  // creates a manifest row; older clients sent every tombstone that way. Exempting those from the
+  // quota as they are would let them create rows past it, so at the quota they lose the payload.
   const snapshots: PutSnapshotInput['snapshots'] = atQuota
     ? input.snapshots.map(snapshot => (snapshot.deleted ? withoutPayload(snapshot) : snapshot))
     : input.snapshots

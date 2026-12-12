@@ -4,7 +4,7 @@ import { Keyring, type KeyProvider } from '../../keys/Keyring'
 import { generateVaultKey } from '../../keys/crypto'
 import { LocalCipher } from '../localEncryption/LocalCipher'
 import type { AutomergeUrl, DocHandle, DocumentId, Repo } from '@automerge/automerge-repo/slim'
-import { AutomergeDocStore, type AutomergeDocStoreOptions, type ItemLockCoordinator, type RepoDoc } from '../docStore/AutomergeDocStore'
+import { AutomergeDocStore, type AutomergeDocStoreOptions, type RepoDoc } from '../docStore/AutomergeDocStore'
 import { toAutomergeUrlFromItemId } from '../utils/automerge'
 import { passthroughCodec } from '../domain'
 import * as vaultTrpcClientModule from '../../keys/vaultTrpcClient'
@@ -335,11 +335,6 @@ export function docLookupFromRepo(
       }
     },
   }
-}
-
-/** Runs each task straight away, for components tested without a doc store's item locks */
-export const noItemLocks: ItemLockCoordinator = {
-  withItemLock: (_itemId, fn) => fn(),
 }
 
 type TrpcProcedure = (input: any, options?: { signal?: AbortSignal }) => unknown

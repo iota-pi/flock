@@ -1,13 +1,13 @@
 import {
   classifySyncError,
   TRANSIENT_VAULT_ERROR_SUBSTRINGS,
-  isAuthError,
   isRequestFailure,
 } from './errorClassifier'
 import { AbortError } from './abort'
 import { MissingKeyError } from '../worker/utils/decryptWithKeyResolution'
 import { VaultNotInitializedError } from '../keys/Keyring'
 
+const isAuthError = (error: unknown) => classifySyncError(error).isAuth
 const isNetworkError = (error: unknown) => classifySyncError(error).isNetwork
 const isServerError = (error: unknown) => classifySyncError(error).isServerError
 const isTransientVaultError = (error: unknown) => classifySyncError(error).isTransientVault
