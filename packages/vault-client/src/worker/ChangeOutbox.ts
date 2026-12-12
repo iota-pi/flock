@@ -188,13 +188,20 @@ export class ChangeOutbox {
   }
 
   private async pushItemsOrThrow(itemIds: ItemId[], signal: AbortSignal): Promise<boolean> {
+    // One try per push, however many items wait on it, so a full disk costs one failed write a poll
+    let saveRetry: Promise<boolean> | undefined
+    const retrySave = () => {
+      saveRetry ??= this.retrySave()
+      return saveRetry
+    }
+
     let exchanged = false
     let batch: PreparedPush[] = []
     let rows = 0
     let chars = 0
     for (const itemId of itemIds) {
       checkAlive(signal, () => !this.deps.session.isShutdown)
-      const push = await this.preparePush(itemId)
+      const push = await this.preparePush(itemId, retrySave)
       if (!push) continue
       const pushChars = messageChars(push.messages)
       const isFull = (
@@ -238,8 +245,11 @@ export class ChangeOutbox {
     }
   }
 
-  /** Reads and encrypts an item's outgoing rows. Returns null when there's nothing to send. */
-  private async preparePush(itemId: ItemId): Promise<PreparedPush | null> {
+  /**
+   * Reads and encrypts an item's outgoing rows. Returns null when there's nothing to send.
+   * `retrySave` saves the item sync records again, for server heads a failed save left unsaved.
+   */
+  private async preparePush(itemId: ItemId, retrySave: () => Promise<boolean>): Promise<PreparedPush | null> {
     const state = this.deps.itemSyncState
     if (state.isSnapshotOnly(itemId)) {
       await state.recordPendingBlocked(itemId, 'snapshotOnly')
@@ -261,8 +271,9 @@ export class ChangeOutbox {
 
     if (outgoing.changes.length === 0) {
       // Server heads a failed save left unsaved would be lost in a crash, and the mark with them. So
-      // would changes a failed flush left out of storage (`recordAcknowledged`).
-      if (await this.areServerHeadsSaved(itemId) && await this.isStored(itemId)) {
+      // would changes a failed flush left out of storage (`recordAcknowledged`). Both are tried again
+      // here: the save's own retry may have failed too, and nothing else may write them for good.
+      if (await this.areServerHeadsSaved(itemId, retrySave) && await this.isStored(itemId)) {
         await this.clearMark(itemId, tick)
       }
       return null
@@ -311,20 +322,21 @@ export class ChangeOutbox {
     return true
   }
 
-  /**
-   * Saves the records if this session changed the item's server heads, or a save of them is in
-   * flight, and returns whether they're stored
-   */
-  private async areServerHeadsSaved(itemId: ItemId): Promise<boolean> {
-    const state = this.deps.itemSyncState
-    if (!state.hasUnsaved(itemId, 'serverHeads')) return true
+  /** Whether the item's server heads are saved, saving them first if a failed save left them unsaved */
+  private async areServerHeadsSaved(itemId: ItemId, retrySave: () => Promise<boolean>): Promise<boolean> {
+    const isSaved = () => !this.deps.itemSyncState.hasUnsaved(itemId, 'serverHeads')
+    return isSaved() || (await retrySave() && isSaved())
+  }
+
+  /** Saves the item sync records, and returns whether the save succeeded */
+  private async retrySave(): Promise<boolean> {
     try {
-      await state.save()
+      await this.deps.itemSyncState.save()
+      return true
     } catch (error) {
-      log.warn(`Failed to save the server heads of item ${itemId}; keeping its pending mark`, error)
+      log.warn('Failed to save server heads; keeping their pending marks', error)
       return false
     }
-    return !state.hasUnsaved(itemId, 'serverHeads')
   }
 
   /** Writes the item's doc to storage if it isn't there yet, and returns whether it's stored */
@@ -344,10 +356,10 @@ export class ChangeOutbox {
    * than forgets. The docs are stored first, since the push read them in memory, and once the marks
    * clear and the log cursor passes the rows, nothing would bring the changes back to this device.
    *
-   * If either write fails the marks stay, and the save is retried. The next push finds nothing to send
-   * but keeps the mark until the heads are saved and the doc stored (`preparePush`), and the item stays
-   * queued for its snapshot in this session. Should the device crash first, the log cursor hasn't
-   * passed the rows (`SyncLogPuller`), so it reads them back.
+   * If either write fails the marks stay, and the save is retried. The next push finds nothing to send,
+   * saves the heads and stores the doc again if they still aren't, and keeps the mark until both are
+   * (`preparePush`). The item stays queued for its snapshot in this session. Should the device crash
+   * first, the log cursor hasn't passed the rows (`SyncLogPuller`), so it reads them back.
    */
   private async recordAcknowledged(pushes: PreparedPush[]): Promise<void> {
     if (pushes.length === 0) return

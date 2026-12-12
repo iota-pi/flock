@@ -379,6 +379,17 @@ describe('sync model', () => {
       ])).resolves.toBeUndefined()
     })
 
+    // Found by the nightly exploration (seed 435864965, path 88:4:6:6:7, replay path CABBFAm:VB).
+    // Saving an acknowledged push's server heads failed, and so did the one debounced retry, so the
+    // device kept the item's pending mark for good: every push found nothing to send but unsaved heads.
+    it('clears a pending mark once its server heads save, after two failed saves', { timeout: 60_000 }, async () => {
+      await expect(runScenario(3, [
+        new FailStateSave(0),
+        new Create(0),
+        new FailStateSave(0),
+      ])).resolves.toBeUndefined()
+    })
+
     // A device whose build tombstoned the index before storing the delete may already hold a
     // tombstone over a live doc. The tombstone is terminal, so the delete must reach the server.
     it('deletes a live doc the index has tombstoned', async () => {

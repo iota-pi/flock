@@ -235,6 +235,30 @@ describe('ChangeOutbox', () => {
       expect(await listPending()).toEqual([])
       expect(await db.get(SYNC_LOG_STORES.items, ITEM)).toEqual({ itemId: ITEM, serverHeads: ['head-2'], dirty: true })
     })
+
+    // Found by the sync model (seed 435864965, path 88:4:6:6:7). The debounced retry failed too, and
+    // nothing saved the heads again, so the mark stayed for as long as the tab did.
+    it('saves the heads again at the next push, once for every item waiting on them', async () => {
+      const ITEM_2 = 'item-2' as ItemId
+      await outbox.markAll([ITEM, ITEM_2])
+      failRecordSaves = true
+      await outbox.pushPending(signal)
+      docStore.readChangesSince.mockImplementation(async (itemId: ItemId) => ({ changes: [], heads: [`${itemId}-head`] }))
+      const save = vi.spyOn(itemSyncState, 'save')
+
+      // Still failing: one try, and the marks stay
+      await outbox.pushPending(signal)
+      expect(save).toHaveBeenCalledTimes(1)
+      expect(await listPending()).toEqual([ITEM, ITEM_2])
+
+      failRecordSaves = false
+      await outbox.pushPending(signal)
+
+      expect(save).toHaveBeenCalledTimes(2)
+      expect(await listPending()).toEqual([])
+      expect(itemSyncState.hasUnsaved(ITEM, 'serverHeads')).toBe(false)
+      expect(itemSyncState.hasUnsaved(ITEM_2, 'serverHeads')).toBe(false)
+    })
   })
 
   describe('an acknowledgement whose doc fails to store', () => {
