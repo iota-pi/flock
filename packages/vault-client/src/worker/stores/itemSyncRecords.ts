@@ -100,7 +100,7 @@ export async function resetServerHeads(
 /**
  * Adds records from an older layout, for the app's `migrateLocalData` hook. A field an item's record
  * already has wins, since nothing older than the record can be newer: base versions keep the higher,
- * an item stays dirty or snapshot-only if either says so, and an unconfirmed pull keeps the earlier time.
+ * an item stays dirty if either says so, and an unconfirmed pull keeps the earlier time.
  */
 export async function importItemSyncRecords(accountId: string, records: ItemSyncRecord[]): Promise<void> {
   if (records.length === 0) return
@@ -117,7 +117,6 @@ export async function importItemSyncRecords(accountId: string, records: ItemSync
         ...(serverHeads ? { serverHeads } : {}),
         ...(baseVersion > 0 ? { baseVersion } : {}),
         ...(current.dirty || imported.dirty ? { dirty: true } : {}),
-        ...(current.snapshotOnly || imported.snapshotOnly ? { snapshotOnly: true } : {}),
         ...(Number.isFinite(pulledAt) ? { pulledAt } : {}),
       }
     })
