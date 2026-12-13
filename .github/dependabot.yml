@@ -7,6 +7,11 @@ updates:
     # At least as long as npmMinimalAgeGate in .yarnrc.yml
     cooldown:
       default-days: 7
+    ignore:
+      # Lint tooling doesn't support TypeScript 7.0 yet; 7.1 should be fine.
+      # Remove this once on 7.1+.
+      - dependency-name: typescript
+        versions: ['7.0.x']
     groups:
       minor-and-patch:
         update-types: [minor, patch]
