@@ -18,7 +18,7 @@ export const SYNC_TIMEOUTS = {
   hydrationKeyWait: 3000,
   /** Timeout for the main thread to answer a session token refresh request */
   tokenRefresh: 10_000,
-  /** Quarantine cooldown period before allowing manual recovery retries */
+  /** How long after a decryption failure is reported for an item before it is reported again */
   recoveryCooldown: 60_000,
   /** Timeout for deleting IndexedDB databases during account data wipe */
   localDataCleanup: 5000,

@@ -48,7 +48,7 @@ describe('RecoveryManager', () => {
   })
 
   describe('quarantine', () => {
-    it('upserts recovery entry, sets cooldown, and emits recoveryItemsChanged', async () => {
+    it('upserts recovery entry and emits recoveryItemsChanged', async () => {
       const mockEntries = [{ id: 'item-1', itemId: 'item-1', reason: 'bad decrypt', kind: 'pullDecryption', createdAt: 12345 }]
       mockReadManualRecoveryEntries.mockResolvedValue(mockEntries)
 
@@ -63,8 +63,14 @@ describe('RecoveryManager', () => {
         type: 'recoveryItemsChanged',
         entries: mockEntries,
       })
-      expect(recoveryManager['getRecoveryCooldownUntil']('item-1' as ItemId, 'snapshotFailure')).toBeGreaterThan(Date.now())
       expect(recoveryManager['isInFlight']('item-1' as ItemId)).toBe(false)
+    })
+
+    it('records a repeat at once, since only decryption reports have a cooldown', async () => {
+      await recoveryManager.quarantine('item-1' as ItemId, 'snapshotFailure', { code: 'unspecified' })
+      await recoveryManager.quarantine('item-1' as ItemId, 'snapshotFailure', { code: 'unspecified' })
+
+      expect(mockUpsertManualRecoveryEntry).toHaveBeenCalledTimes(2)
     })
 
     it('works when accountId is provided in constructor and called without explicit accountId', async () => {
@@ -75,16 +81,6 @@ describe('RecoveryManager', () => {
         detail: { code: 'snapshotFailed', stage: 'build' },
         kind: 'snapshotFailure',
       })
-    })
-
-    it('respects checkCooldown option when in cooldown', async () => {
-      recoveryManager['setRecoveryCooldown']('item-1' as ItemId, 'snapshotFailure', Date.now() + 10000)
-
-      await recoveryManager.quarantine('item-1' as ItemId, 'snapshotFailure', { code: 'unspecified' }, {
-        checkCooldown: true,
-      })
-
-      expect(mockUpsertManualRecoveryEntry).not.toHaveBeenCalled()
     })
 
     it('respects in-flight protection', async () => {
@@ -115,7 +111,7 @@ describe('RecoveryManager', () => {
 
     it('records a different kind during another kind\'s cooldown', async () => {
       const consoleSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
-      await recoveryManager.quarantine('item-1' as ItemId, 'missingChanges', { code: 'waitingForChanges' })
+      await recoveryManager.reportDecryptionFailure('item-1' as ItemId, 'pullDecryption', new Error('bad'))
       await recoveryManager.reportDecryptionFailure('item-1' as ItemId, 'snapshotDecryption', new Error('bad'))
 
       expect(mockUpsertManualRecoveryEntry).toHaveBeenCalledTimes(2)
@@ -137,14 +133,14 @@ describe('RecoveryManager', () => {
 
   describe('unquarantine', () => {
     it('removes entry, clears cooldown and in-flight, and emits recoveryItemsChanged', async () => {
-      recoveryManager['setRecoveryCooldown']('item-1' as ItemId, 'snapshotFailure', Date.now() + 50000)
+      recoveryManager['startDecryptionCooldown']('item-1' as ItemId, 'pullDecryption')
       recoveryManager['setInFlight']('item-1' as ItemId, 'snapshotFailure', true)
       mockReadManualRecoveryEntries.mockResolvedValue([])
 
       await recoveryManager.unquarantine('item-1' as ItemId)
 
       expect(mockRemoveManualRecoveryEntryByItemId).toHaveBeenCalledWith('account-123', 'item-1')
-      expect(recoveryManager['getRecoveryCooldownUntil']('item-1' as ItemId, 'snapshotFailure')).toBe(0)
+      expect(recoveryManager['isDecryptionCoolingDown']('item-1' as ItemId, 'pullDecryption')).toBe(false)
       expect(recoveryManager['isInFlight']('item-1' as ItemId)).toBe(false)
       expect(onEventMock).toHaveBeenCalledWith({
         type: 'recoveryItemsChanged',
@@ -180,15 +176,15 @@ describe('RecoveryManager', () => {
       mockReadManualRecoveryCount.mockResolvedValue(2)
       mockRemoveManualRecoveryEntryIfMatches.mockImplementation(async (_acc: string, id: string) => id === 'item-1')
       for (const id of ['item-1', 'item-2'] as ItemId[]) {
-        recoveryManager['setRecoveryCooldown'](id, 'snapshotFailure', Date.now() + 50000)
+        recoveryManager['startDecryptionCooldown'](id, 'pullDecryption')
         recoveryManager['setInFlight'](id, 'snapshotFailure', true)
       }
 
       await recoveryManager.resolveQuarantines(['item-1', 'item-2'] as ItemId[], kinds)
 
-      expect(recoveryManager['getRecoveryCooldownUntil']('item-1' as ItemId, 'snapshotFailure')).toBe(0)
+      expect(recoveryManager['isDecryptionCoolingDown']('item-1' as ItemId, 'pullDecryption')).toBe(false)
       expect(recoveryManager['isInFlight']('item-1' as ItemId)).toBe(false)
-      expect(recoveryManager['getRecoveryCooldownUntil']('item-2' as ItemId, 'snapshotFailure')).toBeGreaterThan(0)
+      expect(recoveryManager['isDecryptionCoolingDown']('item-2' as ItemId, 'pullDecryption')).toBe(true)
       expect(recoveryManager['isInFlight']('item-2' as ItemId)).toBe(true)
     })
 
@@ -209,6 +205,18 @@ describe('RecoveryManager', () => {
       expect(mockRemoveManualRecoveryEntryById).toHaveBeenCalledWith('account-123', 'entry-456')
       expect(onEventMock).toHaveBeenCalledTimes(1)
     })
+
+    it('lets a dismissed item that fails again be reported at once', async () => {
+      const consoleSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
+      await recoveryManager.reportDecryptionFailure('item-1' as ItemId, 'pullDecryption', new Error('fail 1'))
+
+      // An entry's ID is its item's ID
+      await recoveryManager.dismissEntry('item-1')
+      await recoveryManager.reportDecryptionFailure('item-1' as ItemId, 'pullDecryption', new Error('fail 2'))
+
+      expect(mockUpsertManualRecoveryEntry).toHaveBeenCalledTimes(2)
+      consoleSpy.mockRestore()
+    })
   })
 
   describe('listRecoveryItems', () => {
@@ -225,12 +233,12 @@ describe('RecoveryManager', () => {
   describe('resetRecoveryState', () => {
     it('clears in-flight and cooldown state', () => {
       recoveryManager['setInFlight']('item-1' as ItemId, 'snapshotFailure', true)
-      recoveryManager['setRecoveryCooldown']('item-1' as ItemId, 'snapshotFailure', Date.now() + 5000)
+      recoveryManager['startDecryptionCooldown']('item-1' as ItemId, 'pullDecryption')
 
       recoveryManager.resetRecoveryState()
 
       expect(recoveryManager['isInFlight']('item-1' as ItemId)).toBe(false)
-      expect(recoveryManager['getRecoveryCooldownUntil']('item-1' as ItemId, 'snapshotFailure')).toBe(0)
+      expect(recoveryManager['isDecryptionCoolingDown']('item-1' as ItemId, 'pullDecryption')).toBe(false)
     })
   })
 
@@ -299,6 +307,17 @@ describe('RecoveryManager', () => {
 
       consoleSpy.mockRestore()
       vi.useRealTimers()
+    })
+
+    it('reports again at once when the last report failed to record', async () => {
+      const consoleSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
+      mockUpsertManualRecoveryEntry.mockRejectedValueOnce(new Error('Storage failure'))
+
+      await recoveryManager.reportDecryptionFailure('item-1' as ItemId, 'pullDecryption', new Error('fail 1'))
+      await recoveryManager.reportDecryptionFailure('item-1' as ItemId, 'pullDecryption', new Error('fail 2'))
+
+      expect(mockUpsertManualRecoveryEntry).toHaveBeenCalledTimes(2)
+      consoleSpy.mockRestore()
     })
   })
 })

@@ -27,19 +27,23 @@ export interface RecoveryManagerDeps {
   eventHub: ClientEventHub
 }
 
+type DecryptionFailureKind = Extract<ManualRecoveryKind, 'pullDecryption' | 'snapshotDecryption' | 'localDecryption'>
+
 export interface QuarantineOptions {
-  checkCooldown?: boolean
   /** The server version that failed, recorded so manifest sync waits for a newer one */
   serverVersion?: number
 }
 
 /**
- * Tracks in-flight quarantines and cooldowns by item and kind, so that a report of one kind never hides
- * another kind for the same item. The store serialises writes to an item and keeps the stronger kind.
+ * Tracks in-flight quarantines by item and kind, so that a report of one kind never hides another kind
+ * for the same item. The store serialises writes to an item and keeps the stronger kind.
+ *
+ * Decryption failures also have a cooldown by item and kind: they are reported from every poll (and
+ * hydration), so without one an item that keeps failing would be written and announced again each time.
  */
 export class RecoveryManager {
   private inFlightKinds = new Map<ItemId, Set<ManualRecoveryKind>>()
-  private cooldownUntilByItemId = new Map<ItemId, Map<ManualRecoveryKind, number>>()
+  private decryptionCooldownUntil = new Map<ItemId, Map<DecryptionFailureKind, number>>()
 
   constructor(private readonly deps: RecoveryManagerDeps) {}
 
@@ -60,32 +64,30 @@ export class RecoveryManager {
     }
   }
 
-  private getRecoveryCooldownUntil(itemId: ItemId, kind: ManualRecoveryKind): number {
-    const byKind = this.cooldownUntilByItemId.get(itemId)
-    const cooldownUntil = byKind?.get(kind) || 0
-    if (cooldownUntil <= Date.now()) {
-      byKind?.delete(kind)
-      if (byKind?.size === 0) this.cooldownUntilByItemId.delete(itemId)
-      return 0
-    }
-    return cooldownUntil
+  private isDecryptionCoolingDown(itemId: ItemId, kind: DecryptionFailureKind): boolean {
+    const byKind = this.decryptionCooldownUntil.get(itemId)
+    const cooldownUntil = byKind?.get(kind) ?? 0
+    if (cooldownUntil > Date.now()) return true
+    byKind?.delete(kind)
+    if (byKind?.size === 0) this.decryptionCooldownUntil.delete(itemId)
+    return false
   }
 
-  private setRecoveryCooldown(itemId: ItemId, kind: ManualRecoveryKind, cooldownUntil: number): void {
-    const byKind = this.cooldownUntilByItemId.get(itemId) ?? new Map<ManualRecoveryKind, number>()
-    byKind.set(kind, cooldownUntil)
-    this.cooldownUntilByItemId.set(itemId, byKind)
+  private startDecryptionCooldown(itemId: ItemId, kind: DecryptionFailureKind): void {
+    const byKind = this.decryptionCooldownUntil.get(itemId) ?? new Map<DecryptionFailureKind, number>()
+    byKind.set(kind, Date.now() + SYNC_TIMEOUTS.recoveryCooldown)
+    this.decryptionCooldownUntil.set(itemId, byKind)
   }
 
   /** Forgets an item's cooldowns and in-flight quarantines of every kind */
   private clearRecoveryState(itemId: ItemId): void {
-    this.cooldownUntilByItemId.delete(itemId)
+    this.decryptionCooldownUntil.delete(itemId)
     this.inFlightKinds.delete(itemId)
   }
 
   resetRecoveryState(): void {
     this.inFlightKinds.clear()
-    this.cooldownUntilByItemId.clear()
+    this.decryptionCooldownUntil.clear()
   }
 
   async pushRecoveryItems(options?: ReadManualRecoveryOptions): Promise<ManualRecoveryEntry[]> {
@@ -118,14 +120,11 @@ export class RecoveryManager {
 
     // A repeat of a kind already being recorded is dropped, but a different kind is recorded too
     if (this.isInFlight(itemId, kind)) return
-    if (options?.checkCooldown && this.getRecoveryCooldownUntil(itemId, kind) > Date.now()) return
 
     this.setInFlight(itemId, kind, true)
     try {
       await upsertManualRecoveryEntry(accountId, { itemId, detail, kind, serverVersion: options?.serverVersion })
       await this.pushRecoveryItems()
-
-      this.setRecoveryCooldown(itemId, kind, Date.now() + SYNC_TIMEOUTS.recoveryCooldown)
     } catch (err) {
       log.error(`Failed to quarantine item ${itemId}:`, err)
       throw err
@@ -177,12 +176,15 @@ export class RecoveryManager {
     if (!entryId) return
 
     await removeManualRecoveryEntryById(accountId, entryId)
+    // The store keys entries by item, so an entry's ID is its item's ID. Without this, a dismissed item
+    // that fails again couldn't be reported until its cooldown ran out.
+    this.clearRecoveryState(entryId as ItemId)
     await this.pushRecoveryItems()
   }
 
   async reportDecryptionFailure(
     itemId: ItemId,
-    kind: 'pullDecryption' | 'snapshotDecryption' | 'localDecryption',
+    kind: DecryptionFailureKind,
     error: unknown,
     options?: Pick<QuarantineOptions, 'serverVersion'>,
   ): Promise<void> {
@@ -192,9 +194,10 @@ export class RecoveryManager {
       error: normalizedError,
     })
 
-    if (!itemId) return
+    if (!itemId || this.isDecryptionCoolingDown(itemId, kind)) return
     try {
-      await this.quarantine(itemId, kind, { code: 'decryptionFailed' }, { ...options, checkCooldown: true })
+      await this.quarantine(itemId, kind, { code: 'decryptionFailed' }, options)
+      this.startDecryptionCooldown(itemId, kind)
     } catch (quarantineError) {
       log.error('Failed to record manual recovery entry', quarantineError)
     }
