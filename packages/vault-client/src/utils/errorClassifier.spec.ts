@@ -5,7 +5,111 @@ import {
 } from './errorClassifier'
 import { AbortError } from './abort'
 import { MissingKeyError } from '../worker/utils/decryptWithKeyResolution'
-import { VaultNotInitializedError } from '../keys/Keyring'
+import { StaleKeyringError, VaultNotInitializedError } from '../keys/Keyring'
+import { RequestTimeoutError } from '../keys/requestTimeout'
+import { AuthError, AuthExpiredError } from '../worker/SyncApiClient'
+import { TRPCClientError } from '@trpc/client'
+
+/** A tRPC error response, as `httpBatchLink` turns it into a `TRPCClientError` */
+function trpcError(code: string, httpStatus: number, message: string = code) {
+  return TRPCClientError.from({ error: { code: -32000, message, data: { code, httpStatus } } })
+}
+
+/** A failed fetch, as `httpBatchLink` turns it into a `TRPCClientError` */
+function trpcFetchError(cause: unknown) {
+  return TRPCClientError.from(cause)
+}
+
+function named(name: string, message: string) {
+  const error = new Error(message)
+  error.name = name
+  return error
+}
+
+const FLAGS = ['isAbort', 'isAuth', 'isNetwork', 'isServerError', 'isTransientVault', 'isMissingKey'] as const
+
+/** The flags set for an error, and whether it fails a request as a whole */
+function flagsOf(error: unknown): string[] {
+  const classified = classifySyncError(error)
+  const flags: string[] = FLAGS.filter(flag => classified[flag])
+  return isRequestFailure(error) ? [...flags, 'requestFailure'] : flags
+}
+
+describe('real errors from each source', () => {
+  describe('tRPC client errors', () => {
+    it.each([
+      ['a rejected session', trpcError('UNAUTHORIZED', 401), ['isAuth', 'requestFailure']],
+      ['a server failure', trpcError('INTERNAL_SERVER_ERROR', 500), ['isServerError', 'requestFailure']],
+      ['a rate limit', trpcError('TOO_MANY_REQUESTS', 429), ['isNetwork', 'requestFailure']],
+      ['an outdated build', trpcError('PRECONDITION_FAILED', 412, 'CLIENT_OUTDATED'), ['requestFailure']],
+      ['a forbidden request', trpcError('FORBIDDEN', 403), ['isAuth', 'requestFailure']],
+      ['a bad request', trpcError('BAD_REQUEST', 400), []],
+      ['a missing item', trpcError('NOT_FOUND', 404), []],
+      ['a payload too large', trpcError('PAYLOAD_TOO_LARGE', 413), []],
+    ])('classifies %s', (_, error, expected) => {
+      expect(flagsOf(error)).toEqual(expected)
+    })
+  })
+
+  describe('fetch failures, bare and wrapped by the tRPC client', () => {
+    const undiciRefused = new TypeError('fetch failed', {
+      cause: Object.assign(new Error('connect ECONNREFUSED 127.0.0.1:3000'), { code: 'ECONNREFUSED' }),
+    })
+    it.each([
+      ['Chrome', new TypeError('Failed to fetch')],
+      ['Firefox', new TypeError('NetworkError when attempting to fetch resource.')],
+      ['Safari', new TypeError('Load failed')],
+      ['Safari, connection lost', new TypeError('The network connection was lost.')],
+      ['Safari, offline', new TypeError('The Internet connection appears to be offline.')],
+      ['Safari, timed out', new TypeError('The request timed out.')],
+      ['Node', undiciRefused],
+      ['a stalled request', new RequestTimeoutError(30_000)],
+    ])('classifies %s as a network failure', (_, error) => {
+      expect(flagsOf(error)).toEqual(['isNetwork', 'requestFailure'])
+      expect(flagsOf(trpcFetchError(error))).toEqual(['isNetwork', 'requestFailure'])
+    })
+  })
+
+  describe('DOMExceptions', () => {
+    it.each([
+      ['AbortError', new DOMException('The operation was aborted.', 'AbortError'), ['isAbort', 'isNetwork', 'requestFailure']],
+      ['TimeoutError', new DOMException('signal timed out', 'TimeoutError'), ['isAbort', 'isNetwork', 'requestFailure']],
+      ['NetworkError', new DOMException('A network error occurred.', 'NetworkError'), ['isNetwork', 'requestFailure']],
+      ['QuotaExceededError', new DOMException('The quota has been exceeded.', 'QuotaExceededError'), []],
+      ['InvalidStateError', new DOMException('The database connection is closing.', 'InvalidStateError'), []],
+      ['OperationError', new DOMException('', 'OperationError'), []],
+    ])('classifies %s', (_, error, expected) => {
+      expect(flagsOf(error)).toEqual(expected)
+    })
+  })
+
+  describe("the engine's own errors", () => {
+    it.each([
+      ['a locked vault', new VaultNotInitializedError(), ['isTransientVault']],
+      ['a skipped key wait', new MissingKeyError('2', 'Key version 2 missing and wait skipped'), ['isMissingKey']],
+      ['a key wait that timed out', new MissingKeyError('2', 'Timed out waiting for key version 2'), ['isNetwork', 'isMissingKey', 'requestFailure']],
+      ['a key not in the keyring', new Error('Vault key version 3 not found in keyring'), []],
+      ['a stale keyring', new StaleKeyringError('2'), []],
+      ['no session token', new AuthError(), ['isAuth', 'requestFailure']],
+      ['an expired session', new AuthExpiredError('Authentication session expired'), ['isAuth', 'requestFailure']],
+      [
+        'a token refresh the main thread never answered',
+        named('NetworkError', 'Timed out waiting for the main thread to refresh the session'),
+        ['isNetwork', 'requestFailure'],
+      ],
+      ['an index lock timeout', new Error('Index lock request timed out after 10000ms'), ['isNetwork', 'requestFailure']],
+      ['a stopped worker', new Error('SyncWorker not initialized. Call initRepo first.'), ['isTransientVault']],
+      ['a cancelled run', new AbortError('Sync stopped'), ['isAbort', 'isNetwork', 'requestFailure']],
+      [
+        'a locked vault under a wrapper',
+        new Error('Snapshot build failed', { cause: new VaultNotInitializedError() }),
+        ['isTransientVault'],
+      ],
+    ])('classifies %s', (_, error, expected) => {
+      expect(flagsOf(error)).toEqual(expected)
+    })
+  })
+})
 
 const isAuthError = (error: unknown) => classifySyncError(error).isAuth
 const isNetworkError = (error: unknown) => classifySyncError(error).isNetwork
