@@ -61,6 +61,7 @@ describe('SyncOrchestrator', () => {
       loadState: vi.fn().mockResolvedValue(undefined),
       hasImmediatePendingPulls: vi.fn().mockReturnValue(false),
       gapRepollDelay: undefined,
+      isCaughtUp: true,
     }
 
     clientEventHub = new ClientEventHub()

@@ -24,7 +24,7 @@ export interface SyncOrchestratorDeps {
   session: SyncSessionState
   poller: Pick<SyncPoller, 'executePoll'>
   clientEventHub: ClientEventHub
-  puller: Pick<SyncLogPuller, 'hasImmediatePendingPulls' | 'gapRepollDelay'>
+  puller: Pick<SyncLogPuller, 'hasImmediatePendingPulls' | 'gapRepollDelay' | 'isCaughtUp'>
   manifestSyncManager: Pick<ManifestSyncManager, 'ask' | 'getDueAt'>
   /** Receives each poll's outcome */
   onPollResult?: (outcome: PollOutcome) => void
@@ -82,6 +82,7 @@ export class SyncOrchestrator {
       isOperational: this.isOperational,
       cadence: this.deps.getCadence?.() ?? 'idle',
       snapshotDueAt: this.deps.getSnapshotDueAt?.(),
+      isCaughtUp: this.deps.puller.isCaughtUp,
       manifestDueAt: this.deps.manifestSyncManager.getDueAt(),
       random: Math.random,
     })

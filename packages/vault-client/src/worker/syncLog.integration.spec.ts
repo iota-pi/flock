@@ -901,6 +901,29 @@ describe('sync log', () => {
       expect(b.services.puller.cursor).toBe(server.head)
     })
 
+    // The log's times are the server's, so a device clock far off them mustn't keep it from catching up
+    it.each([
+      ['fast', -30],
+      ['slow', 30],
+    ])('catches up once and uploads snapshots with a device clock 30 days %s', async (_name, serverAheadDays) => {
+      const offset = serverAheadDays * DAY
+      server.clock = () => Date.now() + offset
+      const a = await startDevice('device-a')
+      const fetchManifest = vi.spyOn(server, 'fetchManifest')
+
+      const itemId = await a.create('item-1', { title: 'first' })
+      for (let poll = 0; poll < 3; poll += 1) {
+        expect(await a.poll()).toBe('success')
+      }
+      await a.uploadSnapshots()
+
+      expect(a.services.puller.isCaughtUp).toBe(true)
+      expect(fetchManifest).toHaveBeenCalledTimes(1)
+      expect(server.items.has(itemId)).toBe(true)
+      expect(await a.pending()).toEqual([])
+      expect(a.services.snapshotSchedule.nextDueAt).toBeUndefined()
+    })
+
     it('moves a new device past rows the TTL removed, with no second manifest sync', async () => {
       const a = await startDevice('device-a')
       const itemId = await a.create('item-1', { title: 'first' })

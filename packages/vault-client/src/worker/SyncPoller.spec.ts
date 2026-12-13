@@ -195,10 +195,10 @@ describe('SyncPoller', () => {
   })
 
   describe('catching up', () => {
-    it('asks the puller whether it is behind by the local clock before the first manifest phase', async () => {
+    it('asks the puller whether it is behind by the server clock it last saw before the first manifest phase', async () => {
       await poller.executePoll()
 
-      expect(puller.askCatchUpIfBehind).toHaveBeenCalledWith(expect.any(Number))
+      expect(puller.askCatchUpIfBehind).toHaveBeenCalledWith()
     })
 
     // Rule 4: a catch-up or recovery request stays until a manifest is fetched, and the poll fails
