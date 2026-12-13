@@ -299,11 +299,11 @@ describe('ItemSyncState', () => {
       expect(state.getServerHeads(ITEM_1)).toEqual(['from the active tab'])
     })
 
-    it('lists items flagged dirty or snapshot-only', async () => {
+    it('lists items flagged dirty', async () => {
       await db.put(
         SYNC_LOG_STORES.items,
         { itemId: ITEM_1, dirty: true },
-        { itemId: ITEM_2, snapshotOnly: true },
+        { itemId: ITEM_2, dirty: true, snapshotOnly: true },
         { itemId: 'item-3' as ItemId, baseVersion: 2 },
       )
       const state = createState()
@@ -368,11 +368,11 @@ describe('ItemSyncState', () => {
       expect(await stored()).toEqual([{ itemId: ITEM_1, dirty: true }])
     })
 
-    it('loads the flagged items it has not queued, queues them once, and flags legacy snapshot-only ones', async () => {
+    it('loads the flagged items it has not queued and queues them once', async () => {
       await db.put(
         SYNC_LOG_STORES.items,
         { itemId: ITEM_1, dirty: true },
-        { itemId: ITEM_2, snapshotOnly: true },
+        { itemId: ITEM_2, dirty: true },
         { itemId: 'item-3' as ItemId, dirty: true },
         { itemId: 'item-4' as ItemId, baseVersion: 2 },
       )
@@ -387,9 +387,8 @@ describe('ItemSyncState', () => {
       expect(await state.load()).toEqual([])
 
       expect(state.listDirty()).toEqual([ITEM_1, ITEM_2, 'item-3'])
-      // Only the snapshot-only item lacked its flag
-      expect(update).toHaveBeenCalledWith(expect.anything(), [ITEM_2], expect.any(Function))
-      expect(await storedRecord(ITEM_2)).toEqual({ itemId: ITEM_2, snapshotOnly: true, dirty: true })
+      // Every queued item already had its flag, so the save writes nothing
+      expect(update).not.toHaveBeenCalled()
     })
 
     it('forgets the queue once stopped', async () => {

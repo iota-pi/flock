@@ -260,18 +260,13 @@ export class ItemSyncState {
   /**
    * The startup audit, once the records have loaded: queues each of the items that its record flags
    * and isn't queued already. Returns how many it queued.
-   *
-   * Legacy: `setSnapshotOnly` now sets the dirty flag with `snapshotOnly`, but records saved before it
-   * did can be flagged only `snapshotOnly`. Those get their dirty flag here.
    */
   queueFlagged(itemIds: Iterable<ItemId>): number {
     if (this.stopped) return 0
     let count = 0
     for (const itemId of itemIds) {
-      const { dirty, snapshotOnly } = this.items.get(itemId) ?? {}
-      if (!(dirty || snapshotOnly) || this.dirtyTicks.has(itemId)) continue
+      if (!this.items.get(itemId)?.dirty || this.dirtyTicks.has(itemId)) continue
       this.queue(itemId)
-      if (!dirty) this.writeDirtyFlag(itemId, true)
       count += 1
     }
     return count
@@ -296,13 +291,10 @@ export class ItemSyncState {
     return Array.from(this.dirtyTicks.keys())
   }
 
-  /**
-   * Items whose records say they owe the server a snapshot: those flagged dirty, and (legacy) those
-   * flagged only `snapshotOnly`, saved before `setSnapshotOnly` set the dirty flag too
-   */
+  /** Items whose records say they owe the server a snapshot (flagged dirty) */
   listFlagged(): ItemId[] {
     return Array.from(this.items)
-      .filter(([, { dirty, snapshotOnly }]) => dirty || snapshotOnly)
+      .filter(([, { dirty }]) => dirty)
       .map(([itemId]) => itemId)
   }
 
