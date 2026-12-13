@@ -25,12 +25,10 @@ describe('takeOverActiveTab', () => {
 
   it('displaces the tab holding the lock and returns once the lock is free', async () => {
     const holder = holdLock()
-    const onStolen = vi.fn()
 
-    await takeOverActiveTab(accountId, { onStolen })
+    await takeOverActiveTab(accountId)
 
     await expect(holder.request).rejects.toMatchObject({ name: 'AbortError' })
-    expect(onStolen).toHaveBeenCalledTimes(1)
     expect(locks.isHeld(lockName)).toBe(false)
   })
 
@@ -42,12 +40,12 @@ describe('takeOverActiveTab', () => {
 
   it('waits for a tab that was queued for the lock to let go of it', async () => {
     const holder = holdLock()
-    // An older build's follower, queued for the lock, is granted it once the steal lets go
+    // A request queued for the lock is granted it once the steal lets go
     const queued = holdLock()
     holder.request.catch(() => {})
+    setTimeout(queued.release, 20)
 
-    // The app asks older tabs to stop once the lock is stolen
-    await takeOverActiveTab(accountId, { pollMs: 1, onStolen: () => setTimeout(queued.release, 20) })
+    await takeOverActiveTab(accountId, { pollMs: 1 })
 
     expect(locks.isHeld(lockName)).toBe(false)
   })

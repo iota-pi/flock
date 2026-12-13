@@ -16,9 +16,6 @@ export const itemsRouter = router({
     .input(FetchSnapshotsByIdsInputSchema)
     .query(async ({ ctx, input }) => {
       const items = (await ctx.vault.fetchByIds({ account: input.account, itemIds: input.itemIds })).map(toFetchedItem)
-      if (input.maxResponseChars === undefined) {
-        return { success: true, items }
-      }
       const limited = limitFetchedItems(items, input.maxResponseChars)
       return { success: true, items: limited.items, deferred: limited.deferred }
     }),

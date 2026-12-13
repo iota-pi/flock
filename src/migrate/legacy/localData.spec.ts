@@ -349,7 +349,8 @@ describe('manual recovery migration', () => {
     expect(storage.data.get('legacy-item-id')).toEqual({
       id: 'legacy-item-id',
       itemId: 'legacy-item-id',
-      reason: 'legacy failure',
+      kind: 'unknown',
+      detail: { code: 'unspecified' },
       createdAt: 1000,
     })
     expect(metadataStore().data.get('manualRecoveryMigrated')).toBe(true)
@@ -399,11 +400,69 @@ describe('manual recovery migration', () => {
     await migrateLegacyLocalData(accountId)
 
     expect([...storage.data.keys()]).toEqual(['duplicate-item-id'])
+    // The combined reason is gone, leaving the kind it implies
     expect(storage.data.get('duplicate-item-id')).toEqual({
       id: 'duplicate-item-id',
       itemId: 'duplicate-item-id',
-      reason: 'Decryption failed: corrupted cipher; Snapshot build failed: document missing',
+      kind: 'pullDecryption',
+      detail: { code: 'unspecified' },
       createdAt: 300_000,
+    })
+  })
+
+  describe('entries with a free-text reason', () => {
+    beforeEach(() => {
+      metadataStore().data.set('manualRecoveryMigrated', true)
+    })
+
+    it.each([
+      ['Snapshot size (400 KB) exceeds 350 KB limit. Recreating the item.', 'oversized'],
+      ['Snapshot failure: x', 'snapshotFailure'],
+      ['Re-encryption upload failed: x', 'snapshotFailure'],
+      ['Automated recovery is unavailable for this revision', 'pullDecryption'],
+      ['Corrupted branches: a', 'pullDecryption'],
+      ['Failed to parse: Unexpected token \'J\', "John Smith" is not valid JSON', 'pullDecryption'],
+      ['Push failed after 5 consecutive attempts: Rate limit exceeded', 'unknown'],
+    ])('replaces %j with the kind it implies, %s', async (reason, kind) => {
+      manualRecoveryStore().data.set('item-1', { id: 'item-1', itemId: 'item-1', reason, createdAt: 1 })
+
+      await migrateLegacyLocalData(accountId)
+
+      expect(manualRecoveryStore().data.get('item-1')).toEqual({
+        id: 'item-1', itemId: 'item-1', kind, detail: { code: 'unspecified' }, createdAt: 1,
+      })
+    })
+
+    it('keeps the kind, detail and failed version an entry already has', async () => {
+      manualRecoveryStore().data.set('item-1', {
+        id: 'item-1',
+        itemId: 'item-1',
+        reason: 'Snapshot failure: John Smith',
+        kind: 'oversized',
+        detail: { code: 'oversized', sizeKb: 400 },
+        serverVersion: 7,
+        createdAt: 1,
+      })
+
+      await migrateLegacyLocalData(accountId)
+
+      expect(manualRecoveryStore().data.get('item-1')).toEqual({
+        id: 'item-1',
+        itemId: 'item-1',
+        kind: 'oversized',
+        detail: { code: 'oversized', sizeKb: 400 },
+        serverVersion: 7,
+        createdAt: 1,
+      })
+    })
+
+    it('leaves entries without a reason alone', async () => {
+      const entry = { id: 'item-1', itemId: 'item-1', kind: 'oversized', detail: { code: 'oversized', sizeKb: 400 }, createdAt: 1 }
+      manualRecoveryStore().data.set('item-1', entry)
+
+      await migrateLegacyLocalData(accountId)
+
+      expect(manualRecoveryStore().data.get('item-1')).toEqual(entry)
     })
   })
 

@@ -5,7 +5,7 @@ import { configureVaultStorageNames } from '@vault/client/storageNames'
 import { useAppStore } from '../../state/store'
 import { FLOCK_STORAGE_NAMES } from './storageNames'
 import { handleClientOutdated } from './clientOutdated'
-import { MIGRATION_CHANNEL, type MigrationChannelMessage } from '../../migrate/detection'
+import { MIGRATION_CHANNEL } from '../../migrate/detection'
 import { handleMigrationMessage } from './migrationTakeover'
 import { forceAppUpdate } from '../appUpdate'
 import { handleVaultLockedElsewhere, handleVaultRemovedElsewhere } from './session'
@@ -44,12 +44,4 @@ if (migrationChannel) {
   migrationChannel.onmessage = event => {
     void handleMigrationMessage(event.data)
   }
-}
-
-/**
- * Asks the main app's other tabs to lock, as the migration app does. Posted on the channel this tab
- * listens with, which never delivers a message to the channel that sent it, so this tab carries on.
- */
-export function askOtherTabsToStop(message: MigrationChannelMessage): void {
-  migrationChannel?.postMessage(message)
 }

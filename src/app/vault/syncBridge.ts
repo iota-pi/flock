@@ -5,7 +5,6 @@ import { useAppStore } from '../../state/store'
 import type { Item } from '../../state/items'
 import type { AccountMetadata } from '../../state/metadata'
 import { goToMigration } from '../../migrate/detection'
-import { askOtherTabsToStop } from './setup'
 import { lockVault } from './session'
 
 export const storeSink: SyncStateSink<Item, AccountMetadata> = {
@@ -56,8 +55,4 @@ export const SyncBridge = createSyncBridge<Item, AccountMetadata>({
   // session.ts imports this module too. A dynamic import here would resolve to the bundle's entry
   // chunk, whose exports are renamed, so the function would be undefined in a production build.
   lockVault: () => lockVault(),
-  // Tabs of builds before one active tab queue for the lock as followers, whose edits this tab's
-  // engine wouldn't hear, so they're asked to lock. Remove this when the `takeover` message's row in
-  // docs/vault-extraction.md says it can go.
-  onTakeOver: account => askOtherTabsToStop({ type: 'started', account, takeover: true }),
 })

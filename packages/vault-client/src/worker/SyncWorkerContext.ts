@@ -487,6 +487,8 @@ export class SyncWorkerContext {
       // see `maxDeviceVersion`), and `AccountSettings.mutate` never writes them locally
       migrateLegacySettings: this.legacy.legacySettings ? () => accountSettings.migrateLegacySettings() : undefined,
       fetchManifestEverySync: this.legacy.fetchManifestEverySync,
+      uploadHeadlessSnapshots: this.legacy.uploadHeadlessSnapshots,
+      reapplyLostDeletes: this.legacy.reapplyLostDeletes,
       onSyncedWithoutFailures: () => {
         snapshotFormatUpgrade?.onSyncedWithoutFailures()
         fireAndForget(dataVersionTracker.onSyncedWithoutFailures(), 'SyncWorkerContext:recordDeviceDataVersion')
@@ -620,7 +622,8 @@ export class SyncWorkerContext {
   /**
    * Caps the recorded device level below the sealed level until this session's storage is sealed and
    * no plaintext stores are left, so a device on the quota fallback or the password-derived-key guard
-   * isn't recorded as migrated. Caps it below the sync reset level until the reset has finished.
+   * isn't recorded as migrated. Caps it below the sync reset level until the reset has finished and,
+   * with `uploadHeadlessSnapshots`, until the headless snapshots have been uploaded again.
    *
    * With a legacy settings source, records no level at all while synced keys are left in local
    * metadata. Moving them can fail without failing the sync, and the main app doesn't move them, so
@@ -640,6 +643,11 @@ export class SyncWorkerContext {
         return sealedDataVersion - 1
       }
       if (resetDataVersion !== undefined && !await hasFinishedSyncReset(this.accountId)) {
+        return resetDataVersion - 1
+      }
+      // Called only once the components exist
+      const { manifestSyncManager } = this.services
+      if (resetDataVersion !== undefined && this.legacy.uploadHeadlessSnapshots && !manifestSyncManager.hasUploadedHeadlessSnapshots()) {
         return resetDataVersion - 1
       }
       return Number.POSITIVE_INFINITY

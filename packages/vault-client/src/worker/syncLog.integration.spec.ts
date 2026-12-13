@@ -1174,6 +1174,52 @@ describe('sync log', () => {
         expect(await device.read(itemId)).toMatchObject({ title: 'from a', body: 'from b' })
       }
     })
+
+    it('uploads again a live snapshot written before snapshots had heads', async () => {
+      const a = await startDevice('device-a', {
+        config: { legacy: { syncResetDataVersion: 1, uploadHeadlessSnapshots: true } },
+      })
+      const itemId = await a.create('item-1', { title: 'first' })
+      await a.sync()
+      // As an older build wrote it
+      server.items.get(itemId)!.heads = undefined
+
+      const version = server.items.get(itemId)!.version
+
+      await a.manifestSync()
+      await a.uploadSnapshots()
+
+      expect(server.items.get(itemId)?.version).toBeGreaterThan(version)
+      expect(server.items.get(itemId)?.heads).toBeDefined()
+      expect(a.services.manifestSyncManager.hasUploadedHeadlessSnapshots()).toBe(true)
+    })
+
+    it('leaves a snapshot without heads alone in the main app', async () => {
+      const a = await startDevice('device-a')
+      const itemId = await a.create('item-1', { title: 'first' })
+      await a.sync()
+      server.items.get(itemId)!.heads = undefined
+      const version = server.items.get(itemId)?.version
+
+      await a.manifestSync()
+      await a.uploadSnapshots()
+
+      expect(server.items.get(itemId)).toMatchObject({ version, heads: undefined })
+    })
+
+    it('deletes a doc left live under an index tombstone in the migration app', async () => {
+      const a = await startDevice('device-a', { config: { legacy: { reapplyLostDeletes: true } } })
+      const itemId = await a.create('item-1', { title: 'first' })
+      await a.sync()
+      // An older build tombstoned the index, then crashed before the doc's delete was stored
+      await a.services.indexManager.removeItemIds([itemId])
+
+      await a.manifestSync()
+      await a.uploadSnapshots()
+
+      expect(await a.read(itemId)).toMatchObject({ deleted: true })
+      expect(server.items.get(itemId)?.deleted).toBe(true)
+    })
   })
 
   describe('rewrites', () => {

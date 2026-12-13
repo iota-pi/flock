@@ -226,7 +226,7 @@ describe('SyncApiClient', () => {
     })
 
     it('passes through fetchSnapshotsByIds successfully', async () => {
-      mockFetchSnapshotsByIds.mockResolvedValue({ success: true, items: [{ item: 'i1' }] })
+      mockFetchSnapshotsByIds.mockResolvedValue({ success: true, items: [{ item: 'i1' }], deferred: [] })
       const client = new SyncApiClient()
 
       const result = await client.fetchSnapshotsByIds({ account: 'acc-1', itemIds: ['i1' as any] })

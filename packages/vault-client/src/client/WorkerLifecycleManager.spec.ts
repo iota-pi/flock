@@ -892,7 +892,6 @@ describe('WorkerLifecycleManager', () => {
     beforeEach(() => {
       ({ locks, restore: restoreLocks } = installFakeLocks())
       callbacks.onDisplaced = vi.fn()
-      callbacks.onTakeOver = vi.fn()
     })
 
     afterEach(() => {
@@ -905,7 +904,6 @@ describe('WorkerLifecycleManager', () => {
       await manager.initialize('acc-1')
 
       await expect(holder).rejects.toMatchObject({ name: 'AbortError' })
-      expect(callbacks.onTakeOver).toHaveBeenCalledWith('acc-1')
       expect(mockSyncApi.initRepo).toHaveBeenCalledTimes(1)
       expect(manager.isDisplaced()).toBe(false)
     })
@@ -940,7 +938,6 @@ describe('WorkerLifecycleManager', () => {
       await manager.initialize('acc-1')
 
       expect(mockSyncApi.initRepo).toHaveBeenCalledTimes(2)
-      expect(callbacks.onTakeOver).toHaveBeenCalledTimes(2)
       expect(manager.isDisplaced()).toBe(false)
     })
 

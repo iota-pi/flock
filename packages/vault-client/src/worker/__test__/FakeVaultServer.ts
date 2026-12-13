@@ -177,9 +177,6 @@ export class FakeVaultServer implements VaultServerBackend {
         ...(item.snapshot && !item.deleted ? { snapshot: item.snapshot } : {}),
       } as FetchedItem]
     })
-    if (input.maxResponseChars === undefined) {
-      return { success: true, items }
-    }
     // Items in the order asked for, until the next would pass the limit (always at least one)
     let chars = 0
     let count = 0

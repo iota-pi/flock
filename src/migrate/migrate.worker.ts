@@ -24,6 +24,10 @@ exposeSyncWorker({
     fetchManifestEverySync: true,
     // With no `minDataVersion`, the sync reset runs here, and the device level waits for it to finish
     syncResetDataVersion: SYNC_RESET_DATA_VERSION,
+    // Uploads the snapshots written before snapshots had heads, which the level waits for
+    uploadHeadlessSnapshots: true,
+    // Deletes docs left live under an index tombstone by builds that tombstoned the index first
+    reapplyLostDeletes: true,
     // Copies plaintext local data into the sealed stores and retires the plaintext ones
     upgradeLocalEncryption,
   },

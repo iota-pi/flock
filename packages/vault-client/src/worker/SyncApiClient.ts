@@ -179,9 +179,8 @@ export class SyncApiClient {
       })
       const data = await getVaultTrpcClient().items.fetchSnapshotsByIds.query(parsed, options)
       assertSuccess(data, 'fetchSnapshotsByIds')
-      // The items over the response limit, for the caller to ask for again
-      const deferred = 'deferred' in data ? data.deferred : []
-      return { items: data.items, deferred }
+      // `deferred` holds the items over the response limit, for the caller to ask for again
+      return { items: data.items, deferred: data.deferred }
     })
   }
 

@@ -43,6 +43,13 @@ export function installLocalStorage(): MockLocalForagePool {
 /** The level the harness's migrating devices reset at. With no `minDataVersion`, any level runs it. */
 const SYNC_RESET_TEST_LEVEL = 1
 
+/** The level-4 hooks the migration app passes */
+const MIGRATION_HOOKS = {
+  syncResetDataVersion: SYNC_RESET_TEST_LEVEL,
+  uploadHeadlessSnapshots: true,
+  reapplyLostDeletes: true,
+}
+
 export interface DeviceOptions {
   config?: Partial<SyncWorkerContextConfig>
 }
@@ -74,7 +81,7 @@ export class Device {
       clientEventHub: new ClientEventHub(),
       apiClient: createSyncApiClient(this.server),
       keys: this.keys,
-      ...(this.isMigrating ? { legacy: { syncResetDataVersion: SYNC_RESET_TEST_LEVEL } } : {}),
+      ...(this.isMigrating ? { legacy: MIGRATION_HOOKS } : {}),
       ...this.options.config,
     })
     await this.context.initialize()
