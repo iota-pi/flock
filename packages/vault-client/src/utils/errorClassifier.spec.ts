@@ -42,7 +42,7 @@ describe('real errors from each source', () => {
       ['a server failure', trpcError('INTERNAL_SERVER_ERROR', 500), ['isServerError', 'requestFailure']],
       ['a rate limit', trpcError('TOO_MANY_REQUESTS', 429), ['isNetwork', 'requestFailure']],
       ['an outdated build', trpcError('PRECONDITION_FAILED', 412, 'CLIENT_OUTDATED'), ['requestFailure']],
-      ['a forbidden request', trpcError('FORBIDDEN', 403), ['isAuth', 'requestFailure']],
+      ['a forbidden request', trpcError('FORBIDDEN', 403), []],
       ['a bad request', trpcError('BAD_REQUEST', 400), []],
       ['a missing item', trpcError('NOT_FOUND', 404), []],
       ['a payload too large', trpcError('PAYLOAD_TOO_LARGE', 413), []],
@@ -111,7 +111,6 @@ describe('real errors from each source', () => {
   })
 })
 
-const isAuthError = (error: unknown) => classifySyncError(error).isAuth
 const isNetworkError = (error: unknown) => classifySyncError(error).isNetwork
 const isServerError = (error: unknown) => classifySyncError(error).isServerError
 const isTransientVaultError = (error: unknown) => classifySyncError(error).isTransientVault
@@ -202,31 +201,23 @@ describe('classifySyncError', () => {
   })
 
   describe('auth errors', () => {
-    it('identifies 401 and 403 HTTP status', () => {
+    it('identifies a 401 status and the UNAUTHORIZED code', () => {
       expect(classifySyncError({ httpStatus: 401 }).isAuth).toBe(true)
-      expect(classifySyncError({ status: 403 }).isAuth).toBe(true)
       expect(classifySyncError({ statusCode: 401 }).isAuth).toBe(true)
       expect(classifySyncError({ data: { httpStatus: 401 } }).isAuth).toBe(true)
-      expect(classifySyncError({ shape: { data: { httpStatus: 403 } } }).isAuth).toBe(true)
-    })
-
-    it('identifies UNAUTHORIZED and FORBIDDEN codes', () => {
       expect(classifySyncError({ code: 'UNAUTHORIZED' }).isAuth).toBe(true)
-      expect(classifySyncError({ data: { code: 'FORBIDDEN' } }).isAuth).toBe(true)
     })
 
-    it('identifies auth-specific error names', () => {
-      const unauth = new Error('Not logged in')
-      unauth.name = 'UnauthorizedError'
-      expect(classifySyncError(unauth).isAuth).toBe(true)
+    it('ignores 403 and FORBIDDEN, which the server never sends', () => {
+      expect(classifySyncError({ status: 403 }).isAuth).toBe(false)
+      expect(classifySyncError({ shape: { data: { httpStatus: 403 } } }).isAuth).toBe(false)
+      expect(classifySyncError({ data: { code: 'FORBIDDEN' } }).isAuth).toBe(false)
+    })
 
-      const forbidden = new Error('Access denied')
-      forbidden.name = 'ForbiddenError'
-      expect(classifySyncError(forbidden).isAuth).toBe(true)
-
-      const expired = new Error('Session expired')
-      expired.name = 'AuthExpiredError'
-      expect(classifySyncError(expired).isAuth).toBe(true)
+    it("identifies SyncApiClient's auth errors by name", () => {
+      expect(classifySyncError(named('AuthError', 'No active session token available')).isAuth).toBe(true)
+      expect(classifySyncError(named('AuthExpiredError', 'Session expired')).isAuth).toBe(true)
+      expect(classifySyncError(named('ForbiddenError', 'Access denied')).isAuth).toBe(false)
     })
 
     it('rejects primitives and unrelated errors containing unauthorized text', () => {
@@ -421,87 +412,6 @@ describe('classifySyncError', () => {
 })
 
 describe('convenience error predicate helpers', () => {
-  describe('isAuthError', () => {
-    it('returns false for null, undefined, and non-object inputs', () => {
-      expect(isAuthError(null)).toBe(false)
-      expect(isAuthError(undefined)).toBe(false)
-      expect(isAuthError('Unauthorized')).toBe(false)
-      expect(isAuthError(401)).toBe(false)
-    })
-
-    it('detects 401 and 403 status codes', () => {
-      expect(isAuthError({ httpStatus: 401 })).toBe(true)
-      expect(isAuthError({ httpStatus: 403 })).toBe(true)
-      expect(isAuthError({ status: 401 })).toBe(true)
-      expect(isAuthError({ status: 403 })).toBe(true)
-      expect(isAuthError({ statusCode: 401 })).toBe(true)
-      expect(isAuthError({ statusCode: 403 })).toBe(true)
-    })
-
-    it('detects 401 and 403 in tRPC error structures', () => {
-      expect(isAuthError({ data: { httpStatus: 401 } })).toBe(true)
-      expect(isAuthError({ shape: { data: { httpStatus: 403 } } })).toBe(true)
-    })
-
-    it('returns false for non-auth HTTP status codes', () => {
-      expect(isAuthError({ httpStatus: 200 })).toBe(false)
-      expect(isAuthError({ httpStatus: 400 })).toBe(false)
-      expect(isAuthError({ httpStatus: 404 })).toBe(false)
-      expect(isAuthError({ httpStatus: 500 })).toBe(false)
-    })
-
-    it('detects auth error codes', () => {
-      expect(isAuthError({ code: 'UNAUTHORIZED' })).toBe(true)
-      expect(isAuthError({ code: 'FORBIDDEN' })).toBe(true)
-      expect(isAuthError({ data: { code: 'UNAUTHORIZED' } })).toBe(true)
-      expect(isAuthError({ data: { code: 'FORBIDDEN' } })).toBe(true)
-
-      expect(isAuthError({ code: 'INTERNAL_SERVER_ERROR' })).toBe(false)
-      expect(isAuthError({ code: 'BAD_REQUEST' })).toBe(false)
-    })
-
-    it('detects auth error names', () => {
-      const unauthErr = new Error('Unauthorized')
-      unauthErr.name = 'UnauthorizedError'
-      expect(isAuthError(unauthErr)).toBe(true)
-
-      const forbiddenErr = new Error('Forbidden')
-      forbiddenErr.name = 'ForbiddenError'
-      expect(isAuthError(forbiddenErr)).toBe(true)
-
-      const authExpiredErr = new Error('Session expired')
-      authExpiredErr.name = 'AuthExpiredError'
-      expect(isAuthError(authExpiredErr)).toBe(true)
-
-      const authErr = new Error('No active session token available')
-      authErr.name = 'AuthError'
-      expect(isAuthError(authErr)).toBe(true)
-
-      const otherErr = new Error('Generic')
-      otherErr.name = 'Error'
-      expect(isAuthError(otherErr)).toBe(false)
-    })
-
-    it('does not classify unstructured error messages as auth errors', () => {
-      expect(isAuthError(new Error('Network proxy error: unauthorized gateway access'))).toBe(false)
-      expect(isAuthError(new Error('Forbidden action encountered'))).toBe(false)
-    })
-
-    it('recursively inspects cause', () => {
-      const wrappedError = new Error('Request failed')
-      ;(wrappedError as any).cause = { httpStatus: 401 }
-      expect(isAuthError(wrappedError)).toBe(true)
-
-      const deeplyNested = new Error('Outer')
-      ;(deeplyNested as any).cause = {
-        cause: {
-          code: 'FORBIDDEN',
-        },
-      }
-      expect(isAuthError(deeplyNested)).toBe(true)
-    })
-  })
-
   describe('isNetworkError', () => {
     it('returns true when navigator.onLine is false', () => {
       const originalNavigator = globalThis.navigator
