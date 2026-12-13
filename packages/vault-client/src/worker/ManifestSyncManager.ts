@@ -365,7 +365,6 @@ export class ManifestSyncManager {
       const hydrationResult = await this.deps.hydrator.fetchAndHydrateRemoteItems(
         {
           missingIds: deltas.missingIds,
-          manifest,
           knownSet: deltas.knownSet,
           tombstoneSet: deltas.tombstoneSet,
         },

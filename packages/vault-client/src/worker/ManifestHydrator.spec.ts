@@ -1,5 +1,5 @@
 import { ManifestHydrator, REPEATED_ERROR_LIMIT } from './ManifestHydrator'
-import type { ItemId, ManifestEntry } from '@vault/shared'
+import type { ItemId } from '@vault/shared'
 
 import { createMockKeyProvider, createMockVault } from './__test__/testUtils'
 import { spyOnExports } from '../../test/moduleMocks'
@@ -13,10 +13,6 @@ const {
   decryptBytes: mockDecryptBytes,
   decryptObject: mockDecryptObject,
 } = mockVault
-
-function manifestOf(...entries: ManifestEntry[]): Map<ItemId, ManifestEntry> {
-  return new Map(entries.map(entry => [entry.itemId, entry]))
-}
 
 beforeEach(() => {
   spyOnExports(decryptWithKeyResolutionModule, {
@@ -128,6 +124,17 @@ describe('ManifestHydrator', () => {
       expect(settled).toEqual(['item-known'])
     })
 
+    it('reports the fetched row\'s version when its snapshot fails to decrypt', async () => {
+      mockApiClient.fetchSnapshotsByIds.mockResolvedValue({
+        items: [{ item: 'item-bad', version: 6, snapshot: { iv: 'iv', cipher: 'bad' } }],
+      })
+      mockDecryptBytes.mockResolvedValue(null)
+
+      await hydrator.fetchSnapshots(['item-bad' as ItemId])
+
+      expect(onDecryptionFailureSpy).toHaveBeenCalledWith('item-bad', expect.any(Error), 6)
+    })
+
     it('never talks to the server once the session is shutting down', async () => {
       await createHydrator({ isShutdown: true }).fetchSnapshots(['item-known' as ItemId])
 
@@ -150,7 +157,6 @@ describe('ManifestHydrator', () => {
 
       const result = await hydrator.hydrateRemoteItem(
         item as any,
-        manifestOf({ itemId: 'item-binary' as ItemId, version: 1 }),
         new Set(['item-binary' as ItemId]),
       )
 
@@ -178,7 +184,6 @@ describe('ManifestHydrator', () => {
 
       const result = await hydrator.hydrateRemoteItem(
         item as any,
-        manifestOf({ itemId: 'item-no-heads' as ItemId, version: 1 }),
         new Set(['item-no-heads' as ItemId]),
       )
 
@@ -200,12 +205,12 @@ describe('ManifestHydrator', () => {
 
       const item = {
         item: 'item-binary-changes',
+        version: 3,
         snapshot: { iv: 'iv-1', cipher: 'c-1' },
       }
 
       const result = await hydrator.hydrateRemoteItem(
         item as any,
-        manifestOf({ itemId: 'item-binary-changes' as ItemId, version: 3 }),
         new Set(['item-binary-changes' as ItemId]),
       )
 
@@ -222,12 +227,12 @@ describe('ManifestHydrator', () => {
     it('returns structured success for deleted metadata without decryption', async () => {
       const item = {
         item: 'item-deleted-meta',
+        version: 5,
         metadata: { deleted: true },
       }
 
       const result = await hydrator.hydrateRemoteItem(
         item as any,
-        manifestOf({ itemId: 'item-deleted-meta' as ItemId, version: 5 }),
         new Set(),
       )
 
@@ -251,7 +256,6 @@ describe('ManifestHydrator', () => {
 
       const result = await hydrator.hydrateRemoteItem(
         item as any,
-        manifestOf({ itemId: 'item-un-decryptable' as ItemId, version: 1 }),
         new Set(),
       )
 
@@ -271,7 +275,6 @@ describe('ManifestHydrator', () => {
 
       const result = await hydrator.hydrateRemoteItem(
         item as any,
-        manifestOf({ itemId: 'item-crash' as ItemId, version: 1 }),
         new Set(),
       )
 
@@ -307,12 +310,11 @@ describe('ManifestHydrator', () => {
 
     it('decodes rows without a snapshot through the hook', async () => {
       const result = await createHydrator().hydrateRemoteItem(
-        legacyRow as any,
-        manifestOf({ itemId: 'item-legacy' as ItemId, version: 4 }),
+        { ...legacyRow, version: 4 } as any,
         new Set(),
       )
 
-      expect(decodeLegacyItem).toHaveBeenCalledWith(legacyRow, expect.objectContaining({ ensureKey: expect.any(Function) }))
+      expect(decodeLegacyItem).toHaveBeenCalledWith({ ...legacyRow, version: 4 }, expect.objectContaining({ ensureKey: expect.any(Function) }))
       expect(result).toEqual({
         status: 'success',
         itemId: 'item-legacy',
@@ -326,7 +328,6 @@ describe('ManifestHydrator', () => {
 
       const result = await createHydrator().fetchAndHydrateRemoteItems({
         missingIds: ['item-legacy' as ItemId],
-        manifest: [{ itemId: 'item-legacy' as ItemId, version: 1 }],
         knownSet: new Set(),
         tombstoneSet: new Set(),
       })
@@ -361,7 +362,7 @@ describe('ManifestHydrator', () => {
         decodeLegacyItem,
       })
 
-      const result = await withKeyHandler.hydrateRemoteItem(legacyRow as any, new Map(), new Set())
+      const result = await withKeyHandler.hydrateRemoteItem(legacyRow as any, new Set())
 
       expect(result.status).toBe('success')
       expect(onKeyVersionMissing).toHaveBeenCalledWith('2')
@@ -370,18 +371,18 @@ describe('ManifestHydrator', () => {
 
     it('reports a decryption failure when the hook cannot decode the row', async () => {
       decodeLegacyItem.mockResolvedValue(null)
-      const result = await createHydrator().hydrateRemoteItem(legacyRow as any, new Map(), new Set())
+      const result = await createHydrator().hydrateRemoteItem(legacyRow as any, new Set())
       expect(result.status).toBe('decryption_failure')
     })
 
     it('reports a decryption failure when the hook throws', async () => {
       decodeLegacyItem.mockRejectedValue(new Error('bad cipher'))
-      const result = await createHydrator().hydrateRemoteItem(legacyRow as any, new Map(), new Set())
+      const result = await createHydrator().hydrateRemoteItem(legacyRow as any, new Set())
       expect(result.status).toBe('decryption_failure')
     })
 
     it('reports that migration is required without a hook', async () => {
-      const result = await hydrator.hydrateRemoteItem(legacyRow as any, new Map(), new Set())
+      const result = await hydrator.hydrateRemoteItem(legacyRow as any, new Set())
       expect(result).toEqual({ status: 'migration_required', itemId: 'item-legacy' })
     })
 
@@ -406,7 +407,6 @@ describe('ManifestHydrator', () => {
 
       const result = await withoutHook.fetchAndHydrateRemoteItems({
         missingIds: ['item-legacy', 'item-legacy-2'] as ItemId[],
-        manifest: [],
         knownSet: new Set(),
         tombstoneSet: new Set(),
       })
@@ -422,7 +422,6 @@ describe('ManifestHydrator', () => {
 
       const result = await createHydrator().hydrateRemoteItem(
         { ...legacyRow, snapshot: { iv: 'iv-bad', cipher: 'c-bad' } } as any,
-        new Map(),
         new Set(),
       )
 
@@ -432,8 +431,7 @@ describe('ManifestHydrator', () => {
 
     it('does not resurrect a locally deleted item, and marks it dirty', async () => {
       const result = await createHydrator().hydrateRemoteItem(
-        legacyRow as any,
-        manifestOf({ itemId: 'item-legacy' as ItemId, version: 4 }),
+        { ...legacyRow, version: 4 } as any,
         new Set(),
         new Set(['item-legacy' as ItemId]),
       )
@@ -457,7 +455,6 @@ describe('ManifestHydrator', () => {
 
       const result = await hydrator.fetchAndHydrateRemoteItems({
         missingIds: ['item-1' as ItemId],
-        manifest: [{ itemId: 'item-1' as ItemId, version: 1 }],
         knownSet: new Set(),
         tombstoneSet: new Set(),
       })
@@ -473,10 +470,6 @@ describe('ManifestHydrator', () => {
     describe('storing hydrated docs (rule 1)', () => {
       const params = () => ({
         missingIds: ['item-new' as ItemId, 'item-known' as ItemId],
-        manifest: [
-          { itemId: 'item-new' as ItemId, version: 2 },
-          { itemId: 'item-known' as ItemId, version: 5 },
-        ],
         knownSet: new Set(['item-known' as ItemId]),
         tombstoneSet: new Set<ItemId>(),
       })
@@ -539,6 +532,7 @@ describe('ManifestHydrator', () => {
         items: [
           {
             item: 'item-bad',
+            version: 4,
             snapshot: { iv: 'bad-iv', cipher: 'bad-cipher' },
           },
         ],
@@ -547,7 +541,6 @@ describe('ManifestHydrator', () => {
 
       const result = await hydrator.fetchAndHydrateRemoteItems({
         missingIds: ['item-bad' as ItemId],
-        manifest: [{ itemId: 'item-bad' as ItemId, version: 4 }],
         knownSet: new Set(),
         tombstoneSet: new Set(),
       })
@@ -571,7 +564,6 @@ describe('ManifestHydrator', () => {
 
       const result = await hydrator.fetchAndHydrateRemoteItems({
         missingIds: ['item-new-key' as ItemId],
-        manifest: [{ itemId: 'item-new-key' as ItemId, version: 1 }],
         knownSet: new Set(),
         tombstoneSet: new Set(),
       })
@@ -584,7 +576,6 @@ describe('ManifestHydrator', () => {
     describe('an item that keeps failing with an error', () => {
       const params = () => ({
         missingIds: ['item-err' as ItemId],
-        manifest: [{ itemId: 'item-err' as ItemId, version: 7 }],
         knownSet: new Set<ItemId>(),
         tombstoneSet: new Set<ItemId>(),
       })
@@ -605,7 +596,7 @@ describe('ManifestHydrator', () => {
           onRepeatedHydrationError,
         })
         mockApiClient.fetchSnapshotsByIds.mockResolvedValue({
-          items: [{ item: 'item-err', snapshot: { iv: 'iv', cipher: 'cipher' } }],
+          items: [{ item: 'item-err', version: 7, snapshot: { iv: 'iv', cipher: 'cipher' } }],
         })
         mockDecryptBytes.mockResolvedValue(new Uint8Array([1]))
       })
@@ -643,7 +634,6 @@ describe('ManifestHydrator', () => {
       const ids = ['item-1', 'item-2', 'item-3'] as ItemId[]
       const fetchParams = {
         missingIds: ids,
-        manifest: ids.map(itemId => ({ itemId, version: 1 })),
         knownSet: new Set<ItemId>(),
         tombstoneSet: new Set<ItemId>(),
       }
@@ -677,7 +667,6 @@ describe('ManifestHydrator', () => {
     describe('a snapshot request that fails', () => {
       const params = {
         missingIds: ['item-err' as ItemId],
-        manifest: [{ itemId: 'item-err' as ItemId, version: 1 }],
         knownSet: new Set<ItemId>(),
         tombstoneSet: new Set<ItemId>(),
       }
@@ -745,11 +734,9 @@ describe('ManifestHydrator', () => {
       })
 
       const missingIds = items.map(entry => entry.item as ItemId)
-      const manifest = items.map(entry => ({ itemId: entry.item as ItemId, version: 1 }))
 
       const result = await customHydrator.fetchAndHydrateRemoteItems({
         missingIds,
-        manifest,
         knownSet: new Set(),
         tombstoneSet: new Set(),
       })
@@ -782,7 +769,6 @@ describe('ManifestHydrator', () => {
         hydrator.fetchAndHydrateRemoteItems(
           {
             missingIds: items.map(e => e.item as ItemId),
-            manifest: items.map(e => ({ itemId: e.item as ItemId, version: 1 })),
             knownSet: new Set(),
             tombstoneSet: new Set(),
           },
