@@ -78,7 +78,15 @@ export function getAppSentryConfig({ app }: AppSentryOptions): SentryInitOptions
     tracesSampleRate: 0.0,
     ignoreErrors: [...NETWORK_ERROR_MATCHERS, CLIENT_OUTDATED_MESSAGE],
     initialScope: { tags: { app } },
-    sendDefaultPii: false,
+    // Everything defaults to on: collect no user info (IP), cookies,
+    // headers, bodies or query params
+    dataCollection: {
+      userInfo: false,
+      cookies: false,
+      httpHeaders: false,
+      httpBodies: [],
+      urlQueryParams: false,
+    },
     beforeBreadcrumb(breadcrumb) {
       return scrubBreadcrumb(breadcrumb)
     },
