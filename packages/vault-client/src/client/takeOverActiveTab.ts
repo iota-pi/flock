@@ -8,11 +8,6 @@ export interface TakeOverOptions {
   /** How long to wait for the lock to come free after the steal */
   timeoutMs?: number
   pollMs?: number
-  /**
-   * Called once the lock has been stolen, before waiting for it to come free. Tabs of older builds
-   * queue for the lock, so one may be granted it after the steal; this is where the app asks them to stop.
-   */
-  onStolen?: () => void
 }
 
 const DEFAULT_TIMEOUT_MS = 5000
@@ -28,7 +23,6 @@ export async function takeOverActiveTab(accountId: string, options: TakeOverOpti
   const name = activeTabLockName(accountId)
   // Released as soon as it's granted: the steal only has to take the lock from its holder
   await navigator.locks.request(name, { steal: true }, async () => {})
-  options.onStolen?.()
   if (typeof navigator.locks.query !== 'function') return
 
   const deadline = Date.now() + (options.timeoutMs ?? DEFAULT_TIMEOUT_MS)

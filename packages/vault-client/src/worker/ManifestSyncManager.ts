@@ -32,7 +32,7 @@ export interface ManifestSyncManagerDeps {
   docStore: AutomergeDocStore
   indexManager: AutomergeIndexManager
   /** Queues items owing the server a snapshot, and makes the queued ones due */
-  snapshotSchedule: Pick<SnapshotSchedule, 'requestNow' | 'markItemDirty' | 'deleteDirtyItem'>
+  snapshotSchedule: Pick<SnapshotSchedule, 'requestNow' | 'markItemDirty' | 'markItemsDirtyNow' | 'deleteDirtyItem'>
   /** Uploads the dirty items' snapshots before the manifest is fetched */
   snapshotPusher: Pick<SnapshotPusher, 'pushDue'>
   keys: KeyProvider
@@ -58,6 +58,13 @@ export interface ManifestSyncManagerDeps {
   >
   /** Fetches the manifest on every sync, rather than at most every `manifestSyncMinGap` on a device that has items */
   fetchManifestEverySync?: boolean
+  /**
+   * Uploads a snapshot of every known, live item whose server snapshot has no heads (see
+   * `LegacyHooks.uploadHeadlessSnapshots`). Level 4.
+   */
+  uploadHeadlessSnapshots?: boolean
+  /** Deletes docs the index has tombstoned but that are live (see `LegacyHooks.reapplyLostDeletes`). Level 4. */
+  reapplyLostDeletes?: boolean
   /** Moves settings that predate the settings document into it (see AccountSettings) */
   migrateLegacySettings?: () => Promise<void>
   /**
@@ -161,6 +168,8 @@ export class ManifestSyncManager {
   private lastCleanAt: number | undefined
   /** When a sync last fetched the manifest, clean or not, so one with item failures retries hourly */
   private lastAttemptAt = 0
+  /** The items the last manifest sync found with a headless snapshot, or null before one has run */
+  private headlessUploads: Set<ItemId> | null = null
 
   constructor(private readonly deps: ManifestSyncManagerDeps) {}
 
@@ -338,6 +347,8 @@ export class ManifestSyncManager {
     const localState = await this.collectLocalSyncState(signal)
     checkAlive(signal, this.isAlive)
 
+    this.uploadHeadlessSnapshots(manifest, gating.knownItemIds, localState)
+
     if (!force) {
       await this.skipSnapshotsCoveredLocally(manifest, gating.knownItemIds, localState, signal)
       checkAlive(signal, this.isAlive)
@@ -409,7 +420,9 @@ export class ManifestSyncManager {
       await this.deps.itemSyncState.importBaseVersions(deltas.deletedVersionUpdates)
     }
 
-    await this.reapplyLostDeletes(deltas)
+    if (this.deps.reapplyLostDeletes) {
+      await this.reapplyLostDeletes(deltas)
+    }
 
     for (const id of deltas.upstreamIds) {
       this.deps.snapshotSchedule.markItemDirty(id, UPSTREAM_SNAPSHOT_DEBOUNCE_MS)
@@ -419,9 +432,9 @@ export class ManifestSyncManager {
   /**
    * Deletes the docs of items the index has tombstoned but whose doc is live, which the upstream
    * deltas push because the server copy is live too. That happens when a crash lost the doc's
-   * delete before the Repo saved it, on builds that tombstoned the index first. The tombstone is
-   * terminal, so the delete stands. Without this the device would push a live snapshot on every
-   * manifest sync, and the server copy would never be deleted.
+   * delete before the Repo saved it, on builds before 2026-11-27 that tombstoned the index first.
+   * The tombstone is terminal, so the delete stands. Without this the device would push a live
+   * snapshot on every manifest sync, and the server copy would never be deleted. Level 4.
    */
   private async reapplyLostDeletes(deltas: SyncDeltas): Promise<void> {
     const lostDeletes: VaultDoc[] = []
@@ -454,7 +467,7 @@ export class ManifestSyncManager {
   ): Promise<void> {
     const unconfirmedPulls = this.deps.itemSyncState.listUnconfirmedPulls()
     const graceStart = Date.now() - PULLED_CHANGES_GRACE_MS
-    const forgotten = this.uploadUncheckablePulls(manifest, knownItemIds, localState, unconfirmedPulls, graceStart)
+    const forgotten = this.forgetDeletedPulls(manifest, unconfirmedPulls)
     const found = await findSnapshotsCoveredLocally({
       manifest,
       activeItemIds: knownItemIds,
@@ -499,39 +512,57 @@ export class ManifestSyncManager {
   }
 
   /**
-   * S2 for the unconfirmed pulls `findSnapshotsCoveredLocally` can't check. A deleted item never
-   * gets another snapshot, so its record is dropped, which this returns. A snapshot without heads
-   * (written before snapshots had them) can't show whether it holds the pulled changes, so once the
-   * grace period is over the item is uploaded: the doc holds them, and the new snapshot's heads
-   * confirm the record at the next manifest sync.
+   * Drops the unconfirmed pulls of deleted items, which `findSnapshotsCoveredLocally` can't check: a
+   * deleted item never gets another snapshot. Returns them.
    */
-  private uploadUncheckablePulls(
+  private forgetDeletedPulls(manifest: ManifestEntry[], unconfirmedPulls: ReadonlyMap<ItemId, number>): ItemId[] {
+    if (unconfirmedPulls.size === 0) return []
+    return manifest
+      .filter(entry => entry.isDeleted && unconfirmedPulls.has(entry.itemId))
+      .map(entry => entry.itemId)
+  }
+
+  /**
+   * Whether every item the last manifest sync found with a headless snapshot has uploaded a new one,
+   * or none was found. False until a manifest sync has run. Level 4.
+   */
+  hasUploadedHeadlessSnapshots(): boolean {
+    const uploads = this.headlessUploads
+    if (uploads === null) return false
+    for (const itemId of uploads) {
+      if (this.deps.itemSyncState.isDirty(itemId)) return false
+    }
+    return true
+  }
+
+  /**
+   * Queues a snapshot upload for every known, live item that isn't quarantined and whose snapshot on
+   * the server has no heads. Those were written before snapshots had heads, so they can't show
+   * whether they hold the changes this device pulled (snapshot coverage's S2), and the main app
+   * doesn't upload them. Each new snapshot has heads. Level 4.
+   */
+  private uploadHeadlessSnapshots(
     manifest: ManifestEntry[],
     knownItemIds: ItemId[],
     localState: Awaited<ReturnType<ManifestSyncManager['collectLocalSyncState']>>,
-    unconfirmedPulls: ReadonlyMap<ItemId, number>,
-    graceStart: number,
-  ): ItemId[] {
-    if (unconfirmedPulls.size === 0) return []
+  ): void {
+    if (!this.deps.uploadHeadlessSnapshots) return
     const known = new Set(knownItemIds)
     const tombstones = new Set(localState.tombstoneItemIds)
-    const forgotten: ItemId[] = []
-    for (const entry of manifest) {
-      const firstSeenAt = unconfirmedPulls.get(entry.itemId)
-      if (firstSeenAt === undefined) continue
-      if (entry.isDeleted) {
-        forgotten.push(entry.itemId)
-      } else if (
+    const headless = manifest
+      .filter(entry => (
         !entry.heads
-        && firstSeenAt <= graceStart
+        && !entry.isDeleted
         && known.has(entry.itemId)
         && !tombstones.has(entry.itemId)
         && !localState.quarantinedMap.has(entry.itemId)
-      ) {
-        this.deps.snapshotSchedule.markItemDirty(entry.itemId, UPSTREAM_SNAPSHOT_DEBOUNCE_MS)
-      }
+      ))
+      .map(entry => entry.itemId)
+    this.headlessUploads = new Set(headless)
+    if (headless.length > 0) {
+      log.info(`Uploading ${headless.length} snapshots that have no heads`)
+      this.deps.snapshotSchedule.markItemsDirtyNow(headless)
     }
-    return forgotten
   }
 
   private async migrateLegacySettings() {

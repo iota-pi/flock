@@ -184,6 +184,7 @@ beforeEach(() => {
     ManifestSyncManager: class MockManifestSyncManager {
       constructor(readonly deps: unknown) {}
       runPhase = vi.fn().mockResolvedValue(null)
+      hasUploadedHeadlessSnapshots = vi.fn().mockReturnValue(false)
     },
   })
   spyOnExports(openLocalStorageModule, {
@@ -764,7 +765,7 @@ describe('SyncWorkerContext', () => {
       spyOnExports(syncResetModule, { resetSyncState, hasFinishedSyncReset })
     })
 
-    async function createContext(accountId: string, minDataVersion?: number) {
+    async function createContext(accountId: string, minDataVersion?: number, legacy: LegacyHooks = {}) {
       mockOpenLocalStorage.mockResolvedValueOnce({ mode: 'sealed', retired: true, storage: { close: vi.fn() } })
       const ctx = new SyncWorkerContext({
         accountId,
@@ -773,7 +774,7 @@ describe('SyncWorkerContext', () => {
         apiClient: new SyncApiClient(),
         minDataVersion,
         sealedDataVersion: 3,
-        legacy: { syncResetDataVersion: 4 },
+        legacy: { syncResetDataVersion: 4, ...legacy },
       })
       vi.spyOn(ctx.lifecycle, 'start').mockResolvedValue(undefined)
       await ctx.initialize()
@@ -789,6 +790,18 @@ describe('SyncWorkerContext', () => {
       await expect(maxDeviceVersion()).resolves.toBe(3)
 
       hasFinishedSyncReset.mockResolvedValue(true)
+      await expect(maxDeviceVersion()).resolves.toBe(Number.POSITIVE_INFINITY)
+    })
+
+    it('caps the device level until the headless snapshots have been uploaded again', async () => {
+      hasFinishedSyncReset.mockResolvedValue(true)
+      const ctx = await createContext('test-account-headless', undefined, { uploadHeadlessSnapshots: true })
+      const hasUploaded = vi.mocked(ctx.services.manifestSyncManager.hasUploadedHeadlessSnapshots)
+      const maxDeviceVersion = readMaxDeviceVersion(ctx)
+
+      await expect(maxDeviceVersion()).resolves.toBe(3)
+
+      hasUploaded.mockReturnValue(true)
       await expect(maxDeviceVersion()).resolves.toBe(Number.POSITIVE_INFINITY)
     })
 
@@ -1134,7 +1147,10 @@ describe('SyncWorkerContext', () => {
   })
 
   describe('legacy hooks', () => {
-    type ManifestSyncDeps = Pick<ManifestSyncManagerDeps, 'migrateLegacySettings' | 'fetchManifestEverySync'>
+    type ManifestSyncDeps = Pick<
+      ManifestSyncManagerDeps,
+      'migrateLegacySettings' | 'fetchManifestEverySync' | 'uploadHeadlessSnapshots' | 'reapplyLostDeletes'
+    >
 
     const legacySettings: LegacySettingsSource = {
       load: vi.fn().mockResolvedValue(null),
@@ -1163,6 +1179,8 @@ describe('SyncWorkerContext', () => {
       expect(depsOf<AccountSettingsDeps>(ctx.services.accountSettings).legacySettings).toBeUndefined()
       expect(manifestSync.migrateLegacySettings).toBeUndefined()
       expect(manifestSync.fetchManifestEverySync).toBeUndefined()
+      expect(manifestSync.uploadHeadlessSnapshots).toBeUndefined()
+      expect(manifestSync.reapplyLostDeletes).toBeUndefined()
       expect(readMaxDeviceVersion(ctx)).toBeUndefined()
     })
 
@@ -1172,6 +1190,8 @@ describe('SyncWorkerContext', () => {
         decodeLegacyItem,
         legacySettings,
         fetchManifestEverySync: true,
+        uploadHeadlessSnapshots: true,
+        reapplyLostDeletes: true,
       })
       const manifestSync = depsOf<ManifestSyncDeps>(ctx.services.manifestSyncManager)
       const migrate = vi.spyOn(ctx.services.accountSettings, 'migrateLegacySettings').mockResolvedValue(undefined)
@@ -1179,6 +1199,8 @@ describe('SyncWorkerContext', () => {
       expect(depsOf<ManifestHydratorDeps>(ctx.services.manifestHydrator).decodeLegacyItem).toBe(decodeLegacyItem)
       expect(depsOf<AccountSettingsDeps>(ctx.services.accountSettings).legacySettings).toBe(legacySettings)
       expect(manifestSync.fetchManifestEverySync).toBe(true)
+      expect(manifestSync.uploadHeadlessSnapshots).toBe(true)
+      expect(manifestSync.reapplyLostDeletes).toBe(true)
       await manifestSync.migrateLegacySettings?.()
       expect(migrate).toHaveBeenCalledTimes(1)
     })

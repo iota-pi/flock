@@ -154,6 +154,20 @@ export interface LegacyHooks {
    */
   syncResetDataVersion?: number
   /**
+   * Has each manifest sync queue a snapshot upload for every known, live item that isn't quarantined
+   * and whose server snapshot has no heads (written before snapshots had them, so it can't show
+   * whether it holds changes this device pulled). With `syncResetDataVersion`, the device's
+   * recorded level stays below that one until every such upload the last manifest sync found has
+   * finished. Level 4.
+   */
+  uploadHeadlessSnapshots?: boolean
+  /**
+   * Has each manifest sync delete the docs of items the index has tombstoned but whose doc is live,
+   * which builds before 2026-11-27 could leave by tombstoning the index before storing the delete.
+   * Level 4.
+   */
+  reapplyLostDeletes?: boolean
+  /**
    * Copies the account's plaintext local data into the sealed stores, then deletes the plaintext
    * stores, returning whether none are left. Runs at every start once local storage is sealed, under
    * the account's local data lock, before the Repo reads it. The library's is `upgradeLocalEncryption`

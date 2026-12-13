@@ -27,12 +27,6 @@ export interface SyncBridgeOptions<TDoc extends VaultDoc, TMeta extends VaultMet
   telemetry?: SyncTelemetry
   /** Locks the vault, for example after the password was changed on another device */
   lockVault: () => Promise<void>
-  /**
-   * Called when this tab has just taken the account over from whichever tab had it (at every start,
-   * see "One active tab" in docs/sync-design.md). Tabs of older builds queue for the active-tab lock
-   * rather than show that another tab has the account, so this is where the app asks them to stop.
-   */
-  onTakeOver?: (accountId: string) => void
 }
 
 /**
@@ -108,9 +102,6 @@ export class SyncBridgeService<TDoc extends VaultDoc = VaultDoc, TMeta extends V
       getAccountId: options.getAccountId,
       onDisplaced: () => {
         this.sink.onDisplaced?.()
-      },
-      onTakeOver: accountId => {
-        options.onTakeOver?.(accountId)
       },
       onReady: () => {
         this.localDataFailures.clear()

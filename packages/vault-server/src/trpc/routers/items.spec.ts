@@ -171,11 +171,13 @@ describe('itemsRouter.fetchSnapshotsByIds', () => {
     const result = await caller.fetchSnapshotsByIds({
       account: 'acct-1',
       itemIds: ['item-1' as any],
+      maxResponseChars: 1000,
     })
 
     expect(result).toEqual({
       success: true,
       items: [{ item: 'item-1', metadata: { iv: 'iv-1', modified: 123 } }],
+      deferred: [],
     })
     expect((ctx.vault as any).fetchByIds).toHaveBeenCalledWith({
       account: 'acct-1',
@@ -226,6 +228,16 @@ describe('itemsRouter.fetchSnapshotsByIds', () => {
       expect(result.items).toHaveLength(3)
       expect(result).toMatchObject({ deferred: [] })
     })
+  })
+
+  it('rejects a request without a response limit', async () => {
+    const ctx = createContext()
+    ;(ctx.vault as any).fetchByIds = vi.fn()
+    const caller = itemsRouter.createCaller(ctx as any)
+
+    await expect(caller.fetchSnapshotsByIds({ account: 'acct-1', itemIds: ['item-1'] } as any))
+      .rejects.toMatchObject({ code: 'BAD_REQUEST' })
+    expect((ctx.vault as any).fetchByIds).not.toHaveBeenCalled()
   })
 })
 

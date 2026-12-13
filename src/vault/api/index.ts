@@ -23,8 +23,11 @@ import { CLIENT_OUTDATED_MESSAGE, CURRENT_SALT_VERSION, getDefaultKdf, PROTOCOL_
  * - At 4, keyring uploads must prove the master key (`currentAuthToken`). Builds that don't send it
  *   update instead of failing a key rotation.
  * - At 5, sync moves to the log (docs/sync-design.md).
+ * - At 6, `items.fetchSnapshotsByIds` requires `maxResponseChars` and always answers with
+ *   `deferred`, and no tab of a build with leader election (all of which send 5) is left to need
+ *   the `takeover` message.
  */
-export const MIN_PROTOCOL_VERSION = 5
+export const MIN_PROTOCOL_VERSION = 6
 
 /** Lets a local server answer unknown accounts like real ones without any setup */
 const DEV_UNKNOWN_ACCOUNT_SECRET = 'flock-local-unknown-account-secret'

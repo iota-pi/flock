@@ -84,11 +84,6 @@ export interface WorkerLifecycleCallbacks {
   onShutdownCleanup?: (options: { internalRestart: boolean }) => void
   /** Another tab took over the account, and this tab's worker has closed (see "One active tab" in docs/sync-design.md) */
   onDisplaced?: () => void
-  /**
-   * Called once a start has stolen the active-tab lock, before it waits for the lock to come free, so
-   * the app can ask tabs of older builds, which queue for the lock, to stop
-   */
-  onTakeOver?: (accountId: string) => void
   onStatusChange: (status: SyncStatus) => void
   onSyncWarning?: (message: string | null) => void
   onFatalError?: (message: string) => void
@@ -330,7 +325,7 @@ export class WorkerLifecycleManager {
       let session: WorkerSession | null = null
       try {
         this.callbacks.onStatusChange('connecting')
-        await takeOverActiveTab(accountId, { onStolen: () => this.callbacks.onTakeOver?.(accountId) })
+        await takeOverActiveTab(accountId)
         throwIfSuperseded(isCurrent)
         const onlineState = getOnlineState()
         const vaultKey = await exportKeyringData()

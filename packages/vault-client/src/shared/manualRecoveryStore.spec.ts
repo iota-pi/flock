@@ -75,36 +75,21 @@ describe('manualRecoveryStore', () => {
     expect(entries[0].kind).toBe('oversized')
   })
 
-  describe('legacy kind inference', () => {
-    const cases: Array<[string, string, string?]> = [
-      ['Snapshot size (400 KB) exceeds 350 KB limit. Recreating the item.', 'oversized'],
-      ['Push failed after 5 consecutive attempts: Rate limit exceeded', 'unknown'],
-      ['Push failed after 5 consecutive attempts: Rate limit exceeded', 'unknown', 'pushFailure'],
-      ['Snapshot failure: x', 'snapshotFailure'],
-      ['Re-encryption upload failed: x', 'snapshotFailure'],
-      ['Automated recovery is unavailable for this revision', 'pullDecryption'],
-      ['Corrupted branches: a', 'pullDecryption'],
-      ['something else', 'unknown'],
-      ['something else', 'unknown', 'bogus'],
-    ]
-
-    it.each(cases)('infers kind for %j as %s', async (reason, expected, storedKind) => {
-      const storage = localforage.createInstance({
-        name: 'test-vault-manual-recovery-test-account-id',
-        storeName: 'manual-recovery-items',
-      })
-      await storage.setItem('item-legacy', {
-        id: 'item-legacy',
-        itemId: 'item-legacy',
-        reason,
-        createdAt: 1,
-        ...(storedKind ? { kind: storedKind } : {}),
-      })
-
-      const entries = await readManualRecoveryEntries(accountId)
-      expect(entries).toHaveLength(1)
-      expect(entries[0].kind).toBe(expected)
+  it.each([[undefined], ['bogus']])('reads an entry with kind %j as unknown', async storedKind => {
+    const storage = localforage.createInstance({
+      name: 'test-vault-manual-recovery-test-account-id',
+      storeName: 'manual-recovery-items',
     })
+    await storage.setItem('item-1', {
+      id: 'item-1',
+      itemId: 'item-1',
+      createdAt: 1,
+      ...(storedKind ? { kind: storedKind } : {}),
+    })
+
+    const entries = await readManualRecoveryEntries(accountId)
+    expect(entries).toHaveLength(1)
+    expect(entries[0].kind).toBe('unknown')
   })
 
   describe('free text', () => {
@@ -127,24 +112,6 @@ describe('manualRecoveryStore', () => {
       expect(entries[0].reason).toMatch(/400 KB/)
     })
 
-    it('scrubs a legacy free-text reason when read, keeping the kind it implies', async () => {
-      await rawStorage().setItem('item-legacy', {
-        id: 'item-legacy',
-        itemId: 'item-legacy',
-        reason: 'Failed to parse: Unexpected token \'J\', "John Smith" is not valid JSON',
-        createdAt: 1,
-      })
-
-      const entries = await readManualRecoveryEntries(accountId)
-      expect(entries[0]).toEqual(expect.objectContaining({ kind: 'pullDecryption', detail: { code: 'unspecified' } }))
-      expect(entries[0].reason).not.toMatch(/John/)
-
-      const stored = await rawStorage().getItem<Record<string, unknown>>('item-legacy')
-      expect(stored).toEqual({
-        id: 'item-legacy', itemId: 'item-legacy', kind: 'pullDecryption', detail: { code: 'unspecified' }, createdAt: 1,
-      })
-    })
-
     it.each([
       [{ code: 'oversized', sizeKb: 'John Smith' }],
       [{ code: 'snapshotFailed', stage: 'John Smith' }],
@@ -157,7 +124,7 @@ describe('manualRecoveryStore', () => {
       expect(stored?.detail).toEqual({ code: 'unspecified' })
     })
 
-    it('drops fields a detail\'s code does not allow', async () => {
+    it('reads a detail without the fields its code does not allow', async () => {
       await rawStorage().setItem('item-1', {
         id: 'item-1',
         itemId: 'item-1',
@@ -168,8 +135,6 @@ describe('manualRecoveryStore', () => {
 
       const entries = await readManualRecoveryEntries(accountId)
       expect(entries[0].detail).toEqual({ code: 'snapshotFailed', stage: 'build' })
-      const stored = await rawStorage().getItem<Record<string, unknown>>('item-1')
-      expect(stored?.detail).toEqual({ code: 'snapshotFailed', stage: 'build' })
     })
   })
 

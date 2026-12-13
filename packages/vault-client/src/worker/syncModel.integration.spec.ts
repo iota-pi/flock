@@ -391,7 +391,8 @@ describe('sync model', () => {
     })
 
     // A device whose build tombstoned the index before storing the delete may already hold a
-    // tombstone over a live doc. The tombstone is terminal, so the delete must reach the server.
+    // tombstone over a live doc. Such a build is below level 4, so the device goes through the
+    // migration app, where the tombstone, which is terminal, makes the delete reach the server.
     it('deletes a live doc the index has tombstoned', async () => {
       const setup = await createWorld(3)
       world = setup.real
@@ -403,6 +404,8 @@ describe('sync model', () => {
       await a.services.indexManager.removeItemIds([itemId])
       expect(await a.read(itemId)).not.toMatchObject({ deleted: true })
       setup.model.durableDeletes.add(itemId)
+      await a.rewindToOldBuild()
+      await a.start()
 
       await quiesce(world, setup.model)
       expect(await a.read(itemId)).toMatchObject({ deleted: true })

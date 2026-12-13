@@ -54,11 +54,10 @@ export type ManualRecoveryEntry = {
 type PersistedManualRecoveryEntry = Omit<ManualRecoveryEntry, 'reason'>
 
 /**
- * Entries persisted before `kind`, `detail` or `serverVersion` existed may lack them (or hold garbage), and
- * older ones hold a free-text `reason`, which is used only to infer their kind and is then scrubbed.
+ * Entries persisted before `kind`, `detail` or `serverVersion` existed may lack them (or hold garbage).
+ * Those from before 2026-11-15 held a free-text `reason` instead, which the migration app rewrites.
  */
 type StoredManualRecoveryEntry = Pick<ManualRecoveryEntry, 'id' | 'itemId' | 'createdAt'> & {
-  reason?: unknown
   detail?: unknown
   kind?: unknown
   serverVersion?: unknown
@@ -72,27 +71,6 @@ function entryLockKey(accountId: string, itemId: string): string {
 
 function isManualRecoveryKind(value: unknown): value is ManualRecoveryKind {
   return typeof value === 'string' && (MANUAL_RECOVERY_KINDS as readonly string[]).includes(value)
-}
-
-/**
- * Infers the kind of an entry stored before `kind` existed, from its reason text. Such entries can sit in
- * IndexedDB indefinitely (they're only removed once the item recovers or the user dismisses them), so this
- * stays in the library rather than the migration app: without it they'd all read as 'unknown', and `kindRank`
- * and `removeManualRecoveryEntryIfKind` would treat a real quarantine (oversized, say) as replaceable.
- */
-function inferLegacyManualRecoveryKind(reason: string): ManualRecoveryKind {
-  const text = reason.toLowerCase()
-  if (text.includes('exceeds') && text.includes('kb limit')) return 'oversized'
-  if (text.includes('snapshot failure:') || text.includes('re-encryption')) return 'snapshotFailure'
-  if (
-    text.includes('corrupted branches:')
-    || text.includes('automated recovery is unavailable')
-    || text.includes('decrypt')
-    || text.includes('failed to parse')
-  ) {
-    return 'pullDecryption'
-  }
-  return 'unknown'
 }
 
 function isValidServerVersion(value: unknown): value is number {
@@ -174,14 +152,7 @@ function normalizeManualRecoveryEntry(value: unknown): ManualRecoveryEntry | nul
   ) {
     return null
   }
-  let kind: ManualRecoveryKind
-  if (isManualRecoveryKind(stored.kind)) {
-    kind = stored.kind
-  } else if (typeof stored.reason === 'string') {
-    kind = inferLegacyManualRecoveryKind(stored.reason)
-  } else {
-    kind = 'unknown'
-  }
+  const kind = isManualRecoveryKind(stored.kind) ? stored.kind : 'unknown'
   const detail = sanitizeManualRecoveryDetail(stored.detail)
   return {
     id: stored.id,
@@ -197,16 +168,6 @@ function normalizeManualRecoveryEntry(value: unknown): ManualRecoveryEntry | nul
 function toPersisted(entry: ManualRecoveryEntry): PersistedManualRecoveryEntry {
   const { reason: _reason, ...persisted } = entry
   return persisted
-}
-
-/** Whether a stored entry still holds a free-text reason, or anything else a clean entry wouldn't */
-function needsScrub(raw: unknown, normalized: ManualRecoveryEntry): boolean {
-  if (!raw || typeof raw !== 'object') return false
-  const stored = raw as Record<string, unknown>
-  if ('reason' in stored) return true
-  const persisted: Record<string, unknown> = toPersisted(normalized)
-  return Object.keys(stored).some(key => !(key in persisted))
-    || JSON.stringify(stored.detail) !== JSON.stringify(normalized.detail)
 }
 
 function maxDefined(left: number | undefined, right: number | undefined): number | undefined {
@@ -280,13 +241,11 @@ export async function readManualRecoveryEntries(
   const maxNeeded = offset + limit
 
   const candidates: ManualRecoveryEntry[] = []
-  const toScrub: string[] = []
   const storage = getManualRecoveryStorage(accountId)
 
-  await storage.iterate<unknown, void>((raw, key) => {
+  await storage.iterate<unknown, void>(raw => {
     const value = normalizeManualRecoveryEntry(raw)
     if (value) {
-      if (needsScrub(raw, value)) toScrub.push(key)
       if (candidates.length < maxNeeded) {
         insertSorted(candidates, value, maxNeeded)
       } else if (sortEntries(value, candidates[candidates.length - 1]) < 0) {
@@ -295,22 +254,7 @@ export async function readManualRecoveryEntries(
     }
   })
 
-  for (const key of toScrub) {
-    await scrubManualRecoveryEntry(accountId, key)
-  }
-
   return candidates.slice(offset, offset + limit)
-}
-
-/** Rewrites an entry stored with a free-text reason (or other stray fields) in its clean form */
-async function scrubManualRecoveryEntry(accountId: string, key: string): Promise<void> {
-  const storage = getManualRecoveryStorage(accountId)
-  await entryMutex.runExclusive(entryLockKey(accountId, key), async () => {
-    const raw = await storage.getItem<unknown>(key)
-    const value = normalizeManualRecoveryEntry(raw)
-    if (!value || !needsScrub(raw, value)) return
-    await runStorageOperation(() => storage.setItem(key, toPersisted(value)))
-  })
 }
 
 export async function readManualRecoveryCount(accountId: string): Promise<number> {
@@ -331,13 +275,12 @@ export async function upsertManualRecoveryEntry(
   if (!accountId) throw new Error('accountId is required')
   const storage = getManualRecoveryStorage(accountId)
   return entryMutex.runExclusive(entryLockKey(accountId, input.itemId), async () => {
-    const raw = await storage.getItem<unknown>(input.itemId)
-    const existing = normalizeManualRecoveryEntry(raw)
+    const existing = normalizeManualRecoveryEntry(await storage.getItem<unknown>(input.itemId))
     // Keep the newest failed server version across kinds, so manifest sync keeps waiting for a newer one
     const serverVersion = maxDefined(input.serverVersion, existing?.serverVersion)
     // A weaker quarantine must not replace a stronger one (e.g. oversized)
     if (existing && kindRank(input.kind) < kindRank(existing.kind)) {
-      if (serverVersion === existing.serverVersion && !needsScrub(raw, existing)) return existing
+      if (serverVersion === existing.serverVersion) return existing
       const updated: ManualRecoveryEntry = { ...existing, serverVersion }
       await runStorageOperation(() => storage.setItem(updated.id, toPersisted(updated)))
       return updated

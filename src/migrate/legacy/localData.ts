@@ -25,6 +25,7 @@ const log = createLogger('localData')
  * - the pending marks of the sync log database's `outbox` store, which moved into those records
  *   (level 4)
  * - the `manual-recovery-metadata` store and duplicate manual recovery entries
+ * - manual recovery entries with a free-text `reason` rather than a kind and a detail (level 4)
  *
  * A value is copied only when the current key is missing, and the old one is removed only after
  * that, so running it again (or in two tabs) is harmless.
@@ -345,6 +346,47 @@ async function migrateManualRecoveryEntries(accountId: string): Promise<void> {
   }
 }
 
+/**
+ * Infers the kind of a manual recovery entry stored before kinds existed, from its free-text reason
+ */
+function inferManualRecoveryKind(reason: string): string {
+  const text = reason.toLowerCase()
+  if (text.includes('exceeds') && text.includes('kb limit')) return 'oversized'
+  if (text.includes('snapshot failure:') || text.includes('re-encryption')) return 'snapshotFailure'
+  if (
+    text.includes('corrupted branches:')
+    || text.includes('automated recovery is unavailable')
+    || text.includes('decrypt')
+    || text.includes('failed to parse')
+  ) {
+    return 'pullDecryption'
+  }
+  return 'unknown'
+}
+
+/**
+ * Rewrites the manual recovery entries stored before 2026-11-15, which hold a free-text `reason`
+ * rather than a kind and a fixed detail. The store isn't sealed, and a reason can quote decrypted
+ * content, so it's removed. The kind decides which later quarantines may replace the entry, so an
+ * entry without one gets the kind its reason implies.
+ */
+async function rewriteManualRecoveryReasons(accountId: string): Promise<void> {
+  const storage = createAccountStore(MANUAL_RECOVERY_STORE, accountId)
+  for (const key of await storage.keys()) {
+    const value = await storage.getItem<Record<string, unknown>>(key)
+    if (!value || typeof value !== 'object' || !('reason' in value)) continue
+    const { reason, ...rest } = value
+    const kind = typeof rest.kind === 'string'
+      ? rest.kind
+      : inferManualRecoveryKind(typeof reason === 'string' ? reason : '')
+    await runStorageOperation(() => storage.setItem(key, {
+      ...rest,
+      kind,
+      detail: rest.detail ?? { code: 'unspecified' },
+    }))
+  }
+}
+
 /** The sync worker's `migrateLocalData` hook. Errors from the current stores propagate. */
 export async function migrateLegacyLocalData(accountId: string): Promise<void> {
   for (const value of LEGACY_METADATA_VALUES) {
@@ -354,6 +396,8 @@ export async function migrateLegacyLocalData(accountId: string): Promise<void> {
   await migrateItemSyncRecords(accountId)
   await importPendingMarks(accountId)
   await migrateManualRecoveryEntries(accountId)
+  // After the merge above, which keeps reasons
+  await rewriteManualRecoveryReasons(accountId)
 }
 
 /** Removes the account's data in legacy local stores. Run after the sync worker has shut down. */
