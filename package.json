@@ -38,7 +38,7 @@
     "@mui/material": "^9.6.0",
     "@mui/x-date-pickers": "^9.19.0",
     "@sentry/node": "^11.23.0",
-    "@sentry/react": "^10.46.0",
+    "@sentry/react": "^11.23.0",
     "@tanstack/react-virtual": "^3.14.32",
     "@trpc/client": "^11.36.5",
     "@trpc/server": "^11.36.5",
