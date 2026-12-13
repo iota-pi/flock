@@ -1,8 +1,4 @@
-import {
-  classifySyncError,
-  TRANSIENT_VAULT_ERROR_SUBSTRINGS,
-  isRequestFailure,
-} from './errorClassifier'
+import { classifySyncError, isRequestFailure } from './errorClassifier'
 import { AbortError } from './abort'
 import { MissingKeyError } from '../worker/utils/decryptWithKeyResolution'
 import { StaleKeyringError, VaultNotInitializedError } from '../keys/Keyring'
@@ -16,7 +12,7 @@ function trpcError(code: string, httpStatus: number, message: string = code) {
 }
 
 /** A failed fetch, as `httpBatchLink` turns it into a `TRPCClientError` */
-function trpcFetchError(cause: unknown) {
+function trpcFetchError(cause: Error) {
   return TRPCClientError.from(cause)
 }
 
@@ -87,7 +83,7 @@ describe('real errors from each source', () => {
     it.each([
       ['a locked vault', new VaultNotInitializedError(), ['isTransientVault']],
       ['a skipped key wait', new MissingKeyError('2', 'Key version 2 missing and wait skipped'), ['isMissingKey']],
-      ['a key wait that timed out', new MissingKeyError('2', 'Timed out waiting for key version 2'), ['isNetwork', 'isMissingKey', 'requestFailure']],
+      ['a key wait that timed out', new MissingKeyError('2', 'Timed out waiting for key version 2'), ['isMissingKey']],
       ['a key not in the keyring', new Error('Vault key version 3 not found in keyring'), []],
       ['a stale keyring', new StaleKeyringError('2'), []],
       ['no session token', new AuthError(), ['isAuth', 'requestFailure']],
@@ -97,8 +93,8 @@ describe('real errors from each source', () => {
         named('NetworkError', 'Timed out waiting for the main thread to refresh the session'),
         ['isNetwork', 'requestFailure'],
       ],
-      ['an index lock timeout', new Error('Index lock request timed out after 10000ms'), ['isNetwork', 'requestFailure']],
-      ['a stopped worker', new Error('SyncWorker not initialized. Call initRepo first.'), ['isTransientVault']],
+      ['an index lock timeout', new Error('Index lock request timed out after 10000ms'), []],
+      ['a stopped worker', new Error('SyncWorker not initialized. Call initRepo first.'), []],
       ['a cancelled run', new AbortError('Sync stopped'), ['isAbort', 'isNetwork', 'requestFailure']],
       [
         'a locked vault under a wrapper',
@@ -113,7 +109,6 @@ describe('real errors from each source', () => {
 
 const isNetworkError = (error: unknown) => classifySyncError(error).isNetwork
 const isServerError = (error: unknown) => classifySyncError(error).isServerError
-const isTransientVaultError = (error: unknown) => classifySyncError(error).isTransientVault
 
 describe('classifySyncError', () => {
   describe('null, undefined, and non-error inputs', () => {
@@ -301,12 +296,10 @@ describe('classifySyncError', () => {
       expect(classifySyncError(err).isTransientVault).toBe(true)
     })
 
-    it('identifies substrings in error message and string primitive', () => {
-      for (const substring of TRANSIENT_VAULT_ERROR_SUBSTRINGS) {
-        expect(classifySyncError(new Error(`Prefix ${substring.toUpperCase()} suffix`)).isTransientVault).toBe(true)
-        expect(classifySyncError(`Raw string containing ${substring}`).isTransientVault).toBe(true)
-        expect(classifySyncError({ message: `Object with ${substring}` }).isTransientVault).toBe(true)
-      }
+    it('ignores messages that only mention a locked or uninitialised vault', () => {
+      expect(classifySyncError(new Error('Vault is locked')).isTransientVault).toBe(false)
+      expect(classifySyncError('VaultNotInitializedError').isTransientVault).toBe(false)
+      expect(classifySyncError({ message: 'SyncBridge not initialized' }).isTransientVault).toBe(false)
     })
 
     it('identifies transient vault error in nested cause', () => {
@@ -439,6 +432,13 @@ describe('convenience error predicate helpers', () => {
       expect(isNetworkError(new Error('Validation failed'))).toBe(false)
     })
 
+    it("ignores the engine's own timeouts and messages that only mention the network", () => {
+      expect(isNetworkError(new Error('Sync worker shutdown timed out'))).toBe(false)
+      expect(isNetworkError(new Error('Heartbeat timeout'))).toBe(false)
+      expect(isNetworkError(new Error('Re-encryption aborted: network error (x)'))).toBe(false)
+      expect(isNetworkError(new Error('offline'))).toBe(false)
+    })
+
     it('detects standard fetch and network error messages', () => {
       expect(isNetworkError(new TypeError('Failed to fetch'))).toBe(true)
       expect(isNetworkError(new Error('NetworkError when attempting to fetch resource.'))).toBe(true)
@@ -446,7 +446,7 @@ describe('convenience error predicate helpers', () => {
       expect(isNetworkError(new Error('The Internet connection appears to be offline.'))).toBe(true)
       expect(isNetworkError(new Error('TypeError: fetch failed'))).toBe(true)
       expect(isNetworkError(new Error('Load failed'))).toBe(true)
-      expect(isNetworkError(new Error('network error'))).toBe(true)
+      expect(isNetworkError(new TypeError('The request timed out.'))).toBe(true)
       expect(isNetworkError(new Error('socket hang up'))).toBe(true)
       expect(isNetworkError(new Error('net::ERR_INTERNET_DISCONNECTED'))).toBe(true)
     })
@@ -582,52 +582,7 @@ describe('convenience error predicate helpers', () => {
       expect(isServerError(nestedError)).toBe(true)
     })
   })
-
-  describe('isTransientVaultError', () => {
-    it('returns false for falsy values', () => {
-      expect(isTransientVaultError(null)).toBe(false)
-      expect(isTransientVaultError(undefined)).toBe(false)
-      expect(isTransientVaultError('')).toBe(false)
-    })
-
-    it('returns true for VaultNotInitializedError instance or error with that name', () => {
-      expect(isTransientVaultError(new VaultNotInitializedError())).toBe(true)
-      const err = new Error('Some message')
-      err.name = 'VaultNotInitializedError'
-      expect(isTransientVaultError(err)).toBe(true)
-
-      const duckTypedErr = { name: 'VaultNotInitializedError' }
-      expect(isTransientVaultError(duckTypedErr)).toBe(true)
-    })
-
-    it('returns true for each substring in TRANSIENT_VAULT_ERROR_SUBSTRINGS', () => {
-      for (const substring of TRANSIENT_VAULT_ERROR_SUBSTRINGS) {
-        expect(isTransientVaultError(new Error(`Prefix ${substring.toUpperCase()} suffix`))).toBe(true)
-        expect(isTransientVaultError(`Raw string containing ${substring}`)).toBe(true)
-        expect(isTransientVaultError({ message: `Object with ${substring}` })).toBe(true)
-      }
-    })
-
-    it('returns true for wrapped errors with cause', () => {
-      const rootErr = new Error('Vault is locked')
-      const wrappedErr = new Error('Snapshot preparation failed', { cause: rootErr })
-      expect(isTransientVaultError(wrappedErr)).toBe(true)
-
-      const deepWrappedErr = new Error('Outer error', {
-        cause: new Error('Mid error', { cause: new VaultNotInitializedError() }),
-      })
-      expect(isTransientVaultError(deepWrappedErr)).toBe(true)
-    })
-
-    it('returns false for non-transient errors', () => {
-      expect(isTransientVaultError(new Error('Corrupt block detected'))).toBe(false)
-      expect(isTransientVaultError(new Error('Permission denied'))).toBe(false)
-      expect(isTransientVaultError('Unexpected EOF')).toBe(false)
-      expect(isTransientVaultError({ message: 'Network timeout' })).toBe(false)
-    })
-  })
 })
-
 
 describe('isRequestFailure', () => {
   it.each([

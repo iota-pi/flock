@@ -6,6 +6,7 @@ import { SYNC_TIMEOUTS } from '../shared/syncConfig'
 import { SyncSessionState } from './SyncSessionState'
 import { type ItemId, MAX_ITEM_SIZE_KB } from '@vault/shared'
 import { AuthError, SyncApiClient } from './SyncApiClient'
+import { VaultNotInitializedError } from '../keys/Keyring'
 import { RecoveryManager } from './RecoveryManager'
 import { getApiAuthToken, setApiAuthToken } from '../keys/runtime'
 import { createMemoryItemRecords, createMockKeyProvider, createMockVault, docLookupFromRepo, noLogCoverage, spyOnVaultTrpc } from './__test__/testUtils'
@@ -1054,7 +1055,7 @@ describe('SnapshotPusher', () => {
 
         // Run 6 push attempts
         for (let i = 0; i < 6; i += 1) {
-          vi.mocked(vault.encryptBytes).mockRejectedValueOnce(new Error('Vault is locked'))
+          vi.mocked(vault.encryptBytes).mockRejectedValueOnce(new VaultNotInitializedError())
           await uploadNow()
         }
 
@@ -1106,15 +1107,15 @@ describe('SnapshotPusher', () => {
         )
       })
 
-      it('does not increment failures or drop items on transient vault errors (e.g. Vault is locked)', async () => {
+      it('does not increment failures or drop items on transient vault errors (a locked vault)', async () => {
         const { encryptBytes } = vault
-        vi.mocked(encryptBytes).mockRejectedValueOnce(new Error('Vault is locked'))
+        vi.mocked(encryptBytes).mockRejectedValueOnce(new VaultNotInitializedError())
 
         tracker.markItemDirty('item-1' as ItemId)
 
         // Run 6 push attempts while vault is locked
         for (let i = 0; i < 6; i += 1) {
-          vi.mocked(encryptBytes).mockRejectedValueOnce(new Error('Vault is locked'))
+          vi.mocked(encryptBytes).mockRejectedValueOnce(new VaultNotInitializedError())
           await uploadNow()
         }
 

@@ -14,18 +14,19 @@ export interface ClassifiedError {
   kver?: string
 }
 
-export const TRANSIENT_VAULT_ERROR_SUBSTRINGS = [
-  'vault is locked',
-  'vaultnotinitializederror',
-  'not initialized',
-  'active key not found',
-] as const
+/*
+ * The engine's own errors are matched by name, which each class sets in its constructor. Messages are matched only for errors from
+ * `fetch` and the browser, whose wording is all they have, so an engine error that happens to say
+ * "timed out" isn't mistaken for an outage.
+ */
 
 const NETWORK_ERROR_NAMES = new Set([
   'NetworkError',
   'FetchError',
   'AbortError',
   'TimeoutError',
+  // `withRequestTimeout`'s error for a request that stalled
+  'RequestTimeoutError',
 ])
 
 const NETWORK_HTTP_STATUSES = new Set([502, 503, 504, 408, 429])
@@ -40,12 +41,13 @@ const NETWORK_ERROR_CODES = new Set([
   'NETWORK_ERROR',
 ])
 
+/** What `fetch` rejects with when the request never got an answer, in each browser and in Node */
 const NETWORK_ERROR_SUBSTRINGS = [
   'failed to fetch',
   'networkerror',
-  'network error',
   'the network connection was lost',
   'the internet connection appears to be offline',
+  'the request timed out',
   'load failed',
   'fetch failed',
   'net::err',
@@ -57,9 +59,6 @@ const NETWORK_ERROR_SUBSTRINGS = [
   'connection refused',
   'connection reset',
   'connection timed out',
-  'timed out',
-  'timeout',
-  'offline',
   'gateway timeout',
   'bad gateway',
 ] as const
@@ -250,10 +249,7 @@ export function classifySyncError(error: unknown): ClassifiedError {
 
     // 5. Transient Vault
     if (!isTransientVault) {
-      if (
-        currentName === 'VaultNotInitializedError' ||
-        (currentMessage && TRANSIENT_VAULT_ERROR_SUBSTRINGS.some(sub => currentMessage.includes(sub)))
-      ) {
+      if (currentName === 'VaultNotInitializedError') {
         isTransientVault = true
       }
     }

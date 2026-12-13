@@ -6,7 +6,6 @@ import {
   SnapshotBuilder,
   toTombstoneSnapshot,
 } from './SnapshotBuilder'
-import { classifySyncError, TRANSIENT_VAULT_ERROR_SUBSTRINGS } from '../utils/errorClassifier'
 import { VaultNotInitializedError } from '../keys/Keyring'
 import { createMockKeyProvider, createMockVault, noLogCoverage } from './__test__/testUtils'
 import { spyOnExports } from '../../test/moduleMocks'
@@ -167,13 +166,9 @@ describe('SnapshotBuilder', () => {
     expect(syncState.isCovered).not.toHaveBeenCalled()
   })
 
-  it('returns not-ready if encryptBytes throws VaultNotInitializedError or Vault is locked', async () => {
+  it('returns not-ready if encryptBytes throws VaultNotInitializedError', async () => {
     mockEncryptBytes.mockRejectedValueOnce(new VaultNotInitializedError())
-    let result = await builder.build('item-1' as ItemId)
-    expect(result).toEqual({ type: 'not-ready' })
-
-    mockEncryptBytes.mockRejectedValueOnce(new Error('Vault is locked'))
-    result = await builder.build('item-1' as ItemId)
+    const result = await builder.build('item-1' as ItemId)
     expect(result).toEqual({ type: 'not-ready' })
   })
 
@@ -184,36 +179,6 @@ describe('SnapshotBuilder', () => {
       type: 'error',
       reason: 'Non-transient encryption error',
     })
-  })
-})
-
-describe('classifySyncError isTransientVault', () => {
-  const isTransientVaultError = (error: unknown) => classifySyncError(error).isTransientVault
-
-  it('returns false for falsy values', () => {
-    expect(isTransientVaultError(null)).toBe(false)
-    expect(isTransientVaultError(undefined)).toBe(false)
-    expect(isTransientVaultError('')).toBe(false)
-  })
-
-  it('returns true for VaultNotInitializedError instance or error with that name', () => {
-    expect(isTransientVaultError(new VaultNotInitializedError())).toBe(true)
-    const err = new Error('Some message')
-    err.name = 'VaultNotInitializedError'
-    expect(isTransientVaultError(err)).toBe(true)
-  })
-
-  it('returns true for each substring in TRANSIENT_VAULT_ERROR_SUBSTRINGS', () => {
-    for (const substring of TRANSIENT_VAULT_ERROR_SUBSTRINGS) {
-      expect(isTransientVaultError(new Error(`Prefix ${substring.toUpperCase()} suffix`))).toBe(true)
-      expect(isTransientVaultError(`Raw string containing ${substring}`)).toBe(true)
-    }
-  })
-
-  it('returns false for non-transient errors', () => {
-    expect(isTransientVaultError(new Error('Corrupt block detected'))).toBe(false)
-    expect(isTransientVaultError(new Error('Permission denied'))).toBe(false)
-    expect(isTransientVaultError('Unexpected EOF')).toBe(false)
   })
 })
 

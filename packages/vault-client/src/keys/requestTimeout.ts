@@ -9,7 +9,7 @@ const NULL_BODY_STATUSES = new Set([101, 103, 204, 205, 304])
 
 export class RequestTimeoutError extends Error {
   constructor(timeoutMs: number) {
-    // "Network error" so the sync error classifier and Sentry filters treat it as one
+    // "Network error" so Sentry's filters treat it as one. The sync error classifier goes by its name.
     super(`Network error: no response after ${Math.round(timeoutMs / 1000)}s`)
     this.name = 'RequestTimeoutError'
   }
