@@ -14,9 +14,9 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
-    "@aws-sdk/client-dynamodb": "3.1179.0",
-    "@aws-sdk/lib-dynamodb": "3.1179.0",
-    "@trpc/server": "^11.32.2",
+    "@aws-sdk/client-dynamodb": "3.1185.0",
+    "@aws-sdk/lib-dynamodb": "3.1185.0",
+    "@trpc/server": "^11.36.5",
     "@vault/shared": "workspace:*",
     "zod": "^4.6.7"
   },
