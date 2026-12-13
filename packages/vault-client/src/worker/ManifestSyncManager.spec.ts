@@ -867,13 +867,14 @@ describe('ManifestSyncManager', () => {
 
       mockListItemIds.mockResolvedValue([])
       mockFetchManifest.mockResolvedValue({
-        manifest: [{ itemId: 'item-undecryptable' }],
+        manifest: [{ itemId: 'item-undecryptable', version: 3 }],
       })
 
       mockFetchSnapshotsByIds.mockResolvedValue({
         items: [
           {
             item: 'item-undecryptable',
+            version: 3,
             snapshot: { iv: 'bad-iv', cipher: 'bad-cipher' },
           },
         ],
@@ -887,7 +888,7 @@ describe('ManifestSyncManager', () => {
       expect(onDecryptionFailure).toHaveBeenCalledWith(
         'item-undecryptable',
         expect.any(Error),
-        undefined,
+        3,
       )
       // The version MUST NOT be recorded, which would stop the item being fetched again
       expect(depsObj.itemSyncState.importBaseVersions).not.toHaveBeenCalled()
@@ -1415,6 +1416,7 @@ describe('ManifestSyncManager', () => {
         items: [
           {
             item: 'item-clean',
+            version: 2,
             snapshot: { iv: 'iv', cipher: 'c' },
           },
         ],

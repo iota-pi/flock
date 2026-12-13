@@ -6,7 +6,7 @@ import type { SnapshotSchedule } from './SnapshotSchedule'
 import type { CryptoResult } from '../keys/crypto'
 import type { KeyProvider } from '../keys/Keyring'
 import { decryptWithKeyResolution } from './utils/decryptWithKeyResolution'
-import type { FetchedItem, ItemId, ManifestEntry } from '@vault/shared'
+import type { FetchedItem, ItemId } from '@vault/shared'
 import type { SyncApiClient } from './SyncApiClient'
 import type { StoreItemsOptions } from './ItemOperations'
 import { checkAlive, isAbortError } from '../utils/abort'
@@ -37,11 +37,15 @@ export type HydrateItemResult =
   | {
     status: 'decryption_failure'
     itemId: ItemId
+    /** The version of the snapshot that failed */
+    serverVersion: number
     error: Error
   }
   | {
     status: 'error'
     itemId: ItemId
+    /** The version of the snapshot that failed */
+    serverVersion: number
     error: unknown
   }
   | {
@@ -60,7 +64,6 @@ export type HydrateItemResult =
 
 interface FetchAndHydrateParams {
   missingIds: ItemId[]
-  manifest: ManifestEntry[]
   knownSet: Set<ItemId>
   tombstoneSet: Set<ItemId>
 }
@@ -76,7 +79,7 @@ export interface ManifestHydratorDeps {
   snapshotSchedule: Pick<SnapshotSchedule, 'markItemDirty'>
   keys: KeyProvider
   storeItems: (items: VaultDoc[], options?: StoreItemsOptions) => Promise<void>
-  /** `serverVersion` is the manifest version of the snapshot that failed, when known */
+  /** `serverVersion` is the version of the snapshot that failed */
   onDecryptionFailure?: (itemId: ItemId, error: unknown, serverVersion?: number) => void
   /** Called with a merged snapshot's heads once the doc is stored, so the server heads never get ahead of storage */
   onItemSnapshotHydrated?: (itemId: ItemId, heads: string[]) => void
@@ -131,7 +134,6 @@ export class ManifestHydrator {
     ])
     const { settled } = await this.fetchAndHydrateRemoteItems({
       missingIds: itemIds,
-      manifest: [],
       knownSet: new Set(knownItemIds),
       tombstoneSet: new Set(tombstoneItemIds),
     }, signal)
@@ -201,7 +203,6 @@ export class ManifestHydrator {
     let hasMigrationRequired = false
 
     const hydrationConcurrency = this.deps.hydrationConcurrency ?? SYNC_BATCH_SIZES.hydrationConcurrency
-    const manifestById = new Map(params.manifest.map(entry => [entry.itemId, entry]))
 
     const results = await mapWithConcurrency(
       fetchedItems,
@@ -211,7 +212,6 @@ export class ManifestHydrator {
         checkAlive(signal, () => this.isAlive())
         return this.hydrateRemoteItem(
           item,
-          manifestById,
           params.knownSet,
           params.tombstoneSet,
         )
@@ -244,7 +244,7 @@ export class ManifestHydrator {
           log.warn(
             `Item ${result.itemId} could not be decrypted; quarantining to manual recovery`,
           )
-          this.deps.onDecryptionFailure?.(result.itemId, result.error, manifestById.get(result.itemId)?.version)
+          this.deps.onDecryptionFailure?.(result.itemId, result.error, result.serverVersion)
           break
         case 'error': {
           hasHydrationFailures = true
@@ -255,7 +255,7 @@ export class ManifestHydrator {
           const errors = (this.consecutiveErrors.get(result.itemId) ?? 0) + 1
           if (errors >= REPEATED_ERROR_LIMIT) {
             this.consecutiveErrors.delete(result.itemId)
-            this.deps.onRepeatedHydrationError?.(result.itemId, result.error, manifestById.get(result.itemId)?.version)
+            this.deps.onRepeatedHydrationError?.(result.itemId, result.error, result.serverVersion)
           } else {
             this.consecutiveErrors.set(result.itemId, errors)
           }
@@ -331,15 +331,13 @@ export class ManifestHydrator {
 
   async hydrateRemoteItem(
     item: FetchedItem,
-    manifestById: ReadonlyMap<ItemId, ManifestEntry>,
     knownSet: Set<ItemId>,
     tombstoneSet: Set<ItemId> = new Set(),
   ): Promise<HydrateItemResult> {
     const itemId = item.item as ItemId
+    // The row's own version: the manifest may be older than the record this fetch read (rule 8)
+    const serverVersion = item.version ?? 1
     try {
-      const manifestEntry = manifestById.get(itemId)
-      const serverVersion = manifestEntry?.version ?? item.version ?? 1
-
       if (item.metadata?.deleted === true) {
         return {
           status: 'success',
@@ -365,6 +363,7 @@ export class ManifestHydrator {
         return {
           status: 'decryption_failure',
           itemId,
+          serverVersion,
           error: new Error('Failed to decrypt snapshot binary'),
         }
       }
@@ -386,12 +385,14 @@ export class ManifestHydrator {
       return {
         status: 'decryption_failure',
         itemId,
+        serverVersion,
         error: new Error('Item has no snapshot and no legacy payload the app could decode'),
       }
     } catch (error) {
       return {
         status: 'error',
         itemId,
+        serverVersion,
         error,
       }
     }
