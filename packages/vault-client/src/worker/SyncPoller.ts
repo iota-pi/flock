@@ -50,7 +50,7 @@ export class SyncPoller {
     if (!this.isOperational) return 'no-poll'
 
     try {
-      this.deps.puller.askCatchUpIfBehind(Date.now())
+      this.deps.puller.askCatchUpIfBehind()
       await this.deps.runManifestPhase('beforeRead', signal)
 
       if (!await this.deps.outbox.pushPending(signal)) {

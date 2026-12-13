@@ -382,6 +382,16 @@ describe('SyncLogPuller', () => {
       expect(fresh.needsCatchUpManifest(NOW + SYNC_TIMEOUTS.logCatchUpAge + 1)).toBe(true)
     })
 
+    it('goes by the server clock from the last page, however far off the device clock is', async () => {
+      // NOW is decades before this device's clock
+      await puller.process(page([]))
+
+      expect(puller.serverNow).toBeCloseTo(NOW, -3)
+      expect(puller.isCaughtUp).toBe(true)
+      expect(puller.askCatchUpIfBehind()).toBe(false)
+      expect(manifest.open).toEqual([])
+    })
+
     it('needs one when the last finished pull is older than the catch-up age', () => {
       expect(puller.needsCatchUpManifest(NOW)).toBe(false)
       expect(puller.needsCatchUpManifest(NOW - 1000 + SYNC_TIMEOUTS.logCatchUpAge + 1)).toBe(true)

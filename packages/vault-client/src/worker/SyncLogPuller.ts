@@ -78,6 +78,12 @@ export class SyncLogPuller {
   private readonly unflushedItems = new Set<ItemId>()
   /** Saves run one at a time, so a slow flush can't let an older cursor overwrite a newer one */
   private readonly saveMutex = new AsyncMutex()
+  /**
+   * How far the server's clock is ahead of this device's, from the last page of the log, or null
+   * until a page has come. `lastPullAt` is the server's time, so catch-up must compare it with the
+   * server's clock: a device clock days fast would otherwise never count as caught up.
+   */
+  private serverClockOffset: number | null = null
   /** Settles whenever the position or state changes, which may end a wait for catching up */
   private changed = Promise.withResolvers<void>()
 
@@ -186,7 +192,16 @@ export class SyncLogPuller {
    * snapshot it uploads could replace one that holds more.
    */
   get isCaughtUp(): boolean {
-    return !this.needsCatchUpManifest(Date.now())
+    return !this.needsCatchUpManifest(this.serverNow)
+  }
+
+  /** The server's clock as this device last saw it, or this device's clock until a page of the log has come */
+  get serverNow(): number {
+    return Date.now() + (this.serverClockOffset ?? 0)
+  }
+
+  private observeServerClock(serverNow: number): void {
+    this.serverClockOffset = serverNow - Date.now()
   }
 
   /** Resolves once the device has caught up (see `isCaughtUp`), or rejects if `signal` aborts first */
@@ -222,8 +237,11 @@ export class SyncLogPuller {
     return this.recoveryAsk?.isOpen ?? false
   }
 
-  /** Asks for catch-up's manifest sync if this device needs one before reading the log, and returns whether it does */
-  askCatchUpIfBehind(now: number): boolean {
+  /**
+   * Asks for catch-up's manifest sync if this device needs one before reading the log, and returns
+   * whether it does. `now` defaults to the server's clock as last seen (`serverNow`).
+   */
+  askCatchUpIfBehind(now: number = this.serverNow): boolean {
     if (!this.needsCatchUpManifest(now)) return false
     if (!this.isCatchUpAsked) {
       this.catchUpAsk = this.deps.askManifest({
@@ -242,6 +260,7 @@ export class SyncLogPuller {
    * returns whether it did. Catch-up's manifest sync runs, and then the log is read again at once.
    */
   dropPageIfBehind(page: LogPage): boolean {
+    this.observeServerClock(page.serverNow)
     if (!this.askCatchUpIfBehind(page.serverNow)) return false
     this.dispatch({ type: 'pageDropped' })
     return true
@@ -263,6 +282,7 @@ export class SyncLogPuller {
    */
   async process(page: LogPage): Promise<void> {
     if (this.deps.session.isShutdown) return
+    this.observeServerClock(page.serverNow)
     const entries = [...page.entries].sort((a, b) => a.seq - b.seq)
     const appliedItems = new Set<ItemId>()
     const context: PageContext = { timedOutKeys: new Set<string>() }

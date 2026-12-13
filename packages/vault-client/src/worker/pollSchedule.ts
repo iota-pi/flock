@@ -93,6 +93,11 @@ export interface PollContext {
   isOperational: boolean
   cadence: PollCadence
   snapshotDueAt: number | undefined
+  /**
+   * The device has caught up (`SyncLogPuller.isCaughtUp`). Until then a poll uploads no snapshots,
+   * so due ones don't bring polls forward: a poll that can't upload them would run again at once.
+   */
+  isCaughtUp: boolean
   /** When the poll's manifest phase next has work */
   manifestDueAt: number | undefined
   /** Returns [0, 1), for jitter and for picking intervals from a range */
@@ -132,7 +137,7 @@ function dueDelay(dueAt: number | undefined, ctx: PollContext): number | undefin
 }
 
 function snapshotDueDelay(ctx: PollContext): number | undefined {
-  return dueDelay(ctx.snapshotDueAt, ctx)
+  return ctx.isCaughtUp ? dueDelay(ctx.snapshotDueAt, ctx) : undefined
 }
 
 /** A flush to honour once polling starts, from the phase before it */
