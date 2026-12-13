@@ -190,7 +190,7 @@ beforeEach(() => {
     putSnapshots: (...args: any[]) => withSnapshotResults(args[0], mockPutSnapshots(...args)),
   })
   spyOnExports(manualRecoveryStoreModule, {
-    upsertManualRecoveryEntry: vi.fn().mockResolvedValue({ id: 'mock-entry' }),
+    upsertManualRecoveryEntry: vi.fn().mockResolvedValue({ entry: { id: 'mock-entry' }, changed: true }),
   })
   spyOnExports(docStoreModule, {
     normalizeItemSnapshot: vi.fn().mockReturnValue({

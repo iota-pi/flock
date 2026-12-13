@@ -263,6 +263,22 @@ export async function readManualRecoveryCount(accountId: string): Promise<number
   return storage.length()
 }
 
+function sameDetail(left: ManualRecoveryDetail, right: ManualRecoveryDetail): boolean {
+  // Both come from `sanitizeManualRecoveryDetail`, which builds their keys in the same order
+  return JSON.stringify(left) === JSON.stringify(right)
+}
+
+export interface UpsertManualRecoveryResult {
+  entry: ManualRecoveryEntry
+  /** False when the store already held this entry, so nothing was written */
+  changed: boolean
+}
+
+/**
+ * Records an item's quarantine, keeping the stronger kind and the newest failed server version. Failures
+ * are reported again on every poll, so a report that changes nothing (same kind, detail and failed
+ * version) writes nothing and leaves the entry's `createdAt` alone.
+ */
 export async function upsertManualRecoveryEntry(
   accountId: string,
   input: {
@@ -271,7 +287,7 @@ export async function upsertManualRecoveryEntry(
     kind: ManualRecoveryKind
     serverVersion?: number
   }
-): Promise<ManualRecoveryEntry> {
+): Promise<UpsertManualRecoveryResult> {
   if (!accountId) throw new Error('accountId is required')
   const storage = getManualRecoveryStorage(accountId)
   return entryMutex.runExclusive(entryLockKey(accountId, input.itemId), async () => {
@@ -280,14 +296,23 @@ export async function upsertManualRecoveryEntry(
     const serverVersion = maxDefined(input.serverVersion, existing?.serverVersion)
     // A weaker quarantine must not replace a stronger one (e.g. oversized)
     if (existing && kindRank(input.kind) < kindRank(existing.kind)) {
-      if (serverVersion === existing.serverVersion) return existing
+      if (serverVersion === existing.serverVersion) return { entry: existing, changed: false }
       const updated: ManualRecoveryEntry = { ...existing, serverVersion }
       await runStorageOperation(() => storage.setItem(updated.id, toPersisted(updated)))
-      return updated
+      return { entry: updated, changed: true }
     }
 
     // Sanitised here too, since callers' types don't stop a detail built from untyped data
     const detail = sanitizeManualRecoveryDetail(input.detail)
+    if (
+      existing
+      && existing.kind === input.kind
+      && existing.serverVersion === serverVersion
+      && sameDetail(existing.detail, detail)
+    ) {
+      return { entry: existing, changed: false }
+    }
+
     const entry: ManualRecoveryEntry = {
       id: input.itemId,
       itemId: input.itemId,
@@ -298,7 +323,7 @@ export async function upsertManualRecoveryEntry(
       ...(serverVersion !== undefined ? { serverVersion } : {}),
     }
     await runStorageOperation(() => storage.setItem(entry.id, toPersisted(entry)))
-    return entry
+    return { entry, changed: true }
   })
 }
 

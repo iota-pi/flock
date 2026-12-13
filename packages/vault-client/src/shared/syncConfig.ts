@@ -18,8 +18,6 @@ export const SYNC_TIMEOUTS = {
   hydrationKeyWait: 3000,
   /** Timeout for the main thread to answer a session token refresh request */
   tokenRefresh: 10_000,
-  /** How long after a decryption failure is reported for an item before it is reported again */
-  recoveryCooldown: 60_000,
   /** Timeout for deleting IndexedDB databases during account data wipe */
   localDataCleanup: 5000,
   /** Least interval between polls while the user is active (`activityWindow`) in the visible tab */

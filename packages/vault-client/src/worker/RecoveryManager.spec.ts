@@ -39,7 +39,7 @@ describe('RecoveryManager', () => {
     mockRemoveManualRecoveryEntryById.mockResolvedValue(undefined)
     mockRemoveManualRecoveryEntryByItemId.mockResolvedValue(undefined)
     mockRemoveManualRecoveryEntryIfMatches.mockResolvedValue(true)
-    mockUpsertManualRecoveryEntry.mockResolvedValue(undefined)
+    mockUpsertManualRecoveryEntry.mockResolvedValue({ entry: {}, changed: true })
 
     recoveryManager = new RecoveryManager({
       accountId: 'account-123',
@@ -66,7 +66,7 @@ describe('RecoveryManager', () => {
       expect(recoveryManager['isInFlight']('item-1' as ItemId)).toBe(false)
     })
 
-    it('records a repeat at once, since only decryption reports have a cooldown', async () => {
+    it('records a repeat at once, leaving the store to skip a write that changes nothing', async () => {
       await recoveryManager.quarantine('item-1' as ItemId, 'snapshotFailure', { code: 'unspecified' })
       await recoveryManager.quarantine('item-1' as ItemId, 'snapshotFailure', { code: 'unspecified' })
 
@@ -94,7 +94,9 @@ describe('RecoveryManager', () => {
     it('records a different kind that arrives while another is in flight for the item', async () => {
       const consoleSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
       let finishFirst!: () => void
-      mockUpsertManualRecoveryEntry.mockImplementationOnce(() => new Promise<void>(resolve => { finishFirst = resolve }))
+      mockUpsertManualRecoveryEntry.mockImplementationOnce(() => new Promise(resolve => {
+        finishFirst = () => resolve({ entry: {}, changed: true })
+      }))
 
       const first = recoveryManager.quarantine('item-1' as ItemId, 'missingChanges', { code: 'waitingForChanges' })
       await recoveryManager.reportDecryptionFailure('item-1' as ItemId, 'snapshotDecryption', new Error('bad'))
@@ -109,13 +111,23 @@ describe('RecoveryManager', () => {
       consoleSpy.mockRestore()
     })
 
-    it('records a different kind during another kind\'s cooldown', async () => {
+    it('records a different kind just after another kind', async () => {
       const consoleSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
       await recoveryManager.reportDecryptionFailure('item-1' as ItemId, 'pullDecryption', new Error('bad'))
       await recoveryManager.reportDecryptionFailure('item-1' as ItemId, 'snapshotDecryption', new Error('bad'))
 
       expect(mockUpsertManualRecoveryEntry).toHaveBeenCalledTimes(2)
       consoleSpy.mockRestore()
+    })
+
+    it('does not announce a report that changed nothing', async () => {
+      mockUpsertManualRecoveryEntry.mockResolvedValueOnce({ entry: {}, changed: false })
+
+      await recoveryManager.quarantine('item-1' as ItemId, 'snapshotFailure', { code: 'unspecified' })
+
+      expect(mockUpsertManualRecoveryEntry).toHaveBeenCalledTimes(1)
+      expect(mockReadManualRecoveryEntries).not.toHaveBeenCalled()
+      expect(onEventMock).not.toHaveBeenCalled()
     })
 
     it('clears in-flight flag even if upsert throws', async () => {
@@ -132,15 +144,13 @@ describe('RecoveryManager', () => {
   })
 
   describe('unquarantine', () => {
-    it('removes entry, clears cooldown and in-flight, and emits recoveryItemsChanged', async () => {
-      recoveryManager['startDecryptionCooldown']('item-1' as ItemId, 'pullDecryption')
+    it('removes entry, clears in-flight, and emits recoveryItemsChanged', async () => {
       recoveryManager['setInFlight']('item-1' as ItemId, 'snapshotFailure', true)
       mockReadManualRecoveryEntries.mockResolvedValue([])
 
       await recoveryManager.unquarantine('item-1' as ItemId)
 
       expect(mockRemoveManualRecoveryEntryByItemId).toHaveBeenCalledWith('account-123', 'item-1')
-      expect(recoveryManager['isDecryptionCoolingDown']('item-1' as ItemId, 'pullDecryption')).toBe(false)
       expect(recoveryManager['isInFlight']('item-1' as ItemId)).toBe(false)
       expect(onEventMock).toHaveBeenCalledWith({
         type: 'recoveryItemsChanged',
@@ -172,19 +182,16 @@ describe('RecoveryManager', () => {
       expect(onEventMock).toHaveBeenCalledTimes(1)
     })
 
-    it('clears cooldown and in-flight only for removed ids', async () => {
+    it('clears in-flight only for removed ids', async () => {
       mockReadManualRecoveryCount.mockResolvedValue(2)
       mockRemoveManualRecoveryEntryIfMatches.mockImplementation(async (_acc: string, id: string) => id === 'item-1')
       for (const id of ['item-1', 'item-2'] as ItemId[]) {
-        recoveryManager['startDecryptionCooldown'](id, 'pullDecryption')
         recoveryManager['setInFlight'](id, 'snapshotFailure', true)
       }
 
       await recoveryManager.resolveQuarantines(['item-1', 'item-2'] as ItemId[], kinds)
 
-      expect(recoveryManager['isDecryptionCoolingDown']('item-1' as ItemId, 'pullDecryption')).toBe(false)
       expect(recoveryManager['isInFlight']('item-1' as ItemId)).toBe(false)
-      expect(recoveryManager['isDecryptionCoolingDown']('item-2' as ItemId, 'pullDecryption')).toBe(true)
       expect(recoveryManager['isInFlight']('item-2' as ItemId)).toBe(true)
     })
 
@@ -231,14 +238,12 @@ describe('RecoveryManager', () => {
   })
 
   describe('resetRecoveryState', () => {
-    it('clears in-flight and cooldown state', () => {
+    it('clears in-flight state', () => {
       recoveryManager['setInFlight']('item-1' as ItemId, 'snapshotFailure', true)
-      recoveryManager['startDecryptionCooldown']('item-1' as ItemId, 'pullDecryption')
 
       recoveryManager.resetRecoveryState()
 
       expect(recoveryManager['isInFlight']('item-1' as ItemId)).toBe(false)
-      expect(recoveryManager['isDecryptionCoolingDown']('item-1' as ItemId, 'pullDecryption')).toBe(false)
     })
   })
 
@@ -288,25 +293,21 @@ describe('RecoveryManager', () => {
       consoleSpy.mockRestore()
     })
 
-    it('suppresses duplicate recovery triggers while in-flight or on cooldown', async () => {
-      vi.useFakeTimers()
+    it('announces a repeated report only when the store changed the entry', async () => {
       const consoleSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
+      mockUpsertManualRecoveryEntry
+        .mockResolvedValueOnce({ entry: {}, changed: true })
+        .mockResolvedValueOnce({ entry: {}, changed: false })
+        .mockResolvedValueOnce({ entry: {}, changed: true })
 
-      await recoveryManager.reportDecryptionFailure('item-1' as ItemId, 'pullDecryption', new Error('fail 1'))
-      expect(mockUpsertManualRecoveryEntry).toHaveBeenCalledTimes(1)
+      await recoveryManager.reportDecryptionFailure('item-1' as ItemId, 'snapshotDecryption', new Error('fail 1'), { serverVersion: 3 })
+      await recoveryManager.reportDecryptionFailure('item-1' as ItemId, 'snapshotDecryption', new Error('fail 2'), { serverVersion: 3 })
+      // A newer failed version is passed straight on, with no cooldown to hold it back
+      await recoveryManager.reportDecryptionFailure('item-1' as ItemId, 'snapshotDecryption', new Error('fail 3'), { serverVersion: 4 })
 
-      // Immediate second call should be blocked by cooldown
-      await recoveryManager.reportDecryptionFailure('item-1' as ItemId, 'pullDecryption', new Error('fail 2'))
-      expect(mockUpsertManualRecoveryEntry).toHaveBeenCalledTimes(1)
-
-      // Advance past 60s cooldown
-      vi.advanceTimersByTime(61 * 1000)
-
-      await recoveryManager.reportDecryptionFailure('item-1' as ItemId, 'pullDecryption', new Error('fail 3'))
-      expect(mockUpsertManualRecoveryEntry).toHaveBeenCalledTimes(2)
-
+      expect(mockUpsertManualRecoveryEntry.mock.calls.map(([, input]) => input.serverVersion)).toEqual([3, 3, 4])
+      expect(onEventMock).toHaveBeenCalledTimes(2)
       consoleSpy.mockRestore()
-      vi.useRealTimers()
     })
 
     it('reports again at once when the last report failed to record', async () => {

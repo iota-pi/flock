@@ -207,7 +207,7 @@ describe('manualRecoveryStore', () => {
       const result = await upsertManualRecoveryEntry(accountId, { itemId: 'item-1', detail: { code: 'unspecified' }, kind: weaker })
       dateSpy.mockRestore()
 
-      expect(result).toEqual(first)
+      expect(result).toEqual({ entry: first.entry, changed: false })
       const entries = await readManualRecoveryEntries(accountId)
       expect(entries[0]).toEqual(expect.objectContaining({
         kind: 'oversized', detail: { code: 'oversized', sizeKb: 400 }, createdAt: 1000,
@@ -236,6 +236,59 @@ describe('manualRecoveryStore', () => {
 
       const entries = await readManualRecoveryEntries(accountId)
       expect(entries[0]).toEqual(expect.objectContaining({ kind: 'oversized', detail: { code: 'oversized', sizeKb: 500 } }))
+    })
+  })
+
+  describe('repeated reports', () => {
+    const report = (serverVersion?: number) => upsertManualRecoveryEntry(accountId, {
+      itemId: 'item-1', detail: { code: 'decryptionFailed' }, kind: 'snapshotDecryption', serverVersion,
+    })
+
+    it('writes an unchanged report once', async () => {
+      const dateSpy = vi.spyOn(Date, 'now').mockReturnValue(1000)
+      const first = await report(3)
+      dateSpy.mockReturnValue(2000)
+      const writesBefore = vi.mocked(storageManagerModule.runStorageOperation).mock.calls.length
+
+      const second = await report(3)
+      dateSpy.mockRestore()
+
+      expect(first.changed).toBe(true)
+      expect(second).toEqual({ entry: first.entry, changed: false })
+      expect(vi.mocked(storageManagerModule.runStorageOperation).mock.calls.length).toBe(writesBefore)
+      const entries = await readManualRecoveryEntries(accountId)
+      expect(entries[0]).toEqual(expect.objectContaining({ serverVersion: 3, createdAt: 1000 }))
+    })
+
+    it('updates the entry for a newer failed version', async () => {
+      await report(3)
+
+      const result = await report(4)
+
+      expect(result.changed).toBe(true)
+      const entries = await readManualRecoveryEntries(accountId)
+      expect(entries[0].serverVersion).toBe(4)
+    })
+
+    it('keeps the newer version and writes nothing for a report of an older one', async () => {
+      await report(4)
+
+      const result = await report(3)
+
+      expect(result.changed).toBe(false)
+      expect(result.entry.serverVersion).toBe(4)
+    })
+
+    it('updates the entry when the detail changes', async () => {
+      await upsertManualRecoveryEntry(accountId, { itemId: 'item-1', detail: { code: 'waitingForChanges' }, kind: 'missingChanges' })
+
+      const result = await upsertManualRecoveryEntry(accountId, {
+        itemId: 'item-1', detail: { code: 'changesNeverArrived' }, kind: 'missingChanges',
+      })
+
+      expect(result.changed).toBe(true)
+      const entries = await readManualRecoveryEntries(accountId)
+      expect(entries[0].detail).toEqual({ code: 'changesNeverArrived' })
     })
   })
 
@@ -292,7 +345,7 @@ describe('manualRecoveryStore', () => {
     const first = await upsertManualRecoveryEntry(accountId, { itemId: 'item-1', detail: { code: 'unspecified' }, kind: 'unknown' })
     await upsertManualRecoveryEntry(accountId, { itemId: 'item-2', detail: { code: 'unspecified' }, kind: 'unknown' })
 
-    await removeManualRecoveryEntryById(accountId, first.id)
+    await removeManualRecoveryEntryById(accountId, first.entry.id)
     expect(await readManualRecoveryCount(accountId)).toBe(1)
 
     await removeManualRecoveryEntryByItemId(accountId, 'item-2')
