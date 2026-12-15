@@ -1,16 +1,114 @@
-import {
-  classifySyncError,
-  TRANSIENT_VAULT_ERROR_SUBSTRINGS,
-  isRequestFailure,
-} from './errorClassifier'
+import { classifySyncError, isRequestFailure } from './errorClassifier'
 import { AbortError } from './abort'
 import { MissingKeyError } from '../worker/utils/decryptWithKeyResolution'
-import { VaultNotInitializedError } from '../keys/Keyring'
+import { StaleKeyringError, VaultNotInitializedError } from '../keys/Keyring'
+import { RequestTimeoutError } from '../keys/requestTimeout'
+import { AuthError, AuthExpiredError } from '../worker/SyncApiClient'
+import { TRPCClientError } from '@trpc/client'
 
-const isAuthError = (error: unknown) => classifySyncError(error).isAuth
+/** A tRPC error response, as `httpBatchLink` turns it into a `TRPCClientError` */
+function trpcError(code: string, httpStatus: number, message: string = code) {
+  return TRPCClientError.from({ error: { code: -32000, message, data: { code, httpStatus } } })
+}
+
+/** A failed fetch, as `httpBatchLink` turns it into a `TRPCClientError` */
+function trpcFetchError(cause: Error) {
+  return TRPCClientError.from(cause)
+}
+
+function named(name: string, message: string) {
+  const error = new Error(message)
+  error.name = name
+  return error
+}
+
+const FLAGS = ['isAbort', 'isAuth', 'isNetwork', 'isServerError', 'isTransientVault', 'isMissingKey'] as const
+
+/** The flags set for an error, and whether it fails a request as a whole */
+function flagsOf(error: unknown): string[] {
+  const classified = classifySyncError(error)
+  const flags: string[] = FLAGS.filter(flag => classified[flag])
+  return isRequestFailure(error) ? [...flags, 'requestFailure'] : flags
+}
+
+describe('real errors from each source', () => {
+  describe('tRPC client errors', () => {
+    it.each([
+      ['a rejected session', trpcError('UNAUTHORIZED', 401), ['isAuth', 'requestFailure']],
+      ['a server failure', trpcError('INTERNAL_SERVER_ERROR', 500), ['isServerError', 'requestFailure']],
+      ['a rate limit', trpcError('TOO_MANY_REQUESTS', 429), ['isNetwork', 'requestFailure']],
+      ['an outdated build', trpcError('PRECONDITION_FAILED', 412, 'CLIENT_OUTDATED'), ['requestFailure']],
+      ['a forbidden request', trpcError('FORBIDDEN', 403), []],
+      ['a bad request', trpcError('BAD_REQUEST', 400), []],
+      ['a missing item', trpcError('NOT_FOUND', 404), []],
+      ['a payload too large', trpcError('PAYLOAD_TOO_LARGE', 413), []],
+    ])('classifies %s', (_, error, expected) => {
+      expect(flagsOf(error)).toEqual(expected)
+    })
+  })
+
+  describe('fetch failures, bare and wrapped by the tRPC client', () => {
+    const undiciRefused = new TypeError('fetch failed', {
+      cause: Object.assign(new Error('connect ECONNREFUSED 127.0.0.1:3000'), { code: 'ECONNREFUSED' }),
+    })
+    it.each([
+      ['Chrome', new TypeError('Failed to fetch')],
+      ['Firefox', new TypeError('NetworkError when attempting to fetch resource.')],
+      ['Safari', new TypeError('Load failed')],
+      ['Safari, connection lost', new TypeError('The network connection was lost.')],
+      ['Safari, offline', new TypeError('The Internet connection appears to be offline.')],
+      ['Safari, timed out', new TypeError('The request timed out.')],
+      ['Node', undiciRefused],
+      ['a stalled request', new RequestTimeoutError(30_000)],
+    ])('classifies %s as a network failure', (_, error) => {
+      expect(flagsOf(error)).toEqual(['isNetwork', 'requestFailure'])
+      expect(flagsOf(trpcFetchError(error))).toEqual(['isNetwork', 'requestFailure'])
+    })
+  })
+
+  describe('DOMExceptions', () => {
+    it.each([
+      ['AbortError', new DOMException('The operation was aborted.', 'AbortError'), ['isAbort', 'isNetwork', 'requestFailure']],
+      ['TimeoutError', new DOMException('signal timed out', 'TimeoutError'), ['isAbort', 'isNetwork', 'requestFailure']],
+      ['NetworkError', new DOMException('A network error occurred.', 'NetworkError'), ['isNetwork', 'requestFailure']],
+      ['QuotaExceededError', new DOMException('The quota has been exceeded.', 'QuotaExceededError'), []],
+      ['InvalidStateError', new DOMException('The database connection is closing.', 'InvalidStateError'), []],
+      ['OperationError', new DOMException('', 'OperationError'), []],
+    ])('classifies %s', (_, error, expected) => {
+      expect(flagsOf(error)).toEqual(expected)
+    })
+  })
+
+  describe("the engine's own errors", () => {
+    it.each([
+      ['a locked vault', new VaultNotInitializedError(), ['isTransientVault']],
+      ['a skipped key wait', new MissingKeyError('2', 'Key version 2 missing and wait skipped'), ['isMissingKey']],
+      ['a key wait that timed out', new MissingKeyError('2', 'Timed out waiting for key version 2'), ['isMissingKey']],
+      ['a key not in the keyring', new Error('Vault key version 3 not found in keyring'), []],
+      ['a stale keyring', new StaleKeyringError('2'), []],
+      ['no session token', new AuthError(), ['isAuth', 'requestFailure']],
+      ['an expired session', new AuthExpiredError('Authentication session expired'), ['isAuth', 'requestFailure']],
+      [
+        'a token refresh the main thread never answered',
+        named('NetworkError', 'Timed out waiting for the main thread to refresh the session'),
+        ['isNetwork', 'requestFailure'],
+      ],
+      ['an index lock timeout', new Error('Index lock request timed out after 10000ms'), []],
+      ['a stopped worker', new Error('SyncWorker not initialized. Call initRepo first.'), []],
+      ['a cancelled run', new AbortError('Sync stopped'), ['isAbort', 'isNetwork', 'requestFailure']],
+      [
+        'a locked vault under a wrapper',
+        new Error('Snapshot build failed', { cause: new VaultNotInitializedError() }),
+        ['isTransientVault'],
+      ],
+    ])('classifies %s', (_, error, expected) => {
+      expect(flagsOf(error)).toEqual(expected)
+    })
+  })
+})
+
 const isNetworkError = (error: unknown) => classifySyncError(error).isNetwork
 const isServerError = (error: unknown) => classifySyncError(error).isServerError
-const isTransientVaultError = (error: unknown) => classifySyncError(error).isTransientVault
 
 describe('classifySyncError', () => {
   describe('null, undefined, and non-error inputs', () => {
@@ -98,31 +196,23 @@ describe('classifySyncError', () => {
   })
 
   describe('auth errors', () => {
-    it('identifies 401 and 403 HTTP status', () => {
+    it('identifies a 401 status and the UNAUTHORIZED code', () => {
       expect(classifySyncError({ httpStatus: 401 }).isAuth).toBe(true)
-      expect(classifySyncError({ status: 403 }).isAuth).toBe(true)
       expect(classifySyncError({ statusCode: 401 }).isAuth).toBe(true)
       expect(classifySyncError({ data: { httpStatus: 401 } }).isAuth).toBe(true)
-      expect(classifySyncError({ shape: { data: { httpStatus: 403 } } }).isAuth).toBe(true)
-    })
-
-    it('identifies UNAUTHORIZED and FORBIDDEN codes', () => {
       expect(classifySyncError({ code: 'UNAUTHORIZED' }).isAuth).toBe(true)
-      expect(classifySyncError({ data: { code: 'FORBIDDEN' } }).isAuth).toBe(true)
     })
 
-    it('identifies auth-specific error names', () => {
-      const unauth = new Error('Not logged in')
-      unauth.name = 'UnauthorizedError'
-      expect(classifySyncError(unauth).isAuth).toBe(true)
+    it('ignores 403 and FORBIDDEN, which the server never sends', () => {
+      expect(classifySyncError({ status: 403 }).isAuth).toBe(false)
+      expect(classifySyncError({ shape: { data: { httpStatus: 403 } } }).isAuth).toBe(false)
+      expect(classifySyncError({ data: { code: 'FORBIDDEN' } }).isAuth).toBe(false)
+    })
 
-      const forbidden = new Error('Access denied')
-      forbidden.name = 'ForbiddenError'
-      expect(classifySyncError(forbidden).isAuth).toBe(true)
-
-      const expired = new Error('Session expired')
-      expired.name = 'AuthExpiredError'
-      expect(classifySyncError(expired).isAuth).toBe(true)
+    it("identifies SyncApiClient's auth errors by name", () => {
+      expect(classifySyncError(named('AuthError', 'No active session token available')).isAuth).toBe(true)
+      expect(classifySyncError(named('AuthExpiredError', 'Session expired')).isAuth).toBe(true)
+      expect(classifySyncError(named('ForbiddenError', 'Access denied')).isAuth).toBe(false)
     })
 
     it('rejects primitives and unrelated errors containing unauthorized text', () => {
@@ -206,12 +296,10 @@ describe('classifySyncError', () => {
       expect(classifySyncError(err).isTransientVault).toBe(true)
     })
 
-    it('identifies substrings in error message and string primitive', () => {
-      for (const substring of TRANSIENT_VAULT_ERROR_SUBSTRINGS) {
-        expect(classifySyncError(new Error(`Prefix ${substring.toUpperCase()} suffix`)).isTransientVault).toBe(true)
-        expect(classifySyncError(`Raw string containing ${substring}`).isTransientVault).toBe(true)
-        expect(classifySyncError({ message: `Object with ${substring}` }).isTransientVault).toBe(true)
-      }
+    it('ignores messages that only mention a locked or uninitialised vault', () => {
+      expect(classifySyncError(new Error('Vault is locked')).isTransientVault).toBe(false)
+      expect(classifySyncError('VaultNotInitializedError').isTransientVault).toBe(false)
+      expect(classifySyncError({ message: 'SyncBridge not initialized' }).isTransientVault).toBe(false)
     })
 
     it('identifies transient vault error in nested cause', () => {
@@ -317,87 +405,6 @@ describe('classifySyncError', () => {
 })
 
 describe('convenience error predicate helpers', () => {
-  describe('isAuthError', () => {
-    it('returns false for null, undefined, and non-object inputs', () => {
-      expect(isAuthError(null)).toBe(false)
-      expect(isAuthError(undefined)).toBe(false)
-      expect(isAuthError('Unauthorized')).toBe(false)
-      expect(isAuthError(401)).toBe(false)
-    })
-
-    it('detects 401 and 403 status codes', () => {
-      expect(isAuthError({ httpStatus: 401 })).toBe(true)
-      expect(isAuthError({ httpStatus: 403 })).toBe(true)
-      expect(isAuthError({ status: 401 })).toBe(true)
-      expect(isAuthError({ status: 403 })).toBe(true)
-      expect(isAuthError({ statusCode: 401 })).toBe(true)
-      expect(isAuthError({ statusCode: 403 })).toBe(true)
-    })
-
-    it('detects 401 and 403 in tRPC error structures', () => {
-      expect(isAuthError({ data: { httpStatus: 401 } })).toBe(true)
-      expect(isAuthError({ shape: { data: { httpStatus: 403 } } })).toBe(true)
-    })
-
-    it('returns false for non-auth HTTP status codes', () => {
-      expect(isAuthError({ httpStatus: 200 })).toBe(false)
-      expect(isAuthError({ httpStatus: 400 })).toBe(false)
-      expect(isAuthError({ httpStatus: 404 })).toBe(false)
-      expect(isAuthError({ httpStatus: 500 })).toBe(false)
-    })
-
-    it('detects auth error codes', () => {
-      expect(isAuthError({ code: 'UNAUTHORIZED' })).toBe(true)
-      expect(isAuthError({ code: 'FORBIDDEN' })).toBe(true)
-      expect(isAuthError({ data: { code: 'UNAUTHORIZED' } })).toBe(true)
-      expect(isAuthError({ data: { code: 'FORBIDDEN' } })).toBe(true)
-
-      expect(isAuthError({ code: 'INTERNAL_SERVER_ERROR' })).toBe(false)
-      expect(isAuthError({ code: 'BAD_REQUEST' })).toBe(false)
-    })
-
-    it('detects auth error names', () => {
-      const unauthErr = new Error('Unauthorized')
-      unauthErr.name = 'UnauthorizedError'
-      expect(isAuthError(unauthErr)).toBe(true)
-
-      const forbiddenErr = new Error('Forbidden')
-      forbiddenErr.name = 'ForbiddenError'
-      expect(isAuthError(forbiddenErr)).toBe(true)
-
-      const authExpiredErr = new Error('Session expired')
-      authExpiredErr.name = 'AuthExpiredError'
-      expect(isAuthError(authExpiredErr)).toBe(true)
-
-      const authErr = new Error('No active session token available')
-      authErr.name = 'AuthError'
-      expect(isAuthError(authErr)).toBe(true)
-
-      const otherErr = new Error('Generic')
-      otherErr.name = 'Error'
-      expect(isAuthError(otherErr)).toBe(false)
-    })
-
-    it('does not classify unstructured error messages as auth errors', () => {
-      expect(isAuthError(new Error('Network proxy error: unauthorized gateway access'))).toBe(false)
-      expect(isAuthError(new Error('Forbidden action encountered'))).toBe(false)
-    })
-
-    it('recursively inspects cause', () => {
-      const wrappedError = new Error('Request failed')
-      ;(wrappedError as any).cause = { httpStatus: 401 }
-      expect(isAuthError(wrappedError)).toBe(true)
-
-      const deeplyNested = new Error('Outer')
-      ;(deeplyNested as any).cause = {
-        cause: {
-          code: 'FORBIDDEN',
-        },
-      }
-      expect(isAuthError(deeplyNested)).toBe(true)
-    })
-  })
-
   describe('isNetworkError', () => {
     it('returns true when navigator.onLine is false', () => {
       const originalNavigator = globalThis.navigator
@@ -425,6 +432,13 @@ describe('convenience error predicate helpers', () => {
       expect(isNetworkError(new Error('Validation failed'))).toBe(false)
     })
 
+    it("ignores the engine's own timeouts and messages that only mention the network", () => {
+      expect(isNetworkError(new Error('Sync worker shutdown timed out'))).toBe(false)
+      expect(isNetworkError(new Error('Heartbeat timeout'))).toBe(false)
+      expect(isNetworkError(new Error('Re-encryption aborted: network error (x)'))).toBe(false)
+      expect(isNetworkError(new Error('offline'))).toBe(false)
+    })
+
     it('detects standard fetch and network error messages', () => {
       expect(isNetworkError(new TypeError('Failed to fetch'))).toBe(true)
       expect(isNetworkError(new Error('NetworkError when attempting to fetch resource.'))).toBe(true)
@@ -432,7 +446,7 @@ describe('convenience error predicate helpers', () => {
       expect(isNetworkError(new Error('The Internet connection appears to be offline.'))).toBe(true)
       expect(isNetworkError(new Error('TypeError: fetch failed'))).toBe(true)
       expect(isNetworkError(new Error('Load failed'))).toBe(true)
-      expect(isNetworkError(new Error('network error'))).toBe(true)
+      expect(isNetworkError(new TypeError('The request timed out.'))).toBe(true)
       expect(isNetworkError(new Error('socket hang up'))).toBe(true)
       expect(isNetworkError(new Error('net::ERR_INTERNET_DISCONNECTED'))).toBe(true)
     })
@@ -568,52 +582,7 @@ describe('convenience error predicate helpers', () => {
       expect(isServerError(nestedError)).toBe(true)
     })
   })
-
-  describe('isTransientVaultError', () => {
-    it('returns false for falsy values', () => {
-      expect(isTransientVaultError(null)).toBe(false)
-      expect(isTransientVaultError(undefined)).toBe(false)
-      expect(isTransientVaultError('')).toBe(false)
-    })
-
-    it('returns true for VaultNotInitializedError instance or error with that name', () => {
-      expect(isTransientVaultError(new VaultNotInitializedError())).toBe(true)
-      const err = new Error('Some message')
-      err.name = 'VaultNotInitializedError'
-      expect(isTransientVaultError(err)).toBe(true)
-
-      const duckTypedErr = { name: 'VaultNotInitializedError' }
-      expect(isTransientVaultError(duckTypedErr)).toBe(true)
-    })
-
-    it('returns true for each substring in TRANSIENT_VAULT_ERROR_SUBSTRINGS', () => {
-      for (const substring of TRANSIENT_VAULT_ERROR_SUBSTRINGS) {
-        expect(isTransientVaultError(new Error(`Prefix ${substring.toUpperCase()} suffix`))).toBe(true)
-        expect(isTransientVaultError(`Raw string containing ${substring}`)).toBe(true)
-        expect(isTransientVaultError({ message: `Object with ${substring}` })).toBe(true)
-      }
-    })
-
-    it('returns true for wrapped errors with cause', () => {
-      const rootErr = new Error('Vault is locked')
-      const wrappedErr = new Error('Snapshot preparation failed', { cause: rootErr })
-      expect(isTransientVaultError(wrappedErr)).toBe(true)
-
-      const deepWrappedErr = new Error('Outer error', {
-        cause: new Error('Mid error', { cause: new VaultNotInitializedError() }),
-      })
-      expect(isTransientVaultError(deepWrappedErr)).toBe(true)
-    })
-
-    it('returns false for non-transient errors', () => {
-      expect(isTransientVaultError(new Error('Corrupt block detected'))).toBe(false)
-      expect(isTransientVaultError(new Error('Permission denied'))).toBe(false)
-      expect(isTransientVaultError('Unexpected EOF')).toBe(false)
-      expect(isTransientVaultError({ message: 'Network timeout' })).toBe(false)
-    })
-  })
 })
-
 
 describe('isRequestFailure', () => {
   it.each([

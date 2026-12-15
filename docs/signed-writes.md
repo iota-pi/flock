@@ -153,7 +153,7 @@ Flock's settings:
 - **A `pollLog` with an empty push** is a read and isn't signed.
 
 **Error codes.** Every rejection uses `PRECONDITION_FAILED` (412) with its own message, chosen to avoid existing client behaviour:
-- **Not `FORBIDDEN`/403:** `errorClassifier.ts` treats it as an auth error, so `executeWithAuth` would refresh the session and then report it expired.
+- **Not `FORBIDDEN`/403:** older builds classify it as an auth error, so `executeWithAuth` would refresh the session and then report it expired.
 - **Not 400/413/422:** `ChangeOutbox` treats those as a refused request and falls back to sending each item as a snapshot, which would multiply rejected uploads.
 
 **Handling in the client** (`classifySyncError` recognises each message):
