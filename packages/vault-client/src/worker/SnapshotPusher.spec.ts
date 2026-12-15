@@ -603,7 +603,7 @@ describe('SnapshotPusher', () => {
 
   describe('with a real tracker and builder', () => {
     const mockPutSnapshots = vi.fn()
-    const mockUpsertManualRecoveryEntry = vi.fn().mockResolvedValue(undefined)
+    const mockUpsertManualRecoveryEntry = vi.fn().mockResolvedValue({ entry: { id: 'mock-entry' }, changed: true })
     const mockRemoveManualRecoveryEntryByItemId = vi.fn().mockResolvedValue(undefined)
     const mockReadManualRecoveryEntries = vi.fn().mockResolvedValue([])
     const vault = {

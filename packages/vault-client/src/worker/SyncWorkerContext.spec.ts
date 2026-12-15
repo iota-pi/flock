@@ -96,7 +96,7 @@ beforeEach(() => {
     upsertManualRecoveryEntry: vi.fn(async (_acc: string, input: any) => {
       const entry = { id: input.itemId, createdAt: Date.now(), ...input }
       mockRecoveryEntries.set(input.itemId, entry)
-      return entry
+      return { entry, changed: true }
     }),
   })
   spyOnExports(syncMetadataStorageModule, {
