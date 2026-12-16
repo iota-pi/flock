@@ -14,10 +14,10 @@ export interface IncomingChangesDeps {
   isUnindexed?: (itemId: ItemId) => boolean
 }
 
-/** Applies decrypted log rows to docs, for the puller and for the gap healer's retries */
+/** Applies decrypted log rows to docs, for the puller and for the `ItemReconciler`'s retries */
 export class IncomingChanges {
-  /** Items changes were applied to, until `indexApplied` lists or tombstones them */
-  private readonly unindexed = new Set<ItemId>()
+  /** Items changes were applied to, until `indexApplied` stores them and lists or tombstones them */
+  private readonly unstored = new Set<ItemId>()
   /**
    * Indexing runs one call at a time. Otherwise an earlier call that read an item live could list it
    * after a later one tombstoned it, and listing takes an item out of the tombstones (rule 2).
@@ -46,34 +46,36 @@ export class IncomingChanges {
       this.deps.itemSyncState.recordPulledChange(itemId)
     }
 
-    if (!this.deps.isUnindexed?.(itemId)) {
-      this.unindexed.add(itemId)
-    }
+    this.unstored.add(itemId)
     this.deps.onItemApplied(itemId)
     return true
   }
 
   /**
-   * Lists the items changes were applied to in the index, or moves the deleted ones to its tombstones
-   * (rule 2), once their docs are in storage, as the manifest hydrator does: an indexed item whose doc
-   * a crash lost would never be fetched again (rule 1). Throws if storage fails, keeping the items for
-   * the next call. The puller calls this after each page and the gap healer after each run, so the
-   * index doesn't depend on the app subscribing to the items.
+   * Stores the docs changes were applied to, then lists their items in the index, or moves the deleted
+   * ones to its tombstones (rule 2), as the manifest hydrator does: an indexed item whose doc a crash
+   * lost would never be fetched again (rule 1). Throws if storage fails, keeping the items for the next
+   * call. The puller calls this before it moves past a page, and the `ItemReconciler` after each run, so
+   * the index doesn't depend on the app subscribing to the items.
+   *
+   * `echoed` are the items of this device's own rows in the page, whose docs are only stored.
    */
-  async indexApplied(): Promise<void> {
-    await this.indexMutex.runExclusive(() => this.indexAppliedExclusive())
+  async indexApplied(echoed: Iterable<ItemId> = []): Promise<void> {
+    await this.indexMutex.runExclusive(() => this.indexAppliedExclusive(echoed))
   }
 
-  private async indexAppliedExclusive(): Promise<void> {
-    // Taken now, so an item changed again meanwhile is indexed by the next call
-    const itemIds = Array.from(this.unindexed)
-    if (itemIds.length === 0) return
-    this.unindexed.clear()
+  private async indexAppliedExclusive(echoed: Iterable<ItemId>): Promise<void> {
+    // Taken now, so an item changed again meanwhile is stored and indexed by the next call
+    const applied = Array.from(this.unstored)
+    const touched = Array.from(new Set([...applied, ...echoed]))
+    if (touched.length === 0) return
+    this.unstored.clear()
     try {
-      await this.deps.docStore.flushToStorage(itemIds)
+      await this.deps.docStore.flushToStorage(touched)
       const live: ItemId[] = []
       const deleted: ItemId[] = []
-      for (const itemId of itemIds) {
+      for (const itemId of applied) {
+        if (this.deps.isUnindexed?.(itemId)) continue
         const item = await this.deps.docStore.getAutomergeItem(itemId)
         if (item?.deleted) {
           deleted.push(itemId)
@@ -88,8 +90,8 @@ export class IncomingChanges {
         await this.deps.indexManager.removeItemIds(deleted)
       }
     } catch (error) {
-      for (const itemId of itemIds) {
-        this.unindexed.add(itemId)
+      for (const itemId of applied) {
+        this.unstored.add(itemId)
       }
       throw error
     }
