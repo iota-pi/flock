@@ -58,9 +58,19 @@ export class RealVaultServer implements VaultServerBackend {
   readonly session = randomId()
   /** Set to make every request fail, as it does while the server can't be reached */
   isDown = false
+  /** Log rows a read can't see yet, like the part of a transaction that isn't visible */
+  readonly hiddenSeqs = new Set<number>()
   private quotas: AccountQuotas = { ...DEFAULT_ACCOUNT_QUOTAS }
 
   async start(): Promise<this> {
+    const { client } = this.driver
+    const send = client.send.bind(client) as (command: unknown) => Promise<{ Items?: Record<string, unknown>[] }>
+    vi.spyOn(client, 'send').mockImplementation((async (command: unknown) => {
+      const output = await send(command)
+      return output.Items
+        ? { ...output, Items: output.Items.filter(item => !this.hiddenSeqs.has(item.seq as number)) }
+        : output
+    }) as never)
     await this.driver.createAccount({ account: this.account, authToken: randomId(), salt: randomId(), iterations: 1 })
     await this.startSession()
     return this

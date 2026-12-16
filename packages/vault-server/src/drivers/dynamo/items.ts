@@ -1,8 +1,8 @@
-import { MAX_ITEM_SIZE } from '@vault/shared'
+import { MAX_ITEM_SIZE_BYTES } from '@vault/shared'
 import type { FetchedVaultItem, VaultItem } from '../vaultDriver'
 
 /**
- * Throws unless the item has a payload and fits in MAX_ITEM_SIZE (measuring a binary snapshot
+ * Throws unless the item has a payload and fits in MAX_ITEM_SIZE_BYTES (measuring a binary snapshot
  * ciphertext by its byte length). A payload is one of:
  * - Legacy: `cipher` with `metadata.iv`
  * - Snapshot: a `snapshot`
@@ -26,8 +26,8 @@ export function validateItem(item: VaultItem) {
     )
   }
 
-  if (itemLength > MAX_ITEM_SIZE) {
-    throw new Error(`Item length (${itemLength}) exceeds maximum (${MAX_ITEM_SIZE})`)
+  if (itemLength > MAX_ITEM_SIZE_BYTES) {
+    throw new Error(`Item length (${itemLength}) exceeds maximum (${MAX_ITEM_SIZE_BYTES})`)
   }
 }
 

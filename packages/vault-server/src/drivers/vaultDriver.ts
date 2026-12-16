@@ -101,7 +101,13 @@ export interface ReadLogInput {
 
 export interface SyncLogPage {
   entries: SyncLogEntry[]
+  /** The log has more rows to read at once. Never set with `truncated`, or clients would re-poll in a tight loop. */
   hasMore: boolean
+  /**
+   * Set when the page stops before a missing row that may only not be visible yet. The log has later
+   * rows, so this isn't its end, but reading again only helps after a while.
+   */
+  truncated?: true
 }
 
 /** What one round of deleting an account's rows did */
@@ -195,13 +201,17 @@ export interface VaultDriver {
 
   /**
    * Appends messages to the account's log, in order, and reports each one's seq. Seqs are contiguous
-   * and commit in order. A push too big for one transaction becomes several in a row, so another
-   * device's rows can fall between them, and a failure can leave the earlier ones committed. Clients
-   * resend a push that fails, which only delivers changes twice.
+   * and commit in order. A push is one transaction, so it commits whole or not at all, and one too
+   * big for that throws `PushTooLargeError`. A client may resend a push whose response it never got,
+   * which only delivers the changes twice.
    */
   appendLog(input: AppendLogInput): Promise<LogPushResult[]>
 
-  /** Returns the account's rows after a seq, oldest first, in one strongly consistent page */
+  /**
+   * Returns the account's rows after a seq, oldest first, in one strongly consistent page. A page
+   * never passes a gap whose next row is under `FRESH_LOG_GAP_MS` old: it ends there, `truncated`.
+   * Rows missing before an older one have expired or been lost, so the page goes on past them.
+   */
   readLog(input: ReadLogInput): Promise<SyncLogPage>
 
   /**

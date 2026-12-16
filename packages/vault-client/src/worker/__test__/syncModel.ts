@@ -1,6 +1,6 @@
 import * as fc from 'fast-check'
 import * as Automerge from '@automerge/automerge/slim'
-import { SYNC_LOG_TTL_DAYS, type ItemId } from '@vault/shared'
+import { FRESH_LOG_GAP_MS, SYNC_LOG_TTL_DAYS, type ItemId } from '@vault/shared'
 import type { Keyring } from '../../keys/Keyring'
 import { SYNC_TIMEOUTS } from '../../shared/syncConfig'
 import { DEFAULT_SYNC_DOMAIN, type SyncDomain } from '../domain'
@@ -663,7 +663,7 @@ export class Idle implements SyncCommand {
 
 /** The jumps the clock makes, each past a timeout the engine waits on */
 const CLOCK_JUMPS = [
-  SYNC_TIMEOUTS.gapWait,
+  FRESH_LOG_GAP_MS,
   SYNC_TIMEOUTS.snapshotDebounce,
   SYNC_TIMEOUTS.snapshotMaxWait,
   SYNC_TIMEOUTS.manifestSyncInterval,
@@ -873,7 +873,7 @@ async function view(device: Device): Promise<DeviceView> {
 async function startObserver(world: World, name: string): Promise<Device> {
   const observer = await new Device(name, world.server, world.keys).start()
   // A gap the log can't fill must be old enough to count as lost
-  world.clockOffset += SYNC_TIMEOUTS.gapWait
+  world.clockOffset += FRESH_LOG_GAP_MS
   await observer.poll()
   await observer.manifestSync()
   await observer.poll()
