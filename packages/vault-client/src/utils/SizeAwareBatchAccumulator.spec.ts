@@ -1,6 +1,6 @@
 import {
   SizeAwareBatchAccumulator,
-  DEFAULT_MAX_BATCH_COUNT,
+  MAX_BATCH_COUNT,
   DEFAULT_MAX_BATCH_BYTES,
 } from './SizeAwareBatchAccumulator'
 
@@ -12,7 +12,6 @@ interface TestItem {
 describe('SizeAwareBatchAccumulator', () => {
   it('initializes with default options', () => {
     const accumulator = new SizeAwareBatchAccumulator<TestItem>()
-    expect(accumulator.maxBatchCount).toBe(DEFAULT_MAX_BATCH_COUNT)
     expect(accumulator.maxBatchBytes).toBe(DEFAULT_MAX_BATCH_BYTES)
     expect(accumulator.isEmpty).toBe(true)
     expect(accumulator.size).toBe(0)
@@ -20,7 +19,7 @@ describe('SizeAwareBatchAccumulator', () => {
   })
 
   it('accumulates items', () => {
-    const accumulator = new SizeAwareBatchAccumulator<TestItem>({ maxBatchCount: 5, maxBatchBytes: 1000 })
+    const accumulator = new SizeAwareBatchAccumulator<TestItem>({ maxBatchBytes: 1000 })
 
     const item1: TestItem = { id: '1', payload: 'hello' }
     expect(accumulator.wouldExceed(5)).toBe(false)
@@ -37,19 +36,18 @@ describe('SizeAwareBatchAccumulator', () => {
     expect(accumulator.items).toEqual([item1, item2])
   })
 
-  it('indicates wouldExceed when item count reaches maxBatchCount', () => {
-    const accumulator = new SizeAwareBatchAccumulator<number>({ maxBatchCount: 2, maxBatchBytes: 1000 })
+  it('indicates wouldExceed when the batch holds MAX_BATCH_COUNT items', () => {
+    const accumulator = new SizeAwareBatchAccumulator<number>({ maxBatchBytes: 1000 })
 
-    accumulator.push(1, 10)
+    for (let i = 1; i < MAX_BATCH_COUNT; i += 1) accumulator.push(i, 10)
     expect(accumulator.wouldExceed(10)).toBe(false)
 
-    accumulator.push(2, 10)
-    // Count is now 2 (maxBatchCount), so next item would exceed
+    accumulator.push(MAX_BATCH_COUNT, 10)
     expect(accumulator.wouldExceed(10)).toBe(true)
   })
 
   it('indicates wouldExceed when byte size reaches maxBatchBytes', () => {
-    const accumulator = new SizeAwareBatchAccumulator<number>({ maxBatchCount: 10, maxBatchBytes: 100 })
+    const accumulator = new SizeAwareBatchAccumulator<number>({ maxBatchBytes: 100 })
 
     accumulator.push(1, 80)
     expect(accumulator.wouldExceed(15)).toBe(false)
@@ -57,7 +55,7 @@ describe('SizeAwareBatchAccumulator', () => {
   })
 
   it('drains items and resets state', () => {
-    const accumulator = new SizeAwareBatchAccumulator<number>({ maxBatchCount: 5, maxBatchBytes: 100 })
+    const accumulator = new SizeAwareBatchAccumulator<number>({ maxBatchBytes: 100 })
 
     accumulator.push(1, 20)
     accumulator.push(2, 30)
@@ -70,7 +68,7 @@ describe('SizeAwareBatchAccumulator', () => {
   })
 
   it('clears items and resets state', () => {
-    const accumulator = new SizeAwareBatchAccumulator<number>({ maxBatchCount: 5, maxBatchBytes: 100 })
+    const accumulator = new SizeAwareBatchAccumulator<number>({ maxBatchBytes: 100 })
 
     accumulator.push(1, 20)
     accumulator.clear()
