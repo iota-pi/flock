@@ -16,7 +16,7 @@ This is the fast path through a local manual test. Most of the time lost in a fi
 4. Wait for the app rather than reloading it. A cold Vite start compiles about 250 modules and leaves `#root` empty for around 30 seconds, with no console errors. That's normal, and reloading only restarts the wait. Poll in one call:
 
 ```js
-for (let i = 0; i < 120 && !document.getElementById('root')?.children.length; i++) await new Promise(r => setTimeout(r, 500))
+for (let i = 0; i < 120 && !document.getElementById('root')?.children.length; i += 1) await new Promise(r => setTimeout(r, 500))
 ;({ path: location.pathname, cy: [...document.querySelectorAll('[data-cy]')].map(e => e.dataset.cy).slice(0, 30) })
 ```
 
@@ -72,8 +72,10 @@ Set `window.__t.at = Date.now()` just before the action, and read the results wi
 Expected timings, online and with a visible tab:
 
 - `pollLog` about 1 second after typing stops
-- `putSnapshots` 30 seconds after the last edit
-- a regular `pollLog` every 30 seconds
+- a regular `pollLog` every 10 to 15 seconds for 2 minutes after input, then every 30 seconds (5 to 10 minutes in a hidden tab)
+- `putSnapshots` 15 minutes after the last edit, or an hour after the first. Don't wait for it: Settings → "Full sync now" uploads waiting snapshots at once.
+
+The current values are in `packages/vault-client/src/shared/syncConfig.ts`.
 
 Local round trips are far faster than production, so a state that never appears here may still flash on a real connection. Say so when reporting.
 

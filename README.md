@@ -36,52 +36,39 @@ related to or resulting from the use of Flock.
 This repository is for the development of Flock. If you want to use Flock,
 go to [flock.cross-code.org](https://flock.cross-code.org/).
 
-## Architecture At A Glance
+## Architecture
 
-Flock is a unified TypeScript codebase containing:
+Flock is a local-first PWA. Each item is an Automerge document stored on the device, so reads and
+edits work offline. A Web Worker encrypts changes and syncs them with the server over HTTP, and the
+server only ever sees ciphertext.
 
-- A React frontend (`src/`)
-- A Fastify + tRPC Vault API (`src/vault/`)
-- A local-first Automerge sync layer (`src/sync/`, `src/workers/`)
-
-### Key directories
+- **Frontend**: React, Material UI and Zustand, built with Vite
+- **Sync**: Automerge in a Web Worker
+- **Backend**: Fastify and tRPC on AWS Lambda, with DynamoDB
+- **Infrastructure**: SST, with the site on Cloudflare Workers
+- **Testing**: Vitest and Cypress
 
 ```
 flock/
-├── src/
-│   ├── api/                 # Frontend API clients, auth/session/runtime helpers
-│   │   ├── vault/           # Encrypted Vault HTTP clients + sync transport
-│   │   └── realtime/        # Realtime transport and lock helpers
-│   ├── components/          # React components (dialogs, drawers, pages, layout)
-│   ├── features/            # Feature slices (items, groups, etc)
-│   ├── hooks/               # Shared React hooks
-│   ├── state/               # App state stores and domain models
-│   ├── sync/                # Automerge doc store, dispatcher, coordinator, migrations
-│   ├── workers/             # Web workers + managers (Automerge and item processing)
-│   └── vault/               # Backend API (Fastify/tRPC, services, DynamoDB drivers)
+├── packages/                # The vault: a reusable encrypted sync library
+│   ├── vault-client/        # Crypto, sync worker and main-thread client
+│   ├── vault-server/        # tRPC routers, services and DynamoDB driver
+│   └── vault-shared/        # Schemas and limits shared by both
+├── src/                     # The Flock app
+│   ├── app/vault/           # Connects Flock to the vault library
+│   ├── components/          # Pages, dialogs, drawers and layout
+│   ├── features/            # Feature code for items and groups
+│   ├── migrate/             # The migration app, for data in older formats
+│   ├── state/               # Zustand store
+│   └── vault/               # Flock's server: API entry, reminders, migrations
 ├── cypress/                 # End-to-end tests
-├── public/                  # Static assets
-├── sst.config.ts            # SST infrastructure definition
-└── docker-compose.yml       # Local DynamoDB + API dependencies
+├── docs/                    # Design notes
+└── sst.config.ts            # Infrastructure
 ```
 
-## Tech Stack
-
-- **Frontend**: React 19, TypeScript, Material UI, Vite
-- **State**: Zustand stores + local-first Automerge document snapshots
-- **Sync**: Automerge CRDTs, worker-backed sync state, batch push/pull over encrypted HTTP
-- **Realtime**: WebSocket transport with web-lock leader election and cross-tab bus
-- **Backend**: Fastify, tRPC, Zod, TypeScript, DynamoDB
-- **Infrastructure**: SST (Ion), AWS Lambda, Cloudflare Pages, AWS Backup
-- **Testing**: Vitest + happy-dom, Cypress
-
-## Local-First Data Flow
-
-1. Item and metadata reads come from local Automerge snapshots.
-2. Local edits update Automerge docs immediately on the client.
-3. The sync dispatcher pushes only documents marked with local changes.
-4. Remote changes are pulled in batches and merged into the same local docs.
-5. Realtime sync pings trigger targeted pull/catch-up across tabs.
+[AGENTS.md](AGENTS.md) has the detailed code map and the rules that changes must follow. The design
+notes cover [sync](docs/sync-design.md), [encryption on the device](docs/local-encryption.md), and
+[the vault library and data migrations](docs/vault-extraction.md).
 
 ## Setup
 
@@ -149,4 +136,4 @@ yarn deploy --stage <stage>
 
 CI builds the site once, in a job with no secrets, and deploys that same build to staging and then production. The app picks each site's public settings by hostname from `src/deployments.ts`, and a deploy fails if they don't match the stage's real API URL and VAPID key. A site without a VAPID key (staging) gets no notifier or VAPID secrets, and its app doesn't offer reminders.
 
-`sst.config.ts` provisions DynamoDB, Lambda (Vault API), Cloudflare Pages, and backup resources.
+`sst.config.ts` provisions DynamoDB, Lambda, API Gateway, the Cloudflare site and backups.

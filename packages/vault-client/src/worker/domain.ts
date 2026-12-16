@@ -94,13 +94,6 @@ export interface SyncDomain {
   dataVersion?: number
 }
 
-/**
- * Everything the engine runs only to bring data from older formats and layouts up to date. An app
- * passes these only in its migration app (see "Backwards compatibility" in docs/vault-extraction.md),
- * so its main app builds none of it. Each belongs to a migration level and goes when that level is
- * retired. The migration app is rebuilt against the current library, so these signatures must stay
- * stable while their level is live.
- */
 /** An account's sealed local storage, just opened with its device storage key */
 export interface SealedStorage {
   accountId: string
@@ -117,6 +110,13 @@ export interface LocalEncryptionUpgradeContext extends SealedStorage {
   onRetiring?: () => void
 }
 
+/**
+ * Everything the engine runs only to bring data from older formats and layouts up to date. An app
+ * passes these only in its migration app (see "Backwards compatibility" in docs/vault-extraction.md),
+ * so its main app builds none of it. Each belongs to a migration level and goes when that level is
+ * retired. The migration app is rebuilt against the current library, so these signatures must stay
+ * stable while their level is live.
+ */
 export interface LegacyHooks {
   /**
    * Decodes an item stored in a format the library no longer reads. Called only for rows that have
