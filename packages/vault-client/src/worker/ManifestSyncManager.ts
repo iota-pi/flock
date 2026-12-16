@@ -168,6 +168,8 @@ export class ManifestSyncManager {
   private lastCleanAt: number | undefined
   /** When a sync last fetched the manifest, clean or not, so one with item failures retries hourly */
   private lastAttemptAt = 0
+  /** The items in the last manifest fetched this session, or null before one has been */
+  private serverItemIds: ReadonlySet<ItemId> | null = null
   /** The items the last manifest sync found with a headless snapshot, or null before one has run */
   private headlessUploads: Set<ItemId> | null = null
 
@@ -236,6 +238,14 @@ export class ManifestSyncManager {
     return result
   }
 
+  /**
+   * Whether the server had no copy of the item, not even a deleted one, when this session last fetched
+   * the manifest. False until it has fetched one, since it can't say.
+   */
+  isMissingFromServer(itemId: ItemId): boolean {
+    return this.serverItemIds !== null && !this.serverItemIds.has(itemId)
+  }
+
   private shouldSkipSync(mode: ManifestMode, hasKnownItems: boolean, timeSinceLastSync: number): boolean {
     if (this.deps.fetchManifestEverySync) return false
     return mode === 'due' && hasKnownItems && timeSinceLastSync < MANIFEST_SYNC_MIN_GAP_MS
@@ -246,6 +256,7 @@ export class ManifestSyncManager {
     checkAlive(signal, this.isAlive)
     const manifestResponse = await this.deps.apiClient.fetchManifest({ account: this.deps.accountId }, { signal })
     this.lastAttemptAt = Date.now()
+    this.serverItemIds = new Set(manifestResponse.manifest.map(entry => entry.itemId))
     return manifestResponse.manifest
   }
 

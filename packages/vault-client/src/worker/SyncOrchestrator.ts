@@ -49,7 +49,7 @@ export class SyncOrchestrator {
   /** Identifies the poll whose result counts. Starting or aborting a poll makes earlier results stale. */
   private pollRunId = 0
   /** The latest poll, or task run between polls, which settles after every earlier one */
-  private pollInFlight: Promise<void> | null = null
+  private pollInFlight: Promise<PollResult | void> | null = null
   private readonly pollRun = new AbortableRun(() => this.isOperational)
 
   /** Armed while the schedule is `waiting` */
@@ -139,17 +139,18 @@ export class SyncOrchestrator {
     const previous = this.pollInFlight
     const run = (async () => {
       await previous
-      if (runId !== this.pollRunId) return
+      if (runId !== this.pollRunId) return 'aborted'
       const result = await this.runPoll()
-      if (runId !== this.pollRunId || !this.isOperational) return
+      if (runId !== this.pollRunId || !this.isOperational) return 'aborted'
       this.dispatch({
         type: 'pollFinished',
         result,
         hasImmediatePendingPulls: result === 'success' && this.deps.puller.hasImmediatePendingPulls(),
         gapRepollDelay: result === 'success' ? this.deps.puller.gapRepollDelay : undefined,
       })
+      return result
     })()
-    const tracked: Promise<void> = run
+    const tracked: Promise<PollResult | void> = run
       .catch(error => {
         log.error('Error running a poll:', error)
       })
@@ -247,15 +248,16 @@ export class SyncOrchestrator {
 
   /**
    * Runs a poll now, after the one in flight if there is one, and resolves once it has finished. Polls
-   * even while backing off or paused for auth, as `flush` does.
+   * even while backing off or paused for auth, as `flush` does. Returns whether a poll ran and
+   * succeeded, which it doesn't while offline or shut down.
    */
-  async pollNow(): Promise<void> {
-    if (this.isShutdown) return
+  async pollNow(): Promise<boolean> {
+    if (this.isShutdown) return false
     while (this.pollInFlight) {
       await this.pollInFlight
     }
     this.dispatch({ type: 'pollNow' })
-    await this.pollInFlight
+    return await this.pollInFlight === 'success'
   }
 
   /**
@@ -264,30 +266,18 @@ export class SyncOrchestrator {
    * (offline, shut down), returns a failure without leaving the sync asked for.
    */
   async syncManifest(mode: ManifestMode): Promise<ManifestPhaseResult> {
-    const { manifestSyncManager } = this.deps
-    return this.pollWithTicket(
-      () => manifestSyncManager.ask({ mode, until: 'served' }),
-      ask => ask.close(),
-    )
-  }
-
-  /**
-   * Runs a poll for a caller waiting on one of its phases, and returns what the phase left on the
-   * caller's ticket. The ticket opens after the poll in flight, which may have started that phase
-   * before the caller asked, and closes once the new poll has finished, served or not.
-   */
-  async pollWithTicket<T, R>(open: () => T, close: (ticket: T) => R): Promise<R> {
+    // Asked for only now, since a poll in flight may meet the ask with a sync that fails
     while (this.pollInFlight) {
       await this.pollInFlight
     }
-    const ticket = open()
+    const ask = this.deps.manifestSyncManager.ask({ mode, until: 'served' })
+    let result: ManifestPhaseResult
     try {
       await this.pollNow()
-    } catch (error) {
-      close(ticket)
-      throw error
+    } finally {
+      result = ask.close()
     }
-    return close(ticket)
+    return result
   }
 
   /**

@@ -47,7 +47,8 @@ export interface ItemSyncStateDeps {
  * still save after the new session loaded, before it learns it was displaced (see "One active tab" in
  * docs/sync-design.md). So this session's changes are tracked per item and per field, and a save
  * writes only the fields this session changed, in one transaction, keeping the stored values of the
- * rest. Base versions only rise (sync rule 8), in memory and against the stored value on save.
+ * rest. Base versions only rise (sync rule 8), in memory and against the stored value on save, until
+ * `resetBaseVersion` forgets one.
  *
  * Pending marks are written through rather than saved: an edit resolves only once its mark is stored,
  * and a mark clears only if the stored one still has the tick the push read. Either compares against
@@ -192,7 +193,7 @@ export class ItemSyncState {
     return this.items.get(itemId)?.baseVersion ?? 0
   }
 
-  /** Raises the item's base version, which never goes down (sync rule 8) */
+  /** Raises the item's base version, which goes down only in `resetBaseVersion` (sync rule 8) */
   raiseBaseVersion(itemId: ItemId, version: number): void {
     if (this.stopped || version <= this.getBaseVersion(itemId)) return
     this.entry(itemId).baseVersion = version
@@ -205,6 +206,23 @@ export class ItemSyncState {
       this.raiseBaseVersion(itemId, version)
     }
     await this.persist()
+  }
+
+  /**
+   * Forgets the item's base version, because its local copy is about to be replaced and may no longer
+   * hold that snapshot. Manifest sync then fetches the server's again, in a later session too, until
+   * one has merged. Throws if it can't be stored.
+   */
+  async resetBaseVersion(itemId: ItemId): Promise<void> {
+    // Not during a save, which could write back the version it read before this
+    await this.saveMutex.runExclusive(async () => {
+      await this.deps.db.update<ItemSyncRecord>(SYNC_LOG_STORES.items, [itemId], current => {
+        if (current?.baseVersion === undefined) return undefined
+        const { baseVersion: _, ...rest } = current
+        return rest
+      })
+      delete this.items.get(itemId)?.baseVersion
+    })
   }
 
   /** Every item's base version that's known */

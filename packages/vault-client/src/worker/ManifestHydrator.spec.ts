@@ -108,7 +108,7 @@ describe('ManifestHydrator', () => {
       )
     })
 
-    it('returns the items whose server copy merged, leaving out the ones that failed', async () => {
+    it('settles the items whose server copy merged, leaving out the ones that failed', async () => {
       mockApiClient.fetchSnapshotsByIds.mockResolvedValue({
         items: [
           { item: 'item-known', snapshot: { iv: 'iv', cipher: 'c' } },
@@ -119,9 +119,9 @@ describe('ManifestHydrator', () => {
       mockDecryptBytes.mockResolvedValueOnce(new Uint8Array([1])).mockResolvedValueOnce(null)
       mockDocStore.hydrateAutomergeDocumentBinary.mockResolvedValue({ hasLocalChanges: false })
 
-      const settled = await hydrator.fetchSnapshots(['item-known', 'item-bad'] as ItemId[])
+      await hydrator.fetchSnapshots(['item-known', 'item-bad'] as ItemId[])
 
-      expect(settled).toEqual(['item-known'])
+      expect(onItemsSettledSpy.mock.calls).toEqual([[['item-known']]])
     })
 
     it('reports the fetched row\'s version when its snapshot fails to decrypt', async () => {
@@ -411,7 +411,7 @@ describe('ManifestHydrator', () => {
         tombstoneSet: new Set(),
       })
 
-      expect(result).toEqual({ added: [], hasFailures: true, settled: [] })
+      expect(result).toEqual({ added: [], hasFailures: true })
       expect(onMigrationRequired).toHaveBeenCalledTimes(1)
       expect(onDecryptionFailureSpy).not.toHaveBeenCalled()
       expect(storeItemsSpy).not.toHaveBeenCalled()
@@ -496,7 +496,6 @@ describe('ManifestHydrator', () => {
         expect(result).toEqual({
           added: ['item-new', 'item-known'],
           hasFailures: false,
-          settled: ['item-new', 'item-known'],
         })
         expect(onItemsSettledSpy).toHaveBeenCalledWith(['item-new', 'item-known'])
         expect(mockDocStore.flushToStorage).toHaveBeenCalledWith(['item-new', 'item-known'])
@@ -539,7 +538,7 @@ describe('ManifestHydrator', () => {
 
         const result = await hydrator.fetchAndHydrateRemoteItems(params())
 
-        expect(result).toEqual({ added: [], hasFailures: true, settled: [] })
+        expect(result).toEqual({ added: [], hasFailures: true })
         expect(onItemSnapshotHydratedSpy).not.toHaveBeenCalled()
         expect(onItemsSettledSpy).not.toHaveBeenCalled()
         expect(mockIndexManager.addItemIds).not.toHaveBeenCalled()
@@ -566,7 +565,6 @@ describe('ManifestHydrator', () => {
       })
 
       expect(result.hasFailures).toBe(true)
-      expect(result.settled).toEqual([])
       expect(onDecryptionFailureSpy).toHaveBeenCalledWith('item-bad', expect.any(Error), 4)
       expect(onItemsSettledSpy).not.toHaveBeenCalled()
     })

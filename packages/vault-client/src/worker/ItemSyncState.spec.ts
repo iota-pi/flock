@@ -422,6 +422,32 @@ describe('ItemSyncState', () => {
       expect(await storedRecord(ITEM_1)).toEqual({ itemId: ITEM_1, baseVersion: 7 })
     })
 
+    it('forgets a base version, stored or not yet saved, and keeps the rest of the record', async () => {
+      await db.put(SYNC_LOG_STORES.items, { itemId: ITEM_1, baseVersion: 3, serverHeads: ['a'] })
+      const state = createState()
+      await state.load()
+      state.raiseBaseVersion(ITEM_1, 5)
+
+      await state.resetBaseVersion(ITEM_1)
+      expect(state.getBaseVersion(ITEM_1)).toBe(0)
+      await state.save()
+      expect(await storedRecord(ITEM_1)).toEqual({ itemId: ITEM_1, serverHeads: ['a'] })
+
+      state.raiseBaseVersion(ITEM_1, 1)
+      await state.save()
+      expect(await storedRecord(ITEM_1)).toEqual({ itemId: ITEM_1, serverHeads: ['a'], baseVersion: 1 })
+    })
+
+    it('keeps a base version it can\'t forget in storage', async () => {
+      const state = createState()
+      state.raiseBaseVersion(ITEM_1, 5)
+      vi.spyOn(db, 'update').mockRejectedValueOnce(new Error('quota'))
+
+      await expect(state.resetBaseVersion(ITEM_1)).rejects.toThrow('quota')
+
+      expect(state.getBaseVersion(ITEM_1)).toBe(5)
+    })
+
     it('imports base versions and saves them, logging a failure', async () => {
       const state = createState()
       vi.spyOn(db, 'update').mockRejectedValueOnce(new Error('quota'))

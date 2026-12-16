@@ -16,7 +16,7 @@ export interface RecoveryLayerDeps extends
   Pick<InboundLayer, 'itemReconciler' | 'puller'>,
   Pick<OutboundLayer, 'changeOutbox'>,
   Pick<SnapshotLayer, 'snapshotPusher'>,
-  Pick<PollingLayer, 'orchestrator'> {
+  Pick<PollingLayer, 'orchestrator' | 'manifestSyncManager'> {
   onLocalCopyDiscarded: ItemRecoveryServiceDeps['onLocalCopyDiscarded']
 }
 
@@ -30,7 +30,7 @@ export function buildRecoveryLayer(context: LayerContext, deps: RecoveryLayerDep
   const { session, clientEventHub } = context
   const {
     indexStore, itemSyncState, repoManager, docStore, recoveryManager, snapshotSchedule, itemOperations,
-    itemReconciler, puller, changeOutbox, snapshotPusher, orchestrator,
+    itemReconciler, puller, changeOutbox, snapshotPusher, orchestrator, manifestSyncManager,
   } = deps
 
   const storageRecoveryService = new StorageRecoveryService({
@@ -51,12 +51,10 @@ export function buildRecoveryLayer(context: LayerContext, deps: RecoveryLayerDep
     snapshotSchedule,
     snapshotPusher,
     reconciler: itemReconciler,
-    reconcileItem: itemId => orchestrator.pollWithTicket(
-      () => itemReconciler.openTicket(itemId),
-      ticket => itemReconciler.closeTicket(ticket),
-    ),
-    runBetweenPolls: task => orchestrator.runBetweenPolls(task),
+    orchestrator,
     puller,
+    itemSyncState,
+    manifestSyncManager,
     itemOperations,
     onLocalCopyDiscarded: deps.onLocalCopyDiscarded,
   })

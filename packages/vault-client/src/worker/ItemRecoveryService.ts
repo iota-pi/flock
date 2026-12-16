@@ -4,10 +4,13 @@ import type { AutomergeDocStore } from './docStore'
 import type { AutomergeRepoManager } from './AutomergeRepoManager'
 import type { ItemOperations } from './ItemOperations'
 import type { ItemReconciler } from './ItemReconciler'
+import type { ItemSyncState } from './ItemSyncState'
+import type { ManifestSyncManager } from './ManifestSyncManager'
 import type { RecoveryManager } from './RecoveryManager'
 import type { SnapshotPusher } from './SnapshotPusher'
 import type { SnapshotSchedule } from './SnapshotSchedule'
 import type { SyncLogPuller } from './SyncLogPuller'
+import type { SyncOrchestrator } from './SyncOrchestrator'
 import { toDocumentIdFromItemId } from './utils/automerge'
 import { createLogger } from '../utils/logger'
 
@@ -20,14 +23,10 @@ export interface ItemRecoveryServiceDeps {
   snapshotSchedule: Pick<SnapshotSchedule, 'markItemDirty'>
   snapshotPusher: Pick<SnapshotPusher, 'clearOversized'>
   reconciler: Pick<ItemReconciler, 'reconcile'>
-  /**
-   * Runs a poll that fetches the item's snapshot, and returns whether the server's copy merged. False
-   * when the poll failed or didn't run.
-   */
-  reconcileItem: (itemId: ItemId) => Promise<boolean>
-  /** Runs a task while no poll runs (`SyncOrchestrator.runBetweenPolls`) */
-  runBetweenPolls: (task: () => Promise<void>) => Promise<void>
-  puller: Pick<SyncLogPuller, 'rewind'>
+  orchestrator: Pick<SyncOrchestrator, 'pollNow' | 'runBetweenPolls'>
+  puller: Pick<SyncLogPuller, 'rewind' | 'hasImmediatePendingPulls'>
+  itemSyncState: Pick<ItemSyncState, 'getBaseVersion' | 'resetBaseVersion'>
+  manifestSyncManager: Pick<ManifestSyncManager, 'ask' | 'isMissingFromServer'>
   itemOperations: ItemOperations
   /** Called once an unreadable document's local copy has been removed, so it's no longer reported unreadable */
   onLocalCopyDiscarded: (documentId: DocumentId) => void
@@ -43,34 +42,63 @@ export class ItemRecoveryService {
   /**
    * Replaces an item whose local copy can't be decrypted with the server's copy: its snapshot, and the
    * log's rows, which may hold changes no snapshot has yet. Changes this device hadn't pushed are lost,
-   * so the app asks first. The item stays quarantined if the server has no copy to replace it with.
+   * so the app asks first. Throws, leaving the item quarantined, unless the device ends up with all the
+   * server has of it (`hasServerCopy`).
    */
   async replaceFromServer(itemId: ItemId): Promise<void> {
-    const { repoManager, docStore, recoveryManager, puller } = this.deps
+    const {
+      repoManager, docStore, recoveryManager, orchestrator, puller, itemSyncState, manifestSyncManager, reconciler,
+    } = this.deps
     const documentId = toDocumentIdFromItemId(itemId)
     // Between polls, so none can move the cursor past the item's rows again before the copy is gone
-    await this.deps.runBetweenPolls(async () => {
+    await orchestrator.runBetweenPolls(async () => {
       // A copy that has loaded is readable, such as one an earlier try restored before it failed. It's
       // only fetched again: the Repo skips storing a deleted doc that comes back with the same heads.
       const loaded = docStore.readLoadedDoc(itemId)
-      if (loaded && Object.keys(loaded).length > 0) return
+      const isReadable = loaded !== undefined && Object.keys(loaded).length > 0
       // Saved first, so a crash can't leave the copy gone and the cursor past the rows that restore it
-      await puller.rewind()
-      this.rewoundFor.add(itemId)
-      // Drops the handle that never finished loading. Its chunks are removed here rather than left to
-      // the Repo, which doesn't wait for that.
-      repoManager.repo.delete(documentId)
-      await repoManager.storage.removeRange([documentId])
-      this.deps.onLocalCopyDiscarded(documentId)
+      if (!isReadable) await puller.rewind()
+      // Even for a copy that stays, so that a base version afterwards shows a snapshot merged since
+      await itemSyncState.resetBaseVersion(itemId)
+      if (!isReadable) {
+        this.rewoundFor.add(itemId)
+        // Drops the handle that never finished loading. Its chunks are removed here rather than left to
+        // the Repo, which doesn't wait for that.
+        repoManager.repo.delete(documentId)
+        await repoManager.storage.removeRange([documentId])
+        this.deps.onLocalCopyDiscarded(documentId)
+      }
+      // Fetched on its own too, as manifest sync may skip a quarantined item. The hydrator merges into
+      // whatever has arrived by then rather than replace it (rule 2).
+      reconciler.reconcile(itemId, { fetch: true })
+      // So that `isMissingFromServer` knows of every snapshot the server has by now
+      manifestSyncManager.ask({ mode: 'now', until: 'fetched', purpose: 'Replacing an item' })
     })
 
-    // Fetched on its own, so other items failing to sync can't fail it. There's no longer a local copy
-    // to keep, and the hydrator merges into whatever arrived meanwhile rather than replace it (rule 2).
-    const settled = await this.deps.reconcileItem(itemId)
-    if (!settled || !(await docStore.hasDataInStorage(itemId))) {
+    if (!await this.pollToEndOfLog() || !await this.hasServerCopy(itemId)) {
       throw new Error(`The server's copy of ${itemId} could not be downloaded. Try again once sync has finished.`)
     }
     await recoveryManager.unquarantine(itemId)
+  }
+
+  /** Polls until there are no more pages of the log to read, returning false as soon as a poll fails or can't run */
+  private async pollToEndOfLog(): Promise<boolean> {
+    do {
+      if (!await this.deps.orchestrator.pollNow()) return false
+    } while (this.deps.puller.hasImmediatePendingPulls())
+    return true
+  }
+
+  /**
+   * Whether this device stores the item with all the server has of it, once its base version was reset
+   * and the log read. Being in storage isn't enough: the log may have restored the item, or an earlier
+   * try left it there, while its snapshot failed to download. So a snapshot must have merged since,
+   * or the server have none, and then the log's rows are all it has.
+   */
+  private async hasServerCopy(itemId: ItemId): Promise<boolean> {
+    const { docStore, itemSyncState, manifestSyncManager } = this.deps
+    if (!await docStore.hasDataInStorage(itemId)) return false
+    return itemSyncState.getBaseVersion(itemId) > 0 || manifestSyncManager.isMissingFromServer(itemId)
   }
 
   /**
@@ -83,7 +111,10 @@ export class ItemRecoveryService {
       this.rewoundFor.add(itemId)
       try {
         // Before the fetch, since once the item has a doc again nothing would show that it lacks rows
-        await this.deps.runBetweenPolls(() => this.deps.puller.rewind())
+        await this.deps.orchestrator.runBetweenPolls(async () => {
+          await this.deps.puller.rewind()
+          await this.deps.itemSyncState.resetBaseVersion(itemId)
+        })
       } catch (error) {
         this.rewoundFor.delete(itemId)
         log.warn(`Couldn't rewind the log to restore ${itemId}; it will be tried when it's next read`, error)

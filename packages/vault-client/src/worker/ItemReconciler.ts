@@ -78,11 +78,8 @@ export interface ItemReconcilerDeps {
     RecoveryManager,
     'quarantine' | 'reportDecryptionFailure' | 'resolveQuarantines' | 'listRecoveryItems'
   >
-  /**
-   * Fetches items' snapshots and merges them into their docs, returning the items whose snapshot
-   * merged (or whose server copy is deleted). Throws if a request fails as a whole.
-   */
-  fetchSnapshots: (itemIds: ItemId[], signal?: AbortSignal) => Promise<ItemId[]>
+  /** Fetches items' snapshots and merges them into their docs. Throws if a request fails as a whole. */
+  fetchSnapshots: (itemIds: ItemId[], signal?: AbortSignal) => Promise<void>
   /** Asks for a poll, which runs whatever is due */
   onWorkDue: () => void
   onKeyVersionMissing?: (kver: string) => void
@@ -95,13 +92,6 @@ export interface ReconcileOptions {
   fetch: boolean
 }
 
-/** A caller waiting for an item's next snapshot fetch. The run that fetches it sets `settled`. */
-export interface ReconcileTicket {
-  readonly itemId: ItemId
-  /** Whether the server's copy merged (or is deleted), once a run has fetched it */
-  settled?: boolean
-}
-
 /**
  * The one targeted path for bringing a single item up to date with the server, away from manifest
  * sync. It owns the items that have parked entries or missing dependencies, and those another part of
@@ -112,7 +102,6 @@ export interface ReconcileTicket {
  */
 export class ItemReconciler {
   private readonly items = new Map<ItemId, HealingItem>()
-  private readonly tickets = new Set<ReconcileTicket>()
   /** Set by a keyring update: the quarantined server copies are fetched at the next run */
   private isQuarantineRetryDue = false
 
@@ -181,26 +170,6 @@ export class ItemReconciler {
     this.reportHealing()
   }
 
-  /**
-   * Registers a caller that waits for the item's next snapshot fetch, and makes the fetch due. It
-   * doesn't ask for a poll: the caller runs one, as for a manifest sync ticket, and then closes it.
-   */
-  openTicket(itemId: ItemId): ReconcileTicket {
-    const ticket: ReconcileTicket = { itemId }
-    this.tickets.add(ticket)
-    this.schedule(itemId, true)
-    return ticket
-  }
-
-  /**
-   * Withdraws a ticket, returning whether the server's copy settled. False when no run fetched it, as
-   * when the poll failed or didn't run.
-   */
-  closeTicket(ticket: ReconcileTicket): boolean {
-    this.tickets.delete(ticket)
-    return ticket.settled ?? false
-  }
-
   /** A later entry for the item may be what it was waiting for. Its parked rows are applied again without a fetch. */
   onLogEntry(itemId: ItemId): void {
     const item = this.items.get(itemId)
@@ -264,13 +233,12 @@ export class ItemReconciler {
 
     const needSnapshots = due.filter(([, item]) => isSnapshotDue(item))
     if (needSnapshots.length > 0) {
-      // A failed request throws, leaving the snapshots due, and any tickets waiting, for the next poll (rule 4)
-      const settled = new Set(await this.deps.fetchSnapshots(needSnapshots.map(([itemId]) => itemId), signal))
+      // A failed request throws, leaving the snapshots due for the next poll (rule 4)
+      await this.deps.fetchSnapshots(needSnapshots.map(([itemId]) => itemId), signal)
       for (const [, item] of needSnapshots) {
         item.fetches += 1
         item.snapshotDueAt = now + gapHealDelay(item.fetches)
       }
-      this.settleTickets(needSnapshots.map(([itemId]) => itemId), settled)
     }
 
     const parked = await this.readParkedByItem()
@@ -294,16 +262,6 @@ export class ItemReconciler {
       await this.finishItem(itemId, item, outcome, remaining.has(itemId))
     }
     this.reportHealing()
-  }
-
-  /** Serves the tickets waiting on the fetched items, so each caller learns how its own item went */
-  private settleTickets(fetched: ItemId[], settled: ReadonlySet<ItemId>): void {
-    const fetchedSet = new Set(fetched)
-    for (const ticket of this.tickets) {
-      if (!fetchedSet.has(ticket.itemId)) continue
-      ticket.settled = settled.has(ticket.itemId)
-      this.tickets.delete(ticket)
-    }
   }
 
   /** Reads the parked rows once, grouped by item and in seq order */

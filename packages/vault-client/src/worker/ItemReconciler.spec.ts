@@ -75,7 +75,7 @@ describe('ItemReconciler', () => {
       resolveQuarantines: vi.fn().mockResolvedValue(undefined),
       listRecoveryItems: vi.fn().mockResolvedValue([]),
     }
-    fetchSnapshots = vi.fn(async (itemIds: ItemId[]) => itemIds)
+    fetchSnapshots = vi.fn().mockResolvedValue(undefined)
     onWorkDue = vi.fn()
     onHealingChange = vi.fn()
     reconciler = createReconciler()
@@ -509,48 +509,28 @@ describe('ItemReconciler', () => {
     expect(await parked()).toEqual([])
   })
 
-  describe('tickets', () => {
-    it('settles a ticket with whether its own item merged, though another item in the fetch failed', async () => {
-      const other = 'item-2' as ItemId
-      fetchSnapshots.mockResolvedValueOnce([ITEM])
-      reconciler.reconcile(other, { fetch: true })
-      const ticket = reconciler.openTicket(ITEM)
-      const otherTicket = reconciler.openTicket(other)
+  it('fetches an item on request at once, past its snapshot backoff', async () => {
+    await reconciler.park(entry(1), 'missingDeps')
+    incoming.apply.mockResolvedValue(false)
+    await reconciler.runDue()
+    fetchSnapshots.mockClear()
 
-      await reconciler.runDue()
+    reconciler.reconcile(ITEM, { fetch: true })
+    await reconciler.runDue()
 
-      expect(fetchSnapshots).toHaveBeenCalledWith([other, ITEM], undefined)
-      expect(reconciler.closeTicket(ticket)).toBe(true)
-      expect(reconciler.closeTicket(otherTicket)).toBe(false)
-    })
+    expect(fetchSnapshots).toHaveBeenCalledWith([ITEM], undefined)
+  })
 
-    it('fetches at once, past the snapshot backoff', async () => {
-      await reconciler.park(entry(1), 'missingDeps')
-      incoming.apply.mockResolvedValue(false)
-      await reconciler.runDue()
-      fetchSnapshots.mockClear()
+  it('leaves a requested fetch due when it fails as a whole, and makes it at the next run', async () => {
+    fetchSnapshots.mockRejectedValueOnce(new Error('offline'))
+    reconciler.reconcile(ITEM, { fetch: true })
 
-      const ticket = reconciler.openTicket(ITEM)
-      await reconciler.runDue()
+    await expect(reconciler.runDue()).rejects.toThrow('offline')
+    await reconciler.runDue()
+    expect(fetchSnapshots).toHaveBeenCalledTimes(2)
 
-      expect(fetchSnapshots).toHaveBeenCalledWith([ITEM], undefined)
-      expect(reconciler.closeTicket(ticket)).toBe(true)
-    })
-
-    it('leaves a ticket unsettled when the fetch fails as a whole, and serves it at the next run', async () => {
-      fetchSnapshots.mockRejectedValueOnce(new Error('offline'))
-      const ticket = reconciler.openTicket(ITEM)
-
-      await expect(reconciler.runDue()).rejects.toThrow('offline')
-      expect(ticket.settled).toBeUndefined()
-
-      await reconciler.runDue()
-      expect(reconciler.closeTicket(ticket)).toBe(true)
-    })
-
-    it('reports a ticket closed before any run as not settled', () => {
-      expect(reconciler.closeTicket(reconciler.openTicket(ITEM))).toBe(false)
-    })
+    await reconciler.runDue()
+    expect(fetchSnapshots).toHaveBeenCalledTimes(2)
   })
 
   describe('quarantined server copies', () => {

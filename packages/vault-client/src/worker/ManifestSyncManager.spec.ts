@@ -377,6 +377,19 @@ describe('ManifestSyncManager', () => {
         },
       )
 
+      it('knows which items the last manifest lacked, deleted ones not among them, once it has fetched one', async () => {
+        const [live, deleted, missing] = ['item-1', 'item-2', 'item-3'] as ItemId[]
+        mockFetchManifest.mockResolvedValue({
+          manifest: [{ itemId: live, version: 1 }, { itemId: deleted, version: 2, isDeleted: true }],
+        })
+        mockFetchSnapshotsByIds.mockResolvedValue({ items: [] })
+        expect(manifestSyncManager.isMissingFromServer(missing)).toBe(false)
+
+        await sync(manifestSyncManager, 'now')
+
+        expect([live, deleted, missing].map(id => manifestSyncManager.isMissingFromServer(id))).toEqual([false, false, true])
+      })
+
       it('is due now until met', async () => {
         manifestSyncManager.ask(fetched(true))
         expect(manifestSyncManager.getDueAt(1234)).toBe(1234)

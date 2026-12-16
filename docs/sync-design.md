@@ -81,7 +81,7 @@ An entry that can't be applied yet (a failed decryption, a missing key, missing 
 - **After a day** (`missingChangesQuarantine`) of missing dependencies or failing to apply, the item is quarantined as `missingChanges`. It stays usable and keeps retrying, and a heal clears the quarantine.
 - **A row that won't decrypt** quarantines its item as `pullDecryption` after `MAX_PULL_RETRIES` (5), and is dropped once the quarantine is recorded. **A row waiting for a key** is never quarantined.
 - **A keyring update** also re-fetches every item quarantined for its server copy (`isServerCopyQuarantine`).
-- **Replace from server** (`replaceFromServer`) rewinds the log, removes the local copy, then waits on a ticket that only its own item's fetch settles, so other items failing to sync can't fail it. If the fetch fails, the item stays quarantined.
+- **Replace from server** (`replaceFromServer`) rewinds the log, removes the local copy, makes the item's fetch due and polls. See "Replacing an item" below.
 
 ### Rewinding the log
 
@@ -91,6 +91,16 @@ An item whose local copy is gone needs more than its snapshot: the cursor has pa
 - **Both run between polls** (`SyncOrchestrator.runBetweenPolls`). A poll between them could move the cursor past the rows again, and one reading a page would take the rewound cursor for a gap.
 - **This device's own rows are applied,** not skipped as echoes.
 - **An indexed item with no local data** (`restoreMissing`) does the same, once per item a session. Fetching the item reports it missing again, as does every read of one the server has no copy of.
+
+### Replacing an item
+
+Nothing reports back how the item's own fetch went, so `replaceFromServer` works it out from what the polls leave behind. It releases the quarantine only if all of these hold, and otherwise the user can try again:
+
+- **The polls succeeded, up to the end of the log.** One that failed, or never ran because the device is offline, may have restored only part of the item. The item may be on a later page than the first.
+- **The item is in storage.** This alone proves little: the log may have restored the item though its snapshot failed to download, and an earlier try may have left a copy. A fetch that fails for one item doesn't fail the poll.
+- **The server's snapshot has merged, or the server has none.** The item's base version is reset before the copy is removed, so one above 0 afterwards shows that a snapshot has merged since (or that this device uploaded one, which the server then holds). If it's still 0, the manifest these polls fetched has to lack the item. Then the log's rows are all the server has, and restoring them is a complete replacement.
+
+Other items failing to sync changes none of these. The reset is stored, so if the snapshot couldn't be fetched, later manifest syncs try again, after a restart too. One that failed to decrypt waits for a newer version, as any quarantined item does. Otherwise the old base version would say the device has a snapshot whose changes went with the copy. `restoreMissing` resets it for the same reason.
 
 ### Poll result contract
 
@@ -278,7 +288,7 @@ Items that can't be synced are quarantined in `manualRecoveryStore` and shown to
 - **"Use here"** (`SyncBridge.takeOverHere`) reloads the keyring from storage first, since a displaced tab heard no `KEY_ROTATED` or `PASSWORD_CHANGED`. If the cache no longer opens, the password changed and the vault locks.
 - **The migration app** takes over like any tab.
 - **Without Web Locks** every tab runs its engine, since a single tab is assumed.
-- **A frozen background tab is the only overlap.** It can't handle the stolen lock until it thaws, and may write briefly before it does. So keep what tolerates that: item records save per field, base versions only rise, the cursor only moves back to read rows again, and index writes start from the stored index.
+- **A frozen background tab is the only overlap.** It can't handle the stolen lock until it thaws, and may write briefly before it does. So keep what tolerates that: item records save per field, base versions only rise (or are reset, to fetch a snapshot again), the cursor only moves back to read rows again, and index writes start from the stored index.
 
 ## Local storage layout
 
@@ -286,7 +296,7 @@ Items that can't be synced are quarantined in `manualRecoveryStore` and shown to
 
 - **Automerge docs:** `VaultIndexedDBStorageAdapter`.
 - **Sync log database** (`SyncLogDatabase`): parked entries, and each item's sync record (`items`: server heads, base version, `dirty`, `snapshotOnly`, `pulledAt` and the pending mark). Once closed it rejects every request rather than reopening, which would recreate it after a data clear. New databases don't create the reserved `outbox`, `first-start` and `unconfirmed-pulls` stores, but older ones may have them.
-- **Item sync records** (`ItemSyncState`) are loaded once at start and saved by one debounced save, which writes only the fields this session changed, so a frozen tab's late save can't clobber the rest. Base versions only rise (rule 8).
+- **Item sync records** (`ItemSyncState`) are loaded once at start and saved by one debounced save, which writes only the fields this session changed, so a frozen tab's late save can't clobber the rest. Base versions only rise (rule 8), except when an item's local copy is replaced (`resetBaseVersion`).
 - **The item index** (`AutomergeIndexManager`: live item IDs, tombstones, local metadata and the manifest sync time) is one sealed value, read once and answered from memory. Every write starts from the stored index, under the index Web Lock. Writes that would change nothing are skipped, and a skip never undoes a tombstone.
 - **Sync metadata:** one database per account (`SYNC_METADATA_KEYS` lists its keys). Stores read only the current layout.
 - **Older layouts** are migrated by the `migrateLocalData` hook, which runs before any store is read. If it fails, so does initialization, because starting would create an empty index that a later migration would keep over the old one.
