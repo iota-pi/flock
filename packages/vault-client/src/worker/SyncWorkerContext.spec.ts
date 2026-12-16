@@ -388,7 +388,7 @@ describe('SyncWorkerContext', () => {
       const { ctx, pullDeps } = await createContext()
       const resolveSpy = vi.spyOn(ctx.services.recoveryManager, 'resolveQuarantines').mockResolvedValue(undefined)
 
-      pullDeps.onRemoteChangesApplied!(['item-1' as ItemId, 'item-2' as ItemId])
+      await pullDeps.onRemoteChangesApplied!(['item-1' as ItemId, 'item-2' as ItemId])
 
       expect(resolveSpy).toHaveBeenCalledWith(['item-1', 'item-2'], INBOUND_MESSAGE_RESOLVABLE_KINDS)
     })
@@ -1236,7 +1236,6 @@ describe('SyncWorkerContext', () => {
       'ItemSyncState',
       'StorageRecoveryService',
       'IndexDocument',
-      'RecoveryManager',
       'DocStore',
       'SnapshotPusher',
       'SyncLogPuller',

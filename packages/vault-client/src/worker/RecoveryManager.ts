@@ -34,35 +34,13 @@ export interface QuarantineOptions {
 }
 
 /**
- * Tracks in-flight quarantines by item and kind, so that a report of one kind never hides another kind
- * for the same item. The store serialises writes to an item, keeps the stronger kind, and writes nothing
- * for a report that changes nothing, so a failure reported from every poll is recorded and announced once.
+ * Records items for manual recovery and announces changes. The store serialises writes to an item, keeps
+ * the stronger kind, and writes nothing for a report that changes nothing, so a failure reported from
+ * every poll is recorded and announced once. Every write throws if storage fails, which fails the poll
+ * phase that awaits it (rule 4).
  */
 export class RecoveryManager {
-  private inFlightKinds = new Map<ItemId, Set<ManualRecoveryKind>>()
-
   constructor(private readonly deps: RecoveryManagerDeps) {}
-
-  private isInFlight(itemId: ItemId, kind?: ManualRecoveryKind): boolean {
-    const kinds = this.inFlightKinds.get(itemId)
-    if (!kinds) return false
-    return kind ? kinds.has(kind) : kinds.size > 0
-  }
-
-  private setInFlight(itemId: ItemId, kind: ManualRecoveryKind, inFlight: boolean): void {
-    const kinds = this.inFlightKinds.get(itemId) ?? new Set<ManualRecoveryKind>()
-    if (inFlight) {
-      kinds.add(kind)
-      this.inFlightKinds.set(itemId, kinds)
-    } else {
-      kinds.delete(kind)
-      if (kinds.size === 0) this.inFlightKinds.delete(itemId)
-    }
-  }
-
-  resetRecoveryState(): void {
-    this.inFlightKinds.clear()
-  }
 
   async pushRecoveryItems(options?: ReadManualRecoveryOptions): Promise<ManualRecoveryEntry[]> {
     try {
@@ -92,10 +70,6 @@ export class RecoveryManager {
     const accountId = this.deps.accountId
     if (!itemId) return
 
-    // A repeat of a kind already being recorded is dropped, but a different kind is recorded too
-    if (this.isInFlight(itemId, kind)) return
-
-    this.setInFlight(itemId, kind, true)
     try {
       const { changed } = await upsertManualRecoveryEntry(
         accountId,
@@ -105,8 +79,6 @@ export class RecoveryManager {
     } catch (err) {
       log.error(`Failed to quarantine item ${itemId}:`, err)
       throw err
-    } finally {
-      this.setInFlight(itemId, kind, false)
     }
   }
 
@@ -120,8 +92,6 @@ export class RecoveryManager {
       log.error(`Failed to remove manual recovery entry for item ${itemId}:`, error)
       throw error
     }
-
-    this.inFlightKinds.delete(itemId)
 
     await this.pushRecoveryItems()
   }
@@ -137,10 +107,7 @@ export class RecoveryManager {
     let removedAny = false
     for (const itemId of uniqueItemIds) {
       const removed = await removeManualRecoveryEntryIfMatches(accountId, itemId, match)
-      if (removed) {
-        removedAny = true
-        this.inFlightKinds.delete(itemId)
-      }
+      if (removed) removedAny = true
     }
 
     if (removedAny) {
@@ -168,11 +135,6 @@ export class RecoveryManager {
       error: normalizedError,
     })
 
-    if (!itemId) return
-    try {
-      await this.quarantine(itemId, kind, { code: 'decryptionFailed' }, options)
-    } catch (quarantineError) {
-      log.error('Failed to record manual recovery entry', quarantineError)
-    }
+    await this.quarantine(itemId, kind, { code: 'decryptionFailed' }, options)
   }
 }

@@ -138,6 +138,20 @@ describe('SyncLogPuller', () => {
     expect(onRemoteChangesApplied).toHaveBeenCalledExactlyOnceWith([ITEM])
   })
 
+  it('fails the page when reporting its items fails, and reports them again with the next page', async () => {
+    onRemoteChangesApplied.mockRejectedValueOnce(new Error('store failed'))
+
+    await expect(puller.process(page([entry(1)]))).rejects.toThrow('store failed')
+    expect(incoming.indexApplied).toHaveBeenCalledTimes(1)
+    expect(puller.cursor).toBe(1)
+
+    await puller.process(page([]))
+    expect(onRemoteChangesApplied.mock.calls).toEqual([[[ITEM]], [[ITEM]]])
+
+    await puller.process(page([]))
+    expect(onRemoteChangesApplied).toHaveBeenCalledTimes(2)
+  })
+
   it('skips entries it has already processed', async () => {
     await puller.process(page([entry(1)]))
     incoming.apply.mockClear()

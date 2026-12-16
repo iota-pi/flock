@@ -1,6 +1,7 @@
 import { MAX_INCREMENTAL_MESSAGE_BYTES, type ItemId } from '@vault/shared'
 import { generateVaultKey } from '../keys/crypto'
 import type { Keyring } from '../keys/Keyring'
+import * as manualRecoveryStoreModule from '../shared/manualRecoveryStore'
 import { SYNC_TIMEOUTS } from '../shared/syncConfig'
 import { SYNC_LOG_STORES } from '../shared/syncLogStorage'
 import { FakeVaultServer } from './__test__/FakeVaultServer'
@@ -795,6 +796,24 @@ describe('sync log', () => {
 
       expect(await b.quarantined()).toEqual([broken])
     })
+  })
+
+  it('fails the poll when a quarantine can\'t be recorded, and records it at the next sync', async () => {
+    const a = await startDevice('device-a')
+    const b = await startDevice('device-b')
+    const itemId = await a.create('item-1', { title: 'broken' })
+    await a.sync()
+    const stored = server.items.get(itemId)!
+    const cipher = stored.snapshot!.cipher
+    stored.snapshot = { ...stored.snapshot!, cipher: `${cipher[0] === 'A' ? 'B' : 'A'}${cipher.slice(1)}` }
+    vi.spyOn(manualRecoveryStoreModule, 'upsertManualRecoveryEntry').mockRejectedValueOnce(new Error('store failed'))
+    b.services.itemReconciler.reconcile(itemId, { fetch: true })
+
+    expect(await b.poll()).toBe('failure')
+    expect(await b.quarantined()).toEqual([])
+
+    expect(await b.poll()).toBe('success')
+    expect(await b.quarantined()).toEqual([itemId])
   })
 
   it('splits a change set over the row limit, and another device applies the rows in order', async () => {

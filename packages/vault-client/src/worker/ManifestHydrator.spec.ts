@@ -503,6 +503,26 @@ describe('ManifestHydrator', () => {
         expect(order).toEqual(['flush', 'index', 'versions'])
       })
 
+      it('fails without recording versions when the items\' quarantines can\'t be cleared, so they are fetched again', async () => {
+        onItemsSettledSpy.mockRejectedValueOnce(new Error('store failed'))
+
+        await expect(hydrator.fetchAndHydrateRemoteItems(params())).rejects.toThrow('store failed')
+
+        expect(mockIndexManager.addItemIds).toHaveBeenCalledWith(['item-new', 'item-known'])
+        expect(mockItemSyncState.importBaseVersions).not.toHaveBeenCalled()
+      })
+
+      it('stores the other items before failing for a quarantine it can\'t record', async () => {
+        mockDecryptBytes.mockRejectedValueOnce(new Error('bad tag'))
+        onDecryptionFailureSpy.mockRejectedValueOnce(new Error('store failed'))
+
+        await expect(hydrator.fetchAndHydrateRemoteItems(params())).rejects.toThrow('store failed')
+
+        expect(onDecryptionFailureSpy).toHaveBeenCalledTimes(1)
+        expect(mockIndexManager.addItemIds).toHaveBeenCalledTimes(1)
+        expect(mockItemSyncState.importBaseVersions).toHaveBeenCalledTimes(1)
+      })
+
       it('reports the snapshots\' server heads once the docs are stored', async () => {
         mockDocStore.hydrateAutomergeDocumentBinary.mockResolvedValue({ hasLocalChanges: false, incomingHeads: ['head-1'] })
 
@@ -613,6 +633,19 @@ describe('ManifestHydrator', () => {
 
         expect(result.hasFailures).toBe(true)
         expect(onRepeatedHydrationError).toHaveBeenCalledWith('item-err', expect.any(Error), 7)
+      })
+
+      it('is reported again at the next failure if its quarantine can\'t be recorded', async () => {
+        mockDocStore.hydrateAutomergeDocumentBinary.mockRejectedValue(new Error('corrupt doc'))
+        onRepeatedHydrationError.mockRejectedValueOnce(new Error('store failed'))
+        for (let attempt = 1; attempt < REPEATED_ERROR_LIMIT; attempt += 1) {
+          await hydrator.fetchAndHydrateRemoteItems(params())
+        }
+
+        await expect(hydrator.fetchAndHydrateRemoteItems(params())).rejects.toThrow('store failed')
+        await hydrator.fetchAndHydrateRemoteItems(params())
+
+        expect(onRepeatedHydrationError).toHaveBeenCalledTimes(2)
       })
 
       it('starts counting again after it hydrates', async () => {

@@ -717,15 +717,12 @@ describe('ItemOperations', () => {
         const mockEntries: any[] = []
         mockReadManualRecoveryEntries.mockResolvedValue(mockEntries)
 
-        deps.recoveryManager['setInFlight']('item-5' as ItemId, 'snapshotFailure', true)
-
         const newItemId = await operations.recreateOversizedItem('item-5' as ItemId)
 
         expect(typeof newItemId).toBe('string')
         expect(newItemId).not.toBe('item-5')
         expect(getAutomergeItemMock).toHaveBeenCalledWith('item-5')
         expect(mockRemoveManualRecoveryEntryByItemId).toHaveBeenCalledWith('account-1', 'item-5')
-        expect(deps.recoveryManager['isInFlight']('item-5' as ItemId)).toBe(false)
         expect(markDocumentDirtyMock).toHaveBeenCalledWith(newItemId)
         expect(markDocumentDirtyMock).toHaveBeenCalledWith('item-5')
         expect(emitMock).toHaveBeenCalledWith({ type: 'recoveryItemsChanged', entries: mockEntries })

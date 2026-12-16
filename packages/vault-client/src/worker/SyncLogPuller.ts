@@ -50,8 +50,11 @@ export interface SyncLogPullerDeps {
   /** Stores the `pulledAt` S2 records applying rows set, which has to happen before the cursor moves past their rows */
   itemSyncState: Pick<ItemSyncState, 'save'>
   onKeyVersionMissing?: (kver: string) => void
-  /** Called once a page with the items it applied changes other devices pushed to */
-  onRemoteChangesApplied?: (itemIds: ItemId[]) => void
+  /**
+   * Called once a page with the items it applied changes other devices pushed to. A failure fails the
+   * page, and the items are reported again with the next one.
+   */
+  onRemoteChangesApplied?: (itemIds: ItemId[]) => Promise<void>
   /** Loads the rest of the state the session syncs from */
   onLoad?: () => Promise<void>
 }
@@ -76,6 +79,8 @@ export class SyncLogPuller {
    * storage under a saved cursor yet
    */
   private readonly unflushedItems = new Set<ItemId>()
+  /** Items log rows were applied to that `onRemoteChangesApplied` hasn't handled yet */
+  private readonly unreportedItems = new Set<ItemId>()
   /** Saves run one at a time, so a slow flush can't let an older cursor overwrite a newer one */
   private readonly saveMutex = new AsyncMutex()
   /**
@@ -171,6 +176,7 @@ export class SyncLogPuller {
     }
     this.ownSeqs.clear()
     this.unflushedItems.clear()
+    this.unreportedItems.clear()
     this.dispatch({ type: 'stop' })
   }
 
@@ -277,14 +283,13 @@ export class SyncLogPuller {
   }
 
   /**
-   * Applies a page of the log in seq order, then stores the docs it changed and indexes them. Throws,
-   * leaving the cursor where it stopped, if storage fails.
+   * Applies a page of the log in seq order, then stores the docs it changed, indexes them and reports
+   * them. Throws, leaving the cursor where it stopped, if storage fails.
    */
   async process(page: LogPage): Promise<void> {
     if (this.deps.session.isShutdown) return
     this.observeServerClock(page.serverNow)
     const entries = [...page.entries].sort((a, b) => a.seq - b.seq)
-    const appliedItems = new Set<ItemId>()
     const context: PageContext = { timedOutKeys: new Set<string>() }
     const start = { ...this.position }
     let stoppedAtGap = false
@@ -302,7 +307,7 @@ export class SyncLogPuller {
           // brings them back after a crash, so the cursor waits for the doc as for a pulled row.
           this.unflushedItems.add(entry.itemId)
         } else if (await this.handleEntry(entry, context)) {
-          appliedItems.add(entry.itemId)
+          this.unreportedItems.add(entry.itemId)
           this.unflushedItems.add(entry.itemId)
         }
         this.position.cursor = entry.seq
@@ -318,16 +323,20 @@ export class SyncLogPuller {
       if (this.position.cursor !== start.cursor || this.position.lastPullAt !== start.lastPullAt) {
         this.saveDebounced()
       }
-      if (appliedItems.size > 0) {
-        const items = Array.from(appliedItems)
-        this.deps.onRemoteChangesApplied?.(items)
-      }
     }
 
     // Not once shutdown may be clearing local data
     if (!this.deps.session.isShutdown) {
       await this.deps.incoming.indexApplied()
+      await this.reportApplied()
     }
+  }
+
+  /** Reports the applied items, keeping them for the next page if that fails, since the cursor has passed their rows */
+  private async reportApplied(): Promise<void> {
+    if (this.unreportedItems.size === 0) return
+    await this.deps.onRemoteChangesApplied?.(Array.from(this.unreportedItems))
+    this.unreportedItems.clear()
   }
 
   /** Own rows the cursor has passed, such as those a gap skipped, can no longer echo */
