@@ -274,6 +274,40 @@ describe('sync log', () => {
     expect((await b.read(itemId))?.title).toBe('three')
   })
 
+  it.each([
+    ['after reading the log', (device: Device) => device.manifestSync()],
+    // Catching up syncs the manifest before it reads the log
+    ['before reading the log', async (device: Device) => {
+      await device.services.puller.rewind()
+      await device.poll()
+    }],
+  ])('applies a parked row in the poll that syncs the manifest %s, without asking for another', async (_when, sync) => {
+    const a = await startDevice('device-a')
+    const b = await startDevice('device-b')
+    const itemId = await a.create('item-1', { title: 'one' })
+    await a.sync()
+    const snapshot = server.items.get(itemId)!
+    await a.edit(itemId, { title: 'two' })
+    await a.poll()
+    // B parks the edit's row, since its parent is in a row B never sees, and tries it again a minute later
+    server.loseRow(1)
+    server.items.clear()
+    const later = server.clock() + SYNC_TIMEOUTS.gapWait
+    server.clock = () => later
+    await b.poll()
+    await b.poll()
+    expect(await b.services.syncLogDatabase.getAll(SYNC_LOG_STORES.parked)).toHaveLength(1)
+
+    server.items.set(itemId, snapshot)
+    const flush = vi.mocked(b.services.orchestrator.flush)
+    flush.mockClear()
+    await sync(b)
+
+    expect((await b.read(itemId))?.title).toBe('two')
+    expect(await b.services.syncLogDatabase.getAll(SYNC_LOG_STORES.parked)).toEqual([])
+    expect(flush).not.toHaveBeenCalled()
+  })
+
   it('stores the doc a parked row heals before deleting the row, so a crash keeps its change', async () => {
     const a = await startDevice('device-a')
     // Docs reach storage only when something flushes them

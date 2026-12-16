@@ -19,12 +19,12 @@ The local Automerge doc in IndexedDB is always the complete, authoritative state
 
 ### The poll
 
-All of it runs in one loop. `SyncOrchestrator` runs one poll at a time, and `SyncPoller.executePoll` is a fixed pipeline, so every phase shares one online state, abort signal, auth pause and backoff, and no two uploads overlap:
+All of it runs in one loop. `SyncOrchestrator` runs one poll at a time, waiting for an aborted one to settle too, and `SyncPoller.executePoll` is a fixed pipeline, so every phase shares one online state, abort signal, auth pause and backoff, and no two uploads overlap:
 
 1. **Manifest sync, `beforeRead`:** only for an ask that must come before the read (catch-up).
 2. **Push pending changes and read the log.**
 3. **Manifest sync, `afterRead`:** for any other ask, or the periodic one.
-4. **Heal:** `ItemReconciler.runDue`.
+4. **Heal:** `ItemReconciler.runDue`. It comes after both manifest phases, so a manifest sync makes the waiting items due without asking for another poll.
 5. **Upload due snapshots,** then settle a rewrite's items.
 
 ## Sync log

@@ -300,6 +300,14 @@ describe('ItemReconciler', () => {
     expect(incoming.apply).toHaveBeenCalledTimes(3)
   })
 
+  it('asks for no poll after a manifest sync, since the poll that ran it works on the items', async () => {
+    await reconciler.park(entry(1), 'missingDeps')
+
+    reconciler.onManifestSynced()
+
+    expect(onWorkDue).not.toHaveBeenCalled()
+  })
+
   it('re-applies rows without fetching the snapshot again after later rows and a manifest sync', async () => {
     incoming.apply.mockResolvedValue(false)
     await reconciler.park(entry(1), 'missingDeps')

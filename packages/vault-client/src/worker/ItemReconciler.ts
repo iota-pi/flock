@@ -180,10 +180,11 @@ export class ItemReconciler {
 
   /**
    * A manifest sync may have merged what any item was waiting for. It fetched every snapshot newer
-   * than this device's itself, so the items apply their rows again without fetching.
+   * than this device's itself, so the items apply their rows again without fetching. It asks for no
+   * poll, since the one that ran the sync goes on to `runDue`, or if it fails, the next one does.
    */
   onManifestSynced(): void {
-    this.retryAll(false)
+    this.markAllDue(false)
   }
 
   /**
@@ -194,12 +195,6 @@ export class ItemReconciler {
   onKeyringUpdated(): void {
     this.isQuarantineRetryDue = true
     this.markAllDue(true)
-    this.deps.onWorkDue()
-  }
-
-  private retryAll(refetchSnapshots: boolean): void {
-    if (this.items.size === 0) return
-    this.markAllDue(refetchSnapshots)
     this.deps.onWorkDue()
   }
 
