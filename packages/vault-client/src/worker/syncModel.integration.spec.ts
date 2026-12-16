@@ -5,6 +5,7 @@ import { fence } from './__test__/crashFence'
 import { Device } from './__test__/syncLogHarness'
 import {
   assertConverged,
+  ChangeSetting,
   commandArbitrary,
   Crash,
   Create,
@@ -354,6 +355,37 @@ describe('sync model', () => {
 
       await quiesce(world, setup.model)
       expect(await a.liveIds()).toEqual([itemId])
+      await assertConverged(world, setup.model, observers)
+    })
+
+    // The first settings write creates the settings document. Its index entry and pending mark were
+    // stored at once but the doc was left to the Repo's throttled save, so a crash in between left a
+    // listed doc with no data, which was quarantined, and the setting was lost.
+    it('keeps the first settings change through a crash', { timeout: 60_000 }, async () => {
+      await expect(runScenario(2, [
+        new ChangeSetting(0),
+        new Crash(0, 'none', 0),
+      ])).resolves.toBeUndefined()
+    })
+
+    it('never indexes a settings document that a crash kept from storage', async () => {
+      const setup = await createWorld(1)
+      world = setup.real
+      const [a] = world.devices
+      const docStore = a.services.docStore
+      const flushToStorage = docStore.flushToStorage.bind(docStore)
+      const spy = vi.spyOn(docStore, 'flushToStorage').mockImplementation(async ids => {
+        fence(a.name)
+        await flushToStorage(ids)
+      })
+      await a.changeSettings({ e1: 1 })
+      expect(spy).toHaveBeenCalledWith([a.settingsId])
+      await a.crash()
+      await a.start()
+      expect(await a.liveIds()).toEqual([])
+      expect(await a.pending()).toEqual([])
+
+      await quiesce(world, setup.model)
       await assertConverged(world, setup.model, observers)
     })
 

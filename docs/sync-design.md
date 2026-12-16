@@ -124,7 +124,7 @@ Two rules (`ItemSyncState.isCovered`) keep every change in some snapshot, and ma
 
 - **S1. Log before snapshot.** `SnapshotBuilder` builds a snapshot only when the doc has nothing after its server heads, checked in the same synchronous section as `Automerge.save`. Otherwise it returns `deferred`, and the caller pushes and builds again. So every change in a snapshot is already in the log, except a change the log can't carry (`snapshotOnly`).
 - **S2. Backstop at manifest sync.** A device that holds a change must upload it if nobody else does. `ManifestSyncManager` marks an item dirty when its doc contains the server snapshot's heads and has others too. It checks:
-  - snapshots newer than `baseVersion`;
+  - snapshots newer than `baseVersion`. The dirty flag is set before the new base version is saved, so one save writes both: after a crash that kept only the version, nothing would look at the item until the grace period below ends;
   - items with pulled changes no snapshot has confirmed after a day (`pulledAt` in the sync record, `pulledChangesGrace`), which gives the author its chance first. Their server version equals `baseVersion`, so nothing else would look at them. `pulledAt` must be saved before the cursor passes the row, or a parked row is deleted.
 
 **Why a stale snapshot can't stay stale.** Say A and B upload snapshots that each lack the other's change, and B's wins. A's base version is now behind, so its next manifest sync looks at the item, finds changes B's snapshot lacks and uploads. If A never comes back, another device that pulled its change uploads once the grace period is over. So the server's snapshot can lack a change for up to an hour, or a day if A never returns. Only a device that hydrates without reading the log is affected, and a new or long-away device reads the whole retained log. If A never returns and every device that pulled the change stops syncing within the day, the log row is its only copy on the server, and it goes when the row expires.
@@ -266,7 +266,8 @@ Items that can't be synced are quarantined in `manualRecoveryStore` and shown to
 
 - **The store is unsealed,** so `detail` (`ManualRecoveryDetail`) holds a fixed code plus at most a size or a stage. `quarantine` takes no error, because an error message can quote decrypted content; callers log it instead.
 - **What clears an entry.** A server-confirmed snapshot upload or an explicit user action clears any kind. `pullDecryption` also clears when an entry from another device applies, `missingChanges` when the item heals, and `snapshotDecryption` or `hydrationFailed` when the server copy merges.
-- **The inbound phases await the quarantines they record and clear,** so one that can't be written fails the poll and is tried again. Nothing that would stop the retry moves first: `ManifestHydrator` clears quarantines before recording base versions. The exception is `SnapshotPusher`, which only logs a failure.
+- **The inbound phases await the quarantines they record and clear,** so one that can't be written fails the poll and is tried again. Nothing that would stop the retry moves first: `ManifestHydrator` clears quarantines before recording base versions.
+- **`SnapshotPusher` takes an item out of the queue only once its quarantine is stored.** If it can't be, the item stays dirty for the next poll, but the poll doesn't fail, so other items still upload. It clears the item by the tick it was built at, so an edit, retry or deletion made during the write stays queued.
 - A weaker quarantine never overwrites an `oversized` entry. Check `kind`, never reason text.
 
 ## One active tab

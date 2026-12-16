@@ -3,6 +3,7 @@ import * as Automerge from '@automerge/automerge/slim'
 import { SYNC_LOG_TTL_DAYS, type ItemId } from '@vault/shared'
 import type { Keyring } from '../../keys/Keyring'
 import { SYNC_TIMEOUTS } from '../../shared/syncConfig'
+import { DEFAULT_SYNC_DOMAIN, type SyncDomain } from '../domain'
 import { FakeVaultServer } from './FakeVaultServer'
 import { createAccountKeys, Device, installLocalStorage } from './syncLogHarness'
 
@@ -20,6 +21,11 @@ const DAY = 24 * HOUR
 const LOG_TTL = SYNC_LOG_TTL_DAYS * DAY
 const DEVICE_NAMES = ['device-a', 'device-b', 'device-c', 'device-d'] as const
 const EDIT_KEY = /^e\d+$/
+/** The settings the devices sync: the edit keys of a run, which has far fewer commands than this */
+const SETTINGS_DOMAIN: SyncDomain = {
+  ...DEFAULT_SYNC_DOMAIN,
+  syncedMetadataKeys: Array.from({ length: 200 }, (_, i) => `e${i + 1}`),
+}
 /** Rounds a quiesce may take before the system counts as not converging */
 const MAX_QUIESCE_ROUNDS = 8
 /**
@@ -35,6 +41,8 @@ export interface Model {
   readonly deviceCount: number
   /** Every item created, in order */
   items: ItemId[]
+  /** Every settings document written. Apart from `items`, because the app never edits or deletes one as an item. */
+  settingsDocs: Set<ItemId>
   nextItem: number
   nextEdit: number
   /** What each device has done that it may not have stored yet, so that a crash may lose it */
@@ -196,6 +204,28 @@ export class Edit extends DeviceCommand {
 
   toString(): string {
     return `edit(${deviceName(this.device)}, item#${this.item})`
+  }
+}
+
+/**
+ * Changes an account setting, which counts as stored once the change returns. The harness's devices
+ * have their own account IDs, so each has its own settings document, which the others sync as an item.
+ */
+export class ChangeSetting extends DeviceCommand {
+  async run(model: Model, world: World): Promise<void> {
+    const device = world.devices[this.device]
+    const itemId = device.settingsId
+    const key = `e${model.nextEdit}`
+    model.nextEdit += 1
+    await as(world, device, () => device.changeSettings({ [key]: model.nextEdit }))
+    model.settingsDocs.add(itemId)
+    record(model, this.device, { kind: 'create', itemId })
+    record(model, this.device, { kind: 'edit', itemId, key })
+    markStored(model, this.device, [itemId])
+  }
+
+  toString(): string {
+    return `changeSetting(${deviceName(this.device)})`
   }
 }
 
@@ -621,6 +651,7 @@ export function commandArbitrary(deviceCount: number): fc.Arbitrary<SyncCommand>
     { weight: 6, arbitrary: device.map(d => new Create(d)) },
     { weight: 16, arbitrary: fc.tuple(device, item).map(([d, i]) => new Edit(d, i)) },
     { weight: 1, arbitrary: fc.tuple(device, item).map(([d, i]) => new Delete(d, i)) },
+    { weight: 2, arbitrary: device.map(d => new ChangeSetting(d)) },
     { weight: 10, arbitrary: device.map(d => new Poll(d)) },
     { weight: 3, arbitrary: device.map(d => new UploadSnapshots(d)) },
     { weight: 2, arbitrary: device.map(d => new ManifestSync(d)) },
@@ -671,7 +702,7 @@ export async function createWorld(deviceCount: number): Promise<{ model: Model; 
   world.server.clock = () => now(world)
   for (let i = 0; i < deviceCount; i += 1) {
     world.devices.push(await new Device(deviceName(i), world.server, world.keys, {
-      config: { repoSaveDebounceMs: REPO_SAVE_DEBOUNCE_MS },
+      config: { repoSaveDebounceMs: REPO_SAVE_DEBOUNCE_MS, domain: SETTINGS_DOMAIN },
     }).start())
   }
   for (const device of world.devices) {
@@ -680,6 +711,7 @@ export async function createWorld(deviceCount: number): Promise<{ model: Model; 
   const model: Model = {
     deviceCount,
     items: [],
+    settingsDocs: new Set(),
     nextItem: 1,
     nextEdit: 1,
     unstored: new Map(),
@@ -699,9 +731,10 @@ export async function destroyWorld(world: World, observers: Device[] = []): Prom
 
 /** What the system looks like, in enough detail that two equal fingerprints mean nothing moved */
 async function fingerprint(world: World, model: Model): Promise<string> {
+  const ids = [...model.items, ...model.settingsDocs]
   const devices = await Promise.all(world.devices.map(async device => ({
     pending: (await device.pending()).sort(),
-    heads: await Promise.all(model.items.map(async id => (await device.heads(id))?.sort() ?? null)),
+    heads: await Promise.all(ids.map(async id => (await device.heads(id))?.sort() ?? null)),
   })))
   const server = {
     head: world.server.head,

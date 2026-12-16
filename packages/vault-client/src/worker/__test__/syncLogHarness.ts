@@ -215,6 +215,15 @@ export class Device {
     await this.services.itemOperations.mutateItem(id, changes as Partial<VaultDoc>)
   }
 
+  /** Changes account settings, which only reach the settings document if the domain syncs their keys */
+  async changeSettings(changes: Record<string, unknown>): Promise<void> {
+    await this.services.accountSettings.mutate(changes)
+  }
+
+  get settingsId(): ItemId {
+    return this.services.accountSettings.docId
+  }
+
   async read(id: ItemId): Promise<Record<string, unknown> | null> {
     return this.services.docStore.getAutomergeItem(id) as Promise<Record<string, unknown> | null>
   }

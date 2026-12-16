@@ -225,8 +225,8 @@ describe('SnapshotPusher', () => {
     const result = await push()
 
     expect(result).toEqual({ persisted: 0, total: 0, success: true })
-    // Unconditionally, so it isn't retried while quarantined
-    expect(mockTracker.clearDirty).toHaveBeenCalledWith('item-1')
+    // So it isn't retried while quarantined
+    expect(mockTracker.clearDirty).toHaveBeenCalledWith('item-1', 1)
     expect(mockEventHub.emit).toHaveBeenCalledWith(
       expect.objectContaining({ type: 'snapshotFailed', itemId: 'item-1' }),
     )
@@ -257,7 +257,7 @@ describe('SnapshotPusher', () => {
 
     await push()
 
-    expect(mockTracker.clearDirty).toHaveBeenCalledWith('item-1')
+    expect(mockTracker.clearDirty).toHaveBeenCalledWith('item-1', 1)
     expect(mockEventHub.emit).not.toHaveBeenCalledWith(expect.objectContaining({ type: 'snapshotFailed' }))
     expect(mockRecoveryManager.quarantine).not.toHaveBeenCalled()
   })
@@ -1285,6 +1285,101 @@ describe('SnapshotPusher', () => {
         expect(pusher['oversizedItems'].has('item-1' as ItemId)).toBe(false)
         expect(state.listDirty()).not.toContain('item-1' as ItemId)
       })
+    })
+
+    describe('a quarantine that can\'t be recorded', () => {
+      const itemId = 'item-1' as ItemId
+      const snapshotFailures = () => mockEventHub.emit.mock.calls.filter(([event]: any) => event.type === 'snapshotFailed')
+
+      beforeEach(() => {
+        vi.spyOn(console, 'error').mockImplementation(() => {})
+        mockUpsertManualRecoveryEntry.mockClear()
+      })
+
+      it('keeps a failing item queued, and quarantines it after another run of failures', async () => {
+        mockHandle.doc.mockReturnValue(undefined)
+        mockUpsertManualRecoveryEntry.mockRejectedValueOnce(new DOMException('The disk is full', 'QuotaExceededError'))
+        tracker.markItemDirty(itemId)
+
+        for (let i = 0; i < 5; i += 1) await uploadNow()
+
+        expect(mockUpsertManualRecoveryEntry).toHaveBeenCalledTimes(1)
+        expect(state.isDirty(itemId)).toBe(true)
+        expect(tracker.isDue()).toBe(true)
+        expect(snapshotFailures()).toHaveLength(0)
+
+        for (let i = 0; i < 5; i += 1) await push()
+
+        expect(mockUpsertManualRecoveryEntry).toHaveBeenCalledTimes(2)
+        expect(state.isDirty(itemId)).toBe(false)
+        expect(snapshotFailures()).toHaveLength(1)
+      })
+
+      it('uploads the item at the next poll if it has stopped failing', async () => {
+        mockHandle.doc.mockReturnValue(undefined)
+        mockUpsertManualRecoveryEntry.mockRejectedValueOnce(new Error('store failed'))
+        mockPutSnapshots.mockResolvedValue({ success: true, persisted: 1 })
+        tracker.markItemDirty(itemId)
+        for (let i = 0; i < 5; i += 1) await uploadNow()
+
+        mockHandle.doc.mockReturnValue({ id: itemId, type: 'note' })
+        await expect(push()).resolves.toEqual({ persisted: 1, total: 1, success: true })
+
+        expect(state.isDirty(itemId)).toBe(false)
+      })
+
+      it('keeps an oversized item queued, and quarantines it at the next poll', async () => {
+        createPusher({ maxPayloadBytes: 10 })
+        mockUpsertManualRecoveryEntry.mockRejectedValueOnce(new Error('store failed'))
+        tracker.markItemDirty(itemId)
+
+        expect((await uploadNow()).success).toBe(false)
+        expect(state.isDirty(itemId)).toBe(true)
+        expect(tracker.isDue()).toBe(true)
+        expect(snapshotFailures()).toHaveLength(0)
+
+        expect((await push()).success).toBe(true)
+        expect(mockUpsertManualRecoveryEntry).toHaveBeenCalledTimes(2)
+        expect(state.isDirty(itemId)).toBe(false)
+        expect(tracker.isDue()).toBe(false)
+        expect(snapshotFailures()).toHaveLength(1)
+      })
+
+      it('still uploads the other items', async () => {
+        mockPutSnapshots.mockResolvedValue({ success: true, persisted: 1 })
+        vault.encryptBytes.mockResolvedValueOnce({ iv: 'mock-iv', cipher: OVERSIZED_CIPHER, kver: '1' })
+        createPusher({ maxPayloadBytes: 1000 })
+        mockUpsertManualRecoveryEntry.mockRejectedValueOnce(new Error('store failed'))
+        tracker.markItemDirty(itemId)
+        tracker.markItemDirty('item-2' as ItemId)
+
+        await expect(uploadNow()).resolves.toEqual({ persisted: 1, total: 1, success: false })
+
+        expect(state.listDirty()).toEqual([itemId])
+      })
+    })
+
+    it('keeps an oversized item queued if it is retried while its quarantine is being stored', async () => {
+      const itemId = 'item-1' as ItemId
+      vi.spyOn(console, 'error').mockImplementation(() => {})
+      createPusher({ maxPayloadBytes: 10 })
+      mockUpsertManualRecoveryEntry.mockImplementationOnce(async () => {
+        pusher.clearOversized(itemId)
+        tracker.markItemDirty(itemId, 0)
+        return { entry: { id: itemId }, changed: true }
+      })
+      tracker.markItemDirty(itemId)
+
+      await uploadNow()
+      expect(state.isDirty(itemId)).toBe(true)
+      expect(tracker.isDue()).toBe(true)
+
+      // The retry finds it oversized still, and settles it
+      mockUpsertManualRecoveryEntry.mockClear()
+      await push()
+      expect(mockUpsertManualRecoveryEntry).toHaveBeenCalledTimes(1)
+      expect(state.isDirty(itemId)).toBe(false)
+      expect(tracker.isDue()).toBe(false)
     })
 
     describe('Missing Auth Token Handling', () => {

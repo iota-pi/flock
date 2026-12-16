@@ -6,6 +6,7 @@ import { SYNC_TIMEOUTS } from '../shared/syncConfig'
 import { SYNC_LOG_STORES } from '../shared/syncLogStorage'
 import { FakeVaultServer } from './__test__/FakeVaultServer'
 import { toDocumentIdFromItemId } from './utils/automerge'
+import { fence } from './__test__/crashFence'
 import { createAccountKeys, Device, installLocalStorage } from './__test__/syncLogHarness'
 
 const DAY = 24 * 60 * 60 * 1000
@@ -289,6 +290,33 @@ describe('sync log', () => {
       await a.poll()
 
       await a.manifestSync()
+      await a.uploadSnapshots()
+
+      server.expireLog()
+      const c = await startDevice('device-c')
+      await c.poll()
+      expect(await c.read(itemId)).toMatchObject({ title: 'from a', body: 'from b' })
+    })
+
+    it('still heals it after a crash straight after the base version is saved (S2)', async () => {
+      const { a, itemId } = await raceSnapshots()
+      await a.poll()
+      const version = server.items.get(itemId)!.version
+      const state = a.services.itemSyncState
+      const importBaseVersions = state.importBaseVersions.bind(state)
+      const spy = vi.spyOn(state, 'importBaseVersions').mockImplementation(async updates => {
+        await importBaseVersions(updates)
+        fence(a.name)
+      })
+
+      await a.manifestSync()
+      expect(spy).toHaveBeenCalledWith([[itemId, version]])
+      await a.crash()
+      await a.start()
+
+      // The stored version says A is up to date, so only the dirty flag says it owes a snapshot
+      expect(a.services.itemSyncState.getBaseVersion(itemId)).toBe(version)
+      expect(a.services.itemSyncState.isDirty(itemId)).toBe(true)
       await a.uploadSnapshots()
 
       server.expireLog()
