@@ -1,4 +1,4 @@
-import { MAX_INCREMENTAL_MESSAGE_BYTES, type ItemId } from '@vault/shared'
+import { FRESH_LOG_GAP_MS, MAX_INCREMENTAL_MESSAGE_BYTES, type ItemId } from '@vault/shared'
 import { generateVaultKey } from '../keys/crypto'
 import type { Keyring } from '../keys/Keyring'
 import * as manualRecoveryStoreModule from '../shared/manualRecoveryStore'
@@ -175,7 +175,6 @@ describe('sync log', () => {
     await b.poll()
 
     expect(b.services.puller.cursor).toBe(0)
-    expect(b.services.puller.gapRepollDelay).toBe(SYNC_TIMEOUTS.gapRepollBase)
     expect(b.services.puller.hasImmediatePendingPulls()).toBe(false)
     expect(await b.read(second)).toBeNull()
 
@@ -183,7 +182,6 @@ describe('sync log', () => {
     await b.poll()
 
     expect(b.services.puller.cursor).toBe(2)
-    expect(b.services.puller.gapRepollDelay).toBeUndefined()
     expect((await b.read(first))?.title).toBe('one')
     expect((await b.read(second))?.title).toBe('two')
   })
@@ -202,7 +200,7 @@ describe('sync log', () => {
     const lost = server.head - 1
     server.loseRow(lost)
     // The row after the gap is old enough that the missing one can't still be in flight
-    const later = server.clock() + SYNC_TIMEOUTS.gapWait
+    const later = server.clock() + FRESH_LOG_GAP_MS
     server.clock = () => later
 
     await b.poll()
@@ -221,6 +219,8 @@ describe('sync log', () => {
     // A row B can't apply: its parent is in a row B never sees
     server.loseRow(1)
     server.items.clear()
+    const later = server.clock() + FRESH_LOG_GAP_MS
+    server.clock = () => later
     await b.poll()
     expect(await b.read(itemId)).toBeNull()
 
@@ -244,7 +244,7 @@ describe('sync log', () => {
     // B parks the edit's row, since its parent is in a row B never sees, and stores its cursor past it
     server.loseRow(1)
     server.items.clear()
-    const later = server.clock() + SYNC_TIMEOUTS.gapWait
+    const later = server.clock() + FRESH_LOG_GAP_MS
     server.clock = () => later
     await b.poll()
     expect(await b.read(itemId)).toBeNull()
@@ -754,7 +754,7 @@ describe('sync log', () => {
       await a.edit(itemId, { title: 'three' })
       await a.poll()
       server.loseRow(server.head - 1)
-      const later = server.clock() + SYNC_TIMEOUTS.gapWait
+      const later = server.clock() + FRESH_LOG_GAP_MS
       server.clock = () => later
       const heal = vi.spyOn(b.services.itemReconciler, 'runDue')
       vi.spyOn(b.services.manifestHydrator, 'fetchSnapshots').mockRejectedValueOnce(new Error('IndexedDB read failed'))
@@ -935,7 +935,7 @@ describe('sync log', () => {
       await a.edit(itemId, { title: 'after the TTL' })
       await a.sync()
       server.expireLog(server.head - 1)
-      server.clock = () => start + 28 * DAY + SYNC_TIMEOUTS.gapWait
+      server.clock = () => start + 28 * DAY + FRESH_LOG_GAP_MS
       const fetchManifest = vi.spyOn(server, 'fetchManifest')
 
       // The server's clock shows B is behind, so it drops the page, catches up and reads again at once
@@ -979,7 +979,7 @@ describe('sync log', () => {
       await a.sync()
       const start = Date.now()
       server.expireLog(1)
-      server.clock = () => start + SYNC_TIMEOUTS.gapWait
+      server.clock = () => start + FRESH_LOG_GAP_MS
 
       const b = await startDevice('device-b')
       const fetchManifest = vi.spyOn(server, 'fetchManifest')
@@ -990,19 +990,28 @@ describe('sync log', () => {
       expect(b.services.manifestSyncManager.getDueAt()).not.toBe(Date.now())
     })
 
-    it('still waits on a fresh gap while catching up', async () => {
+    it('reads nothing past rows the TTL removed while the next is fresh, then passes them after a restart', async () => {
       const a = await startDevice('device-a')
-      await a.create('item-1', { title: 'first' })
+      const first = await a.create('item-1', { title: 'first' })
+      await a.sync()
+      server.expireLog()
+      const second = await a.create('item-2', { title: 'second' })
       await a.poll()
-      await a.create('item-2', { title: 'second' })
-      await a.poll()
-      server.hiddenSeqs.add(1)
 
       const b = await startDevice('device-b')
-      await b.poll()
-
+      expect(await b.poll()).toBe('success')
       expect(b.services.puller.cursor).toBe(0)
-      expect(b.services.puller.gapRepollDelay).toBeDefined()
+      expect(b.services.puller.hasImmediatePendingPulls()).toBe(false)
+      expect((await b.read(first))?.title).toBe('first')
+      expect(await b.read(second)).toBeNull()
+
+      await b.restart()
+      const later = server.clock() + FRESH_LOG_GAP_MS
+      server.clock = () => later
+      expect(await b.poll()).toBe('success')
+
+      expect(b.services.puller.cursor).toBe(server.head)
+      expect((await b.read(second))?.title).toBe('second')
     })
   })
 

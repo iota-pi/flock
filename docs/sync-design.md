@@ -34,7 +34,11 @@ Each account has one strictly ordered log, the `FlockSyncLog` table, keyed by `a
 ### Server
 
 - **Rows are contiguous.** Every committed push uses exactly the next seqs, and a failed push uses none. One `TransactWriteItems` updates the head row (`seq: 0`, with the condition `head = :expected`) and puts each message. The head row isn't on the `FlockAccounts` record, because `extendSession` writes that, and a write to an item in a running transaction fails. All of an account's appends serialise on the head row, which is fine for one user's devices.
-- **Reads are consistent `Query`s on the base table,** strictly `seq > after`, with no GSI, page token or lookback. `Query` is read-committed, so it may show some rows of a multi-row transaction and not others. Contiguity makes that harmless, because the client never moves past a missing seq it might still see.
+- **Reads are consistent `Query`s on the base table,** strictly `seq > after`, with no GSI, page token or lookback. `Query` is read-committed, so it may show some rows of a multi-row transaction and not others. Contiguity makes that harmless, because a missing seq shows that a row may still be on its way.
+- **A page ends before a fresh gap** (`readLog`). If a seq is missing and the next visible row is under `FRESH_LOG_GAP_MS` (a minute) old, the server reads again after about 50ms. If the gap is still there, the page stops before it, with `truncated: true`.
+  - A truncated page isn't the end of the log, but it never sets `hasMore`: reading again at once would return the same page, in a 0ms loop.
+  - An older gap is passed through, since its rows have expired or been lost, and the client decides what to do about it. So a gap holds reading up for a minute at most.
+  - Missing rows with nothing visible after them don't show as a gap. The next read is still after the last row returned, so it returns them once they're visible.
 - **A row's `encryptedMessage` is a run of Automerge change chunks** encrypted with the item's ID. An item's change set can span several rows, in dependency order.
 - **Rows expire after `SYNC_LOG_TTL_DAYS` (30).** Snapshots are the lasting copy.
 
@@ -65,7 +69,12 @@ For each entry, in seq order: check contiguity, skip an own echo, decrypt, apply
 
 ### Gaps
 
-A gap is a missing seq between the cursor and the next visible row. Where reading stopped, and whether the device is catching up, is one state value moved by the pure `transitionLogPull` (`logPullState.ts`).
+A gap is a missing seq between the cursor and the next visible row. The server holds fresh gaps back (see "Server" above), and waits longer than `gapWait`, so the client only meets stale ones. It doesn't read `truncated` yet, so it takes a truncated page for the end of the log:
+
+- **Nothing is skipped.** The cursor stops before the gap, and the next poll, at the normal rate, reads from there. `lastPullAt` moves on, but the unread rows are at most about a minute older than it, far inside the margin between `logCatchUpAge` and the TTL.
+- **Catching up can finish early,** if the first row after the expired ones is under a minute old. The expired rows then count as lost once the gap is passed, which costs a logged error and one more manifest sync.
+
+Where reading stopped, and whether the device is catching up, is one state value moved by the pure `transitionLogPull` (`logPullState.ts`).
 
 - **Fresh gap.** The next visible row is under `gapWait` (30s) old, so the missing row may be part of a transaction that isn't fully visible yet. The cursor stays, and the orchestrator re-polls after 1s, 2s, 4s and so on, up to 16s. The poll still reports `'success'`, and the wait never counts as an immediate pull (rule 4).
 - **Stale gap.** The next visible row is older than that, or the gap has lasted that long. The row was lost, which can't happen by design, so the puller logs an error, moves past it and asks for a manifest sync.

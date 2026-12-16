@@ -35,6 +35,15 @@ describe('pollLog', () => {
     })
   })
 
+  it('passes on that the page was cut short', async () => {
+    const vault = createVault()
+    vault.readLog.mockResolvedValue({ entries: [], hasMore: false, truncated: true })
+
+    const result = await pollLog(vault, { account: 'acct', push: [], after: 3 }, QUOTAS)
+
+    expect(result).toMatchObject({ entries: [], hasMore: false, truncated: true })
+  })
+
   it('appends nothing for an empty push', async () => {
     const vault = createVault()
 

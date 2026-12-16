@@ -64,6 +64,13 @@ export const MAX_FETCH_RESPONSE_CHARS = 4 * 1024 * 1024
 export const SYNC_LOG_TTL_DAYS = 30
 
 /**
+ * How old the row after a gap in the log must be before its missing rows count as gone. While it's
+ * younger, they may belong to a transaction that isn't fully visible yet, so the server ends the page
+ * before them.
+ */
+export const FRESH_LOG_GAP_MS = 60_000
+
+/**
  * Longest account ID the server accepts. The longest real ones are the first accounts' UUIDs, at
  * 36 characters.
  */

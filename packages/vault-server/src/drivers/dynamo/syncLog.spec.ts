@@ -1,6 +1,6 @@
-import { GetCommand, TransactWriteCommand } from '@aws-sdk/lib-dynamodb'
+import { GetCommand, QueryCommand, TransactWriteCommand } from '@aws-sdk/lib-dynamodb'
 import { TransactionCanceledException } from '@aws-sdk/client-dynamodb'
-import { generateItemId, MAX_LOG_PUSH_ROWS, SYNC_LOG_TTL_DAYS, type SyncLogMessage } from '@vault/shared'
+import { FRESH_LOG_GAP_MS, generateItemId, MAX_LOG_PUSH_ROWS, SYNC_LOG_TTL_DAYS, type SyncLogMessage } from '@vault/shared'
 import DynamoDriver from './driver'
 import { readLogHead } from './__test__/logHead'
 import { MAX_APPEND_ATTEMPTS } from './syncLog'
@@ -120,6 +120,95 @@ describe('sync log', () => {
     expect(page.entries).toHaveLength(3)
     expect(page.hasMore).toBe(true)
     expect((await readAll(account)).map(e => e.seq)).toEqual([1, 2, 3, 4, 5, 6, 7])
+  })
+
+  describe('with a row missing', () => {
+    /** Hides rows from the first `reads` reads, as a transaction that isn't fully visible does. Returns how many reads ran. */
+    function hideRows(seqs: number[], reads = Infinity): () => number {
+      const realSend = driver.client.send.bind(driver.client) as (command: unknown) => Promise<{ Items?: { seq: number }[] }>
+      let count = 0
+      vi.spyOn(driver.client, 'send').mockImplementation((async (command: unknown) => {
+        const output = await realSend(command)
+        if (!(command instanceof QueryCommand)) return output
+        count += 1
+        return count <= reads ? { ...output, Items: output.Items?.filter(({ seq }) => !seqs.includes(seq)) } : output
+      }) as never)
+      return () => count
+    }
+
+    /** Moves the clock on until the rows written so far are `ms` old */
+    function age(ms: number): void {
+      const later = Date.now() + ms
+      vi.spyOn(Date, 'now').mockReturnValue(later)
+    }
+
+    const seqs = (page: { entries: { seq: number }[] }) => page.entries.map(entry => entry.seq)
+
+    it('reads again, and returns the whole page if the row is visible by then', async () => {
+      await driver.appendLog({ account, messages: messages(3) })
+      const reads = hideRows([2], 1)
+
+      const page = await driver.readLog({ account, after: 0 })
+
+      expect(seqs(page)).toEqual([1, 2, 3])
+      expect(page).not.toHaveProperty('truncated')
+      expect(reads()).toBe(2)
+    })
+
+    it('ends the page before the row if it is still missing, with no more pages', async () => {
+      // More rows than a page, so the query says there are more
+      await driver.appendLog({ account, messages: messages(5) })
+      const reads = hideRows([2])
+
+      const page = await driver.readLog({ account, after: 0 })
+
+      expect(seqs(page)).toEqual([1])
+      expect(page).toMatchObject({ hasMore: false, truncated: true })
+      expect(reads()).toBe(2)
+    })
+
+    it('returns an empty page when the row is the first after the position', async () => {
+      await driver.appendLog({ account, messages: messages(3) })
+      hideRows([1, 3])
+
+      await expect(driver.readLog({ account, after: 0 })).resolves.toEqual({ entries: [], hasMore: false, truncated: true })
+      await expect(driver.readLog({ account, after: 1 })).resolves.toMatchObject({ entries: [{ seq: 2 }], hasMore: false })
+    })
+
+    it('leaves a row missing at a page boundary to the next page', async () => {
+      await driver.appendLog({ account, messages: messages(5) })
+      hideRows([4])
+
+      const first = await driver.readLog({ account, after: 0 })
+      expect(seqs(first)).toEqual([1, 2, 3])
+      expect(first.hasMore).toBe(true)
+      expect(first).not.toHaveProperty('truncated')
+
+      await expect(driver.readLog({ account, after: 3 })).resolves.toEqual({ entries: [], hasMore: false, truncated: true })
+    })
+
+    it('reads once and reports nothing when no later row is visible', async () => {
+      await driver.appendLog({ account, messages: messages(3) })
+      const reads = hideRows([2, 3])
+
+      const page = await driver.readLog({ account, after: 0 })
+
+      expect(seqs(page)).toEqual([1])
+      expect(page).not.toHaveProperty('truncated')
+      expect(reads()).toBe(1)
+    })
+
+    it('passes the gap once the next row is old enough', async () => {
+      await driver.appendLog({ account, messages: messages(3) })
+      const reads = hideRows([1])
+      age(FRESH_LOG_GAP_MS)
+
+      const page = await driver.readLog({ account, after: 0 })
+
+      expect(seqs(page)).toEqual([2, 3])
+      expect(page).not.toHaveProperty('truncated')
+      expect(reads()).toBe(1)
+    })
   })
 
   it('keeps accounts apart', async () => {

@@ -101,7 +101,13 @@ export interface ReadLogInput {
 
 export interface SyncLogPage {
   entries: SyncLogEntry[]
+  /** The log has more rows to read at once. Never set with `truncated`, or clients would re-poll in a tight loop. */
   hasMore: boolean
+  /**
+   * Set when the page stops before a missing row that may only not be visible yet. The log has later
+   * rows, so this isn't its end, but reading again only helps after a while.
+   */
+  truncated?: true
 }
 
 /** What one round of deleting an account's rows did */
@@ -201,7 +207,11 @@ export interface VaultDriver {
    */
   appendLog(input: AppendLogInput): Promise<LogPushResult[]>
 
-  /** Returns the account's rows after a seq, oldest first, in one strongly consistent page */
+  /**
+   * Returns the account's rows after a seq, oldest first, in one strongly consistent page. A page
+   * never passes a gap whose next row is under `FRESH_LOG_GAP_MS` old: it ends there, `truncated`.
+   * Rows missing before an older one have expired or been lost, so the page goes on past them.
+   */
   readLog(input: ReadLogInput): Promise<SyncLogPage>
 
   /**
