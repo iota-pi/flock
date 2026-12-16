@@ -201,9 +201,9 @@ export interface VaultDriver {
 
   /**
    * Appends messages to the account's log, in order, and reports each one's seq. Seqs are contiguous
-   * and commit in order. A push too big for one transaction becomes several in a row, so another
-   * device's rows can fall between them, and a failure can leave the earlier ones committed. Clients
-   * resend a push that fails, which only delivers changes twice.
+   * and commit in order. A push is one transaction, so it commits whole or not at all, and one too
+   * big for that throws `PushTooLargeError`. A client may resend a push whose response it never got,
+   * which only delivers the changes twice.
    */
   appendLog(input: AppendLogInput): Promise<LogPushResult[]>
 

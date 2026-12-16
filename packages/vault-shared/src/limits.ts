@@ -9,11 +9,6 @@ export const MAX_ITEM_SIZE_KB = 350
 export const MAX_ITEM_SIZE_BYTES = MAX_ITEM_SIZE_KB * 1024
 
 /**
- * Alias for MAX_ITEM_SIZE_BYTES.
- */
-export const MAX_ITEM_SIZE = MAX_ITEM_SIZE_BYTES
-
-/**
  * Maximum content size in kilobytes before recreation is rejected.
  */
 export const MAX_ITEM_CONTENT_KB = 300
