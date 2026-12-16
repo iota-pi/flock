@@ -482,6 +482,17 @@ export class ManifestSyncManager {
     })
     checkAlive(signal, this.isAlive)
 
+    // Before the base versions, so one save writes both: a crash that kept only a base version would
+    // leave nothing to say the item owes a snapshot
+    const confirmed: ItemId[] = [...forgotten]
+    for (const { itemId, heads, docHeads, isNewer } of found) {
+      if (areHeadsEqual(heads, docHeads)) {
+        if (unconfirmedPulls.has(itemId)) confirmed.push(itemId)
+      } else if (isNewer || (unconfirmedPulls.get(itemId) ?? Infinity) <= graceStart) {
+        this.deps.snapshotSchedule.markItemDirty(itemId, UPSTREAM_SNAPSHOT_DEBOUNCE_MS)
+      }
+    }
+
     const covered = found.filter(snapshot => snapshot.isNewer)
     for (const { itemId, version } of covered) {
       const isDirty = localState.localVersionsMap.get(itemId)?.isDirty ?? false
@@ -498,14 +509,6 @@ export class ManifestSyncManager {
       log.info(`Skipped fetching ${covered.length} snapshots this device already has`)
     }
 
-    const confirmed: ItemId[] = [...forgotten]
-    for (const { itemId, heads, docHeads, isNewer } of found) {
-      if (areHeadsEqual(heads, docHeads)) {
-        if (unconfirmedPulls.has(itemId)) confirmed.push(itemId)
-      } else if (isNewer || (unconfirmedPulls.get(itemId) ?? Infinity) <= graceStart) {
-        this.deps.snapshotSchedule.markItemDirty(itemId, UPSTREAM_SNAPSHOT_DEBOUNCE_MS)
-      }
-    }
     if (confirmed.length > 0) {
       await this.deps.itemSyncState.confirmPulledChanges(confirmed)
     }
