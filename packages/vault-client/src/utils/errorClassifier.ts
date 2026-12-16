@@ -93,7 +93,8 @@ interface ParsedError {
 
 /**
  * Normalizes an unknown error value into a ParsedError, reading the status and code from a tRPC
- * `data` (or `shape.data`) envelope first, and unwrapping nested causes (cycles end in `{}`).
+ * `data` (or `shape.data`) envelope first, then the error itself, then the HTTP response tRPC keeps
+ * in `meta`, and unwrapping nested causes (cycles end in `{}`).
  */
 function parseError(error: unknown, seen = new WeakSet<object>()): ParsedError {
   if (!error) {
@@ -120,13 +121,17 @@ function parseError(error: unknown, seen = new WeakSet<object>()): ParsedError {
     | { [key: string]: unknown }
     | undefined
 
+  // A JSON response tRPC didn't write, such as API Gateway's own 503, gives an error with no `data`
+  const response = (anyError.meta as { response?: { status?: unknown } } | undefined)?.response
+
   const rawStatus =
     data?.httpStatus ??
     data?.status ??
     data?.statusCode ??
     anyError.httpStatus ??
     anyError.status ??
-    anyError.statusCode
+    anyError.statusCode ??
+    response?.status
 
   let status: number | undefined
   if (typeof rawStatus === 'number' && Number.isFinite(rawStatus)) {

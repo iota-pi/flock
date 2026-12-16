@@ -99,6 +99,8 @@ If any I/O throws and the poll still reports `'success'`, backoff resets while `
 
 **When a manifest sync fails the poll.** A manifest that can't be fetched, or a request that fails as a whole (an outage, a 5xx, a rejected session, an outdated build: `isRequestFailure`), throws. Items that fail on their own (a snapshot that won't decrypt or hydrate, a missing key) only leave the sync incomplete, so one broken item can't block sync.
 
+**A response the server didn't write counts by its HTTP status.** A gateway or proxy in front of the server can answer with its own JSON, which tRPC can't read as an error. `classifySyncError` then takes the status from the response (`meta.response`), so a gateway's 503 is an outage like any other. Nothing tells a gateway's 429 from a quota's, so it defers outbound writes too.
+
 ### Poll cadence
 
 `SyncOrchestrator` picks a rate each time it schedules a poll. Failure backoff overrides all three, and local edits flush at once.
