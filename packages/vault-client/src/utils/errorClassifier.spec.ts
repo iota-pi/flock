@@ -4,17 +4,12 @@ import { MissingKeyError } from '../worker/utils/decryptWithKeyResolution'
 import { StaleKeyringError, VaultNotInitializedError } from '../keys/Keyring'
 import { RequestTimeoutError } from '../keys/requestTimeout'
 import { AuthError, AuthExpiredError } from '../worker/SyncApiClient'
-import { TRPCClientError } from '@trpc/client'
 import { gatewayResponse, jsonResponse, requestError } from '../../test/vaultResponses'
+import { getTrackedFetch } from '../keys/trackedFetch'
 
-/** A tRPC error response, as `httpBatchLink` turns it into a `TRPCClientError` */
-function trpcError(code: string, httpStatus: number, message: string = code) {
-  return TRPCClientError.from({ error: { code: -32000, message, data: { code, httpStatus } } })
-}
-
-/** A failed fetch, as `httpBatchLink` turns it into a `TRPCClientError` */
-function trpcFetchError(cause: Error) {
-  return TRPCClientError.from(cause)
+/** An error response as the vault's server writes it */
+function serverResponse(code: string, httpStatus: number, message: string = code) {
+  return jsonResponse(httpStatus, [{ error: { code: -32000, message, data: { code, httpStatus } } }])
 }
 
 function named(name: string, message: string) {
@@ -33,17 +28,21 @@ function flagsOf(error: unknown): string[] {
 }
 
 describe('real errors from each source', () => {
-  describe('tRPC client errors', () => {
+  describe("the server's error responses, through the vault links", () => {
     it.each([
-      ['a rejected session', trpcError('UNAUTHORIZED', 401), ['isAuth', 'requestFailure']],
-      ['a server failure', trpcError('INTERNAL_SERVER_ERROR', 500), ['isServerError', 'requestFailure']],
-      ['a rate limit', trpcError('TOO_MANY_REQUESTS', 429), ['isNetwork', 'requestFailure']],
-      ['an outdated build', trpcError('PRECONDITION_FAILED', 412, 'CLIENT_OUTDATED'), ['requestFailure']],
-      ['a forbidden request', trpcError('FORBIDDEN', 403), []],
-      ['a bad request', trpcError('BAD_REQUEST', 400), []],
-      ['a missing item', trpcError('NOT_FOUND', 404), []],
-      ['a payload too large', trpcError('PAYLOAD_TOO_LARGE', 413), []],
-    ])('classifies %s', (_, error, expected) => {
+      ['a rejected session', serverResponse('UNAUTHORIZED', 401), ['isAuth', 'requestFailure']],
+      ['a server failure', serverResponse('INTERNAL_SERVER_ERROR', 500, 'Internal server error'), ['isServerError', 'requestFailure']],
+      ['a procedure that timed out', serverResponse('TIMEOUT', 408), ['isNetwork', 'requestFailure']],
+      ['a quota or rate limit', serverResponse('TOO_MANY_REQUESTS', 429), ['isNetwork', 'requestFailure']],
+      ['an outdated build', serverResponse('PRECONDITION_FAILED', 412, 'CLIENT_OUTDATED'), ['requestFailure']],
+      ['a forbidden request', serverResponse('FORBIDDEN', 403), []],
+      ['a bad request', serverResponse('BAD_REQUEST', 400), []],
+      ['a missing item', serverResponse('NOT_FOUND', 404), []],
+      ['a payload too large', serverResponse('PAYLOAD_TOO_LARGE', 413), []],
+    ])('classifies %s', async (_, response, expected) => {
+      const error = await requestError(async () => response)
+
+      expect(classifySyncError(error).status).toBe(response.status)
       expect(flagsOf(error)).toEqual(expected)
     })
   })
@@ -79,10 +78,41 @@ describe('real errors from each source', () => {
     })
   })
 
-  describe('fetch failures, bare and wrapped by the tRPC client', () => {
-    const undiciRefused = new TypeError('fetch failed', {
-      cause: Object.assign(new Error('connect ECONNREFUSED 127.0.0.1:3000'), { code: 'ECONNREFUSED' }),
+  // `response.json()` fails before the tRPC client records the response, so there is no status.
+  // Chrome (like Node, which shares its engine) quotes a short body in the error. Other browsers don't.
+  describe('responses that are not JSON, through the vault links', () => {
+    it.each([
+      [502, 'Bad Gateway', ['isNetwork', 'isServerError', 'requestFailure']],
+      [503, 'Service Unavailable', ['isServerError', 'requestFailure']],
+      [504, 'Gateway Timeout', ['isNetwork', 'isServerError', 'requestFailure']],
+      [500, 'Server Error', ['isServerError', 'requestFailure']],
+    ])('recognises a %i by the body Chrome quotes', async (status, body, expected) => {
+      const error = await requestError(async () => new Response(body, { status }))
+
+      expect(classifySyncError(error).status).toBeUndefined()
+      expect(flagsOf(error)).toEqual(expected)
     })
+
+    it.each([
+      ['an HTML page', '<html><head><title>503 Service Unavailable</title></head></html>'],
+      ['an empty body', ''],
+    ])('does not recognise %s', async (_, body) => {
+      expect(flagsOf(await requestError(async () => new Response(body, { status: 503 })))).toEqual([])
+    })
+
+    it('goes by the status when the request went through the tracked fetch', async () => {
+      vi.stubGlobal('fetch', async () => new Response('', { status: 503 }))
+      try {
+        const error = await requestError(getTrackedFetch(() => {}, () => {}))
+        expect(classifySyncError(error).status).toBe(503)
+        expect(flagsOf(error)).toEqual(['isNetwork', 'isServerError', 'requestFailure'])
+      } finally {
+        vi.unstubAllGlobals()
+      }
+    })
+  })
+
+  describe('requests that got no response, bare and through the vault links', () => {
     it.each([
       ['Chrome', new TypeError('Failed to fetch')],
       ['Firefox', new TypeError('NetworkError when attempting to fetch resource.')],
@@ -90,11 +120,11 @@ describe('real errors from each source', () => {
       ['Safari, connection lost', new TypeError('The network connection was lost.')],
       ['Safari, offline', new TypeError('The Internet connection appears to be offline.')],
       ['Safari, timed out', new TypeError('The request timed out.')],
-      ['Node', undiciRefused],
       ['a stalled request', new RequestTimeoutError(30_000)],
-    ])('classifies %s as a network failure', (_, error) => {
+    ])('classifies %s as a network failure', async (_, failure) => {
+      expect(flagsOf(failure)).toEqual(['isNetwork', 'requestFailure'])
+      const error = await requestError(async () => { throw failure })
       expect(flagsOf(error)).toEqual(['isNetwork', 'requestFailure'])
-      expect(flagsOf(trpcFetchError(error))).toEqual(['isNetwork', 'requestFailure'])
     })
   })
 
