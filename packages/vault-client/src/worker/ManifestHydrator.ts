@@ -79,15 +79,19 @@ export interface ManifestHydratorDeps {
   snapshotSchedule: Pick<SnapshotSchedule, 'markItemDirty'>
   keys: KeyProvider
   storeItems: (items: VaultDoc[], options?: StoreItemsOptions) => Promise<void>
-  /** `serverVersion` is the version of the snapshot that failed */
-  onDecryptionFailure?: (itemId: ItemId, error: unknown, serverVersion?: number) => void
+  /**
+   * Records an item whose snapshot didn't decrypt, with the version that failed. Awaited once the rest
+   * of the batch is stored; a failure fails the fetch, so the poll fails and the item is fetched again.
+   */
+  onDecryptionFailure?: (itemId: ItemId, error: unknown, serverVersion?: number) => Promise<void>
   /** Called with a merged snapshot's heads once the doc is stored, so the server heads never get ahead of storage */
   onItemSnapshotHydrated?: (itemId: ItemId, heads: string[]) => void
   /**
-   * Called, without waiting for it, with the items whose server copy merged and is stored (or is
-   * deleted), so the quarantines a fetch of that copy resolves can be cleared
+   * Called with the items whose server copy merged and is stored (or is deleted), to clear the
+   * quarantines a fetch of that copy resolves. Awaited before their base versions are recorded, and a
+   * failure fails the fetch, so the items are fetched, and their quarantines cleared, again.
    */
-  onItemsSettled?: (itemIds: ItemId[]) => void
+  onItemsSettled?: (itemIds: ItemId[]) => Promise<void>
   /**
    * Called with an item whose doc has changes the snapshot merged into it lacks, resolving once its
    * pending mark is stored. A failure fails the item, so its snapshot is merged, and the mark written, again.
@@ -104,13 +108,19 @@ export interface ManifestHydratorDeps {
   /**
    * Called for an item that failed to hydrate with an error (not a decryption failure or a missing
    * key) at `REPEATED_ERROR_LIMIT` syncs in a row, to quarantine it. Otherwise it would fail every
-   * sync, and no sync would ever count as complete.
+   * sync, and no sync would ever count as complete. Awaited like `onDecryptionFailure`.
    */
-  onRepeatedHydrationError?: (itemId: ItemId, error: unknown, serverVersion?: number) => void
+  onRepeatedHydrationError?: (itemId: ItemId, error: unknown, serverVersion?: number) => Promise<void>
 }
 
 /** Syncs in a row an item may fail to hydrate with an error before it's quarantined */
 export const REPEATED_ERROR_LIMIT = 3
+
+async function runInOrder(tasks: Array<() => Promise<void>>): Promise<void> {
+  for (const task of tasks) {
+    await task()
+  }
+}
 
 export class ManifestHydrator {
   /** Each item's hydration errors in a row this session. Any other outcome clears its count. */
@@ -142,8 +152,9 @@ export class ManifestHydrator {
 
   /**
    * Fetches the items' snapshots and merges them in. Throws if a request fails as a whole (see
-   * `isRequestFailure`); items that can't be fetched or hydrated only set `hasFailures`. `settled`
-   * lists the items whose server copy merged and is stored, or is deleted.
+   * `isRequestFailure`) or a quarantine can't be recorded or cleared; items that can't be fetched or
+   * hydrated only set `hasFailures`. `settled` lists the items whose server copy merged and is stored,
+   * or is deleted.
    */
   async fetchAndHydrateRemoteItems(
     params: FetchAndHydrateParams,
@@ -199,6 +210,8 @@ export class ManifestHydrator {
     const versionUpdates: [ItemId, number][] = []
     const serverHeads: Array<[ItemId, string[]]> = []
     const settled: ItemId[] = []
+    // Run last, so a recovery store that can't be written doesn't keep the other items from being stored
+    const failureReports: Array<() => Promise<void>> = []
     let hasHydrationFailures = false
     let hasMigrationRequired = false
 
@@ -244,7 +257,9 @@ export class ManifestHydrator {
           log.warn(
             `Item ${result.itemId} could not be decrypted; quarantining to manual recovery`,
           )
-          this.deps.onDecryptionFailure?.(result.itemId, result.error, result.serverVersion)
+          failureReports.push(async () => {
+            await this.deps.onDecryptionFailure?.(result.itemId, result.error, result.serverVersion)
+          })
           break
         case 'error': {
           hasHydrationFailures = true
@@ -253,11 +268,13 @@ export class ManifestHydrator {
             error: result.error,
           })
           const errors = (this.consecutiveErrors.get(result.itemId) ?? 0) + 1
+          this.consecutiveErrors.set(result.itemId, errors)
           if (errors >= REPEATED_ERROR_LIMIT) {
-            this.consecutiveErrors.delete(result.itemId)
-            this.deps.onRepeatedHydrationError?.(result.itemId, result.error, result.serverVersion)
-          } else {
-            this.consecutiveErrors.set(result.itemId, errors)
+            failureReports.push(async () => {
+              await this.deps.onRepeatedHydrationError?.(result.itemId, result.error, result.serverVersion)
+              // Only once it's recorded, so a report that failed is made again at the next failure
+              this.consecutiveErrors.delete(result.itemId)
+            })
           }
           break
         }
@@ -298,6 +315,7 @@ export class ManifestHydrator {
       await this.deps.docStore.flushToStorage(changedIds)
     } catch (error) {
       log.error('Failed to store hydrated docs; will fetch them again at the next sync', { error })
+      await runInOrder(failureReports)
       return { added: [], hasFailures: true, settled: [] }
     }
 
@@ -314,13 +332,16 @@ export class ManifestHydrator {
       await this.deps.indexManager.addItemIds(hydratedIds)
     }
 
+    // Before the base versions, which would stop manifest sync fetching the items again if this fails
+    if (settled.length > 0) {
+      await this.deps.onItemsSettled?.(settled)
+    }
+
     if (versionUpdates.length > 0) {
       await this.deps.itemSyncState.importBaseVersions(versionUpdates)
     }
 
-    if (settled.length > 0) {
-      this.deps.onItemsSettled?.(settled)
-    }
+    await runInOrder(failureReports)
 
     return {
       added: hydratedIds,

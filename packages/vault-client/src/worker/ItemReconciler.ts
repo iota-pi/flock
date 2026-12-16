@@ -427,7 +427,8 @@ export class ItemReconciler {
       await this.deps.db.put(SYNC_LOG_STORES.parked, { ...entry, decryptionFailures })
       return
     }
-    await this.deps.db.delete(SYNC_LOG_STORES.parked, entry.seq)
+    // Recorded first: if that fails, the row stays parked and the next run reports it again
     await this.deps.recoveryManager.reportDecryptionFailure(entry.itemId, 'pullDecryption', error)
+    await this.deps.db.delete(SYNC_LOG_STORES.parked, entry.seq)
   }
 }

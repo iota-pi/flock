@@ -320,25 +320,16 @@ export class SyncWorkerContext {
       onKeyVersionMissing: this.emitKeyVersionMissing,
       decodeLegacyItem: this.legacy.decodeLegacyItem,
       onMigrationRequired: () => clientEventHub.emit({ type: 'migrationRequired', reason: 'account' }),
-      onDecryptionFailure: (itemId, error, serverVersion) => {
-        fireAndForget(
-          recoveryManager.reportDecryptionFailure(itemId, 'snapshotDecryption', error, { serverVersion }),
-          'SyncWorkerContext:reportDecryptionFailure',
-        )
-      },
+      onDecryptionFailure: (itemId, error, serverVersion) => (
+        recoveryManager.reportDecryptionFailure(itemId, 'snapshotDecryption', error, { serverVersion })
+      ),
       // Quarantined with the version that failed, so manifest sync skips it until the server has a newer one
       // The hydrator logs the error, which can quote decrypted content, so it isn't stored
-      onRepeatedHydrationError: (itemId, _error, serverVersion) => {
-        fireAndForget(
-          recoveryManager.quarantine(itemId, 'unknown', { code: 'hydrationFailed' }, { serverVersion }),
-          'SyncWorkerContext:quarantineRepeatedHydrationError',
-        )
-      },
-      onItemSnapshotHydrated: advanceServerHeads,
-      onItemsSettled: itemIds => fireAndForget(
-        recoveryManager.resolveQuarantines(itemIds, isServerCopyQuarantine),
-        'SyncWorkerContext:resolveServerCopyQuarantines',
+      onRepeatedHydrationError: (itemId, _error, serverVersion) => (
+        recoveryManager.quarantine(itemId, 'unknown', { code: 'hydrationFailed' }, { serverVersion })
       ),
+      onItemSnapshotHydrated: advanceServerHeads,
+      onItemsSettled: itemIds => recoveryManager.resolveQuarantines(itemIds, isServerCopyQuarantine),
       onLocalChangesFound: itemId => signals.raise.unsentChanges(itemId),
     })
 
@@ -377,10 +368,7 @@ export class SyncWorkerContext {
       onRemoteChangesApplied: itemIds => {
         // Someone is using another device, so poll at the active rate while a tab is visible
         foregroundTracker.noteActivity()
-        fireAndForget(
-          recoveryManager.resolveQuarantines(itemIds, INBOUND_MESSAGE_RESOLVABLE_KINDS),
-          'SyncWorkerContext:resolveQuarantines',
-        )
+        return recoveryManager.resolveQuarantines(itemIds, INBOUND_MESSAGE_RESOLVABLE_KINDS)
       },
       // At start, so this is the one place the item records load
       onLoad: async () => {
@@ -662,7 +650,7 @@ export class SyncWorkerContext {
 
   private registerLifecycleServices(services: SyncWorkerServices): void {
     const {
-      activeTabLock, repoManager, syncLogDatabase, storageRecoveryService, indexManager, recoveryManager,
+      activeTabLock, repoManager, syncLogDatabase, storageRecoveryService, indexManager,
       docStore, snapshotPusher, itemSyncState, puller, orchestrator, snapshotRewriter, snapshotFormatUpgrade, syncProgress,
     } = services
 
@@ -695,7 +683,6 @@ export class SyncWorkerContext {
         onStop: () => storageRecoveryService.stop(),
       },
       { name: 'IndexDocument', onStart: () => indexManager.ensureIndexDocument() },
-      { name: 'RecoveryManager', onStop: () => recoveryManager.resetRecoveryState() },
       { name: 'DocStore', onStop: () => docStore.shutdown() },
       { name: 'SnapshotPusher', onStop: () => snapshotPusher.shutdown() },
       {

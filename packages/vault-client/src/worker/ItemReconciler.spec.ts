@@ -448,6 +448,24 @@ describe('ItemReconciler', () => {
     expect(await parked()).toEqual([])
   })
 
+  it('keeps a row that never decrypts parked until its quarantine is recorded', async () => {
+    keys.decryptBytes.mockRejectedValue(new Error('bad tag'))
+    recoveryManager.reportDecryptionFailure.mockRejectedValueOnce(new Error('store failed'))
+    await reconciler.park(entry(1), 'decryption')
+    for (let attempt = 1; attempt < MAX_PULL_RETRIES - 1; attempt += 1) {
+      reconciler.onManifestSynced()
+      await reconciler.runDue()
+    }
+
+    reconciler.onManifestSynced()
+    await expect(reconciler.runDue()).rejects.toThrow('store failed')
+    expect(await parked()).toHaveLength(1)
+
+    await reconciler.runDue()
+    expect(recoveryManager.reportDecryptionFailure).toHaveBeenCalledTimes(2)
+    expect(await parked()).toEqual([])
+  })
+
   it('picks up parked entries after a reload', async () => {
     await reconciler.park(entry(1), 'missingDeps')
 
