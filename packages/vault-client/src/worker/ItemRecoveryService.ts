@@ -72,7 +72,7 @@ export class ItemRecoveryService {
       // whatever has arrived by then rather than replace it (rule 2).
       reconciler.reconcile(itemId, { fetch: true })
       // So that `isMissingFromServer` knows of every snapshot the server has by now
-      manifestSyncManager.ask({ mode: 'now', until: 'fetched', purpose: 'Replacing an item' })
+      manifestSyncManager.ask({ mode: 'now' })
     })
 
     if (!await this.pollToEndOfLog() || !await this.hasServerCopy(itemId)) {

@@ -8,6 +8,7 @@ import { ClientEventHub } from './SyncEventHub'
 import { SyncApiClient } from './SyncApiClient'
 import type { ItemId } from '@vault/shared'
 import * as Automerge from '@automerge/automerge/slim'
+import { AbortError } from '../utils/abort'
 import { SYNC_TIMEOUTS } from '../shared/syncConfig'
 
 // Mock dependencies
@@ -74,7 +75,7 @@ function createManager(deps: any): ManifestSyncManager {
 
 /** A sync at `mode`, as the poll's manifest phase runs one when asked for it */
 function sync(manager: ManifestSyncManager, mode: ManifestMode = 'due', signal = new AbortController().signal) {
-  manager.ask({ mode, until: 'served' })
+  manager.ask({ mode })
   return manager.runPhase('afterRead', signal)
 }
 
@@ -177,11 +178,11 @@ describe('ManifestSyncManager', () => {
   })
 
   describe('once the session has shut down', () => {
-    it('never talks to the server', async () => {
+    it('stops the poll at either phase, with nothing asked for, and never talks to the server', async () => {
       const manager = createManager({ ...depsObj, session: shutDownSession() })
-      manager.ask({ mode: 'force', until: 'served' })
 
-      expect(await sync(manager, 'force')).toBeNull()
+      await expect(manager.runPhase('beforeRead', new AbortController().signal)).rejects.toThrow(AbortError)
+      await expect(manager.runPhase('afterRead', new AbortController().signal)).rejects.toThrow(AbortError)
       expect(manager.getDueAt()).toBeUndefined()
 
       expect(mockFetchManifest).not.toHaveBeenCalled()
@@ -247,7 +248,7 @@ describe('ManifestSyncManager', () => {
     })
 
     it('is due now while a sync is asked for', async () => {
-      manifestSyncManager.ask({ mode: 'due', until: 'served' })
+      manifestSyncManager.ask({ mode: 'due' })
 
       expect(manifestSyncManager.getDueAt(1234)).toBe(1234)
     })
@@ -269,8 +270,8 @@ describe('ManifestSyncManager', () => {
       mockListItemIds.mockResolvedValue(['item-1'])
       mockGetLastManifestSyncTime.mockResolvedValue(Date.now())
       mockFetchManifest.mockResolvedValue({ manifest: [] })
-      manifestSyncManager.ask({ mode: 'now', until: 'served' })
-      manifestSyncManager.ask({ mode: 'due', until: 'served' })
+      manifestSyncManager.ask({ mode: 'now' })
+      manifestSyncManager.ask({ mode: 'due' })
 
       expect(await manifestSyncManager.runPhase('afterRead', signal())).toMatchObject({ fetchedManifest: true })
       expect(await manifestSyncManager.runPhase('afterRead', signal())).toBeNull()
@@ -282,7 +283,7 @@ describe('ManifestSyncManager', () => {
     it('throws when the manifest cannot be fetched, keeping what was asked for', async () => {
       mockListItemIds.mockResolvedValue(['item-1'])
       mockFetchManifest.mockRejectedValueOnce(new TypeError('Failed to fetch'))
-      manifestSyncManager.ask({ mode: 'now', until: 'served' })
+      manifestSyncManager.ask({ mode: 'now' })
 
       await expect(manifestSyncManager.runPhase('afterRead', signal())).rejects.toThrow('Failed to fetch')
 
@@ -326,26 +327,18 @@ describe('ManifestSyncManager', () => {
         phase: 'ran' | 'none' | 'throws'
         expected: 'met' | 'kept'
       }
-      const served = (mode: ManifestMode, beforeRead = false): ManifestAskOptions => ({ mode, until: 'served', beforeRead })
-      const fetched = (beforeRead = false): ManifestAskOptions => ({ mode: 'now', until: 'fetched', beforeRead, purpose: 'Catching up' })
 
       // The contract of `ask`: what a phase at each stage does with an ask, given how its sync goes
       const table: Row[] = [
-        { ask: served('now'), stage: 'afterRead', outcome: 'fetched', phase: 'ran', expected: 'met' },
-        { ask: served('force'), stage: 'afterRead', outcome: 'fetched', phase: 'ran', expected: 'met' },
-        { ask: served('due'), stage: 'afterRead', outcome: 'skipped', phase: 'ran', expected: 'met' },
-        { ask: served('now'), stage: 'afterRead', outcome: 'threw', phase: 'throws', expected: 'kept' },
-        { ask: served('now'), stage: 'afterRead', outcome: 'shutDown', phase: 'none', expected: 'kept' },
-        { ask: served('now'), stage: 'beforeRead', outcome: 'fetched', phase: 'none', expected: 'kept' },
-        { ask: served('now', true), stage: 'beforeRead', outcome: 'fetched', phase: 'ran', expected: 'met' },
-        { ask: served('now', true), stage: 'beforeRead', outcome: 'shutDown', phase: 'none', expected: 'kept' },
-        { ask: fetched(), stage: 'afterRead', outcome: 'fetched', phase: 'ran', expected: 'met' },
-        { ask: fetched(), stage: 'afterRead', outcome: 'threw', phase: 'throws', expected: 'kept' },
-        { ask: fetched(), stage: 'afterRead', outcome: 'shutDown', phase: 'throws', expected: 'kept' },
-        { ask: fetched(), stage: 'beforeRead', outcome: 'fetched', phase: 'none', expected: 'kept' },
-        { ask: fetched(true), stage: 'beforeRead', outcome: 'fetched', phase: 'ran', expected: 'met' },
-        { ask: fetched(true), stage: 'beforeRead', outcome: 'threw', phase: 'throws', expected: 'kept' },
-        { ask: fetched(true), stage: 'beforeRead', outcome: 'shutDown', phase: 'throws', expected: 'kept' },
+        { ask: { mode: 'now' }, stage: 'afterRead', outcome: 'fetched', phase: 'ran', expected: 'met' },
+        { ask: { mode: 'force' }, stage: 'afterRead', outcome: 'fetched', phase: 'ran', expected: 'met' },
+        { ask: { mode: 'due' }, stage: 'afterRead', outcome: 'skipped', phase: 'ran', expected: 'met' },
+        { ask: { mode: 'now' }, stage: 'afterRead', outcome: 'threw', phase: 'throws', expected: 'kept' },
+        { ask: { mode: 'now' }, stage: 'afterRead', outcome: 'shutDown', phase: 'throws', expected: 'kept' },
+        { ask: { mode: 'now' }, stage: 'beforeRead', outcome: 'fetched', phase: 'none', expected: 'kept' },
+        { ask: { mode: 'now', beforeRead: true }, stage: 'beforeRead', outcome: 'fetched', phase: 'ran', expected: 'met' },
+        { ask: { mode: 'now', beforeRead: true }, stage: 'beforeRead', outcome: 'threw', phase: 'throws', expected: 'kept' },
+        { ask: { mode: 'now', beforeRead: true }, stage: 'beforeRead', outcome: 'shutDown', phase: 'throws', expected: 'kept' },
       ]
 
       beforeEach(() => {
@@ -355,7 +348,7 @@ describe('ManifestSyncManager', () => {
       })
 
       it.each(table)(
-        'until $ask.until at $ask.mode (before read: $ask.beforeRead), $stage phase, $outcome: phase $phase, ask $expected',
+        '$ask.mode (before read: $ask.beforeRead), $stage phase, $outcome: phase $phase, ask $expected',
         async row => {
           if (row.outcome === 'threw') mockFetchManifest.mockRejectedValue(new TypeError('Failed to fetch'))
           const manager = row.outcome === 'shutDown'
@@ -391,7 +384,7 @@ describe('ManifestSyncManager', () => {
       })
 
       it('is due now until met', async () => {
-        manifestSyncManager.ask(fetched(true))
+        manifestSyncManager.ask({ mode: 'now', beforeRead: true })
         expect(manifestSyncManager.getDueAt(1234)).toBe(1234)
 
         await manifestSyncManager.runPhase('beforeRead', signal())
@@ -400,9 +393,9 @@ describe('ManifestSyncManager', () => {
       })
 
       it('meets every ask with one sync before the read, so nothing runs after it', async () => {
-        const catchUp = manifestSyncManager.ask(fetched(true))
-        const recovery = manifestSyncManager.ask({ mode: 'now', until: 'fetched', purpose: 'Recovering lost log rows' })
-        const event = manifestSyncManager.ask(served('due'))
+        const catchUp = manifestSyncManager.ask({ mode: 'now', beforeRead: true })
+        const recovery = manifestSyncManager.ask({ mode: 'now' })
+        const event = manifestSyncManager.ask({ mode: 'due' })
 
         await manifestSyncManager.runPhase('beforeRead', signal())
 
@@ -412,8 +405,8 @@ describe('ManifestSyncManager', () => {
       })
 
       it('runs at the strongest mode asked for and gives each ask the result', async () => {
-        const weak = manifestSyncManager.ask(served('due'))
-        const strong = manifestSyncManager.ask(served('force'))
+        const weak = manifestSyncManager.ask({ mode: 'due' })
+        const strong = manifestSyncManager.ask({ mode: 'force' })
 
         const result = await manifestSyncManager.runPhase('afterRead', signal())
 
@@ -423,7 +416,7 @@ describe('ManifestSyncManager', () => {
       })
 
       it('gives a due ask the result of a sync that skipped itself', async () => {
-        const ask = manifestSyncManager.ask(served('due'))
+        const ask = manifestSyncManager.ask({ mode: 'due' })
 
         await manifestSyncManager.runPhase('afterRead', signal())
 
@@ -434,10 +427,10 @@ describe('ManifestSyncManager', () => {
       it('is not met by a sync that started before it was placed', async () => {
         let recovery: ReturnType<ManifestSyncManager['ask']> | undefined
         mockFetchManifest.mockImplementationOnce(async () => {
-          recovery = manifestSyncManager.ask(fetched())
+          recovery = manifestSyncManager.ask({ mode: 'now' })
           return { manifest: [] }
         })
-        manifestSyncManager.ask(served('now'))
+        manifestSyncManager.ask({ mode: 'now' })
 
         await manifestSyncManager.runPhase('afterRead', signal())
 
@@ -445,19 +438,11 @@ describe('ManifestSyncManager', () => {
       })
 
       it('returns a failure for an ask closed before any sync met it, and leaves nothing asked for', async () => {
-        const ask = manifestSyncManager.ask(served('force'))
+        const ask = manifestSyncManager.ask({ mode: 'force' })
 
         expect(ask.close()).toEqual({ added: [], success: false, fetchedManifest: false })
         expect(ask.isOpen).toBe(false)
         expect(await manifestSyncManager.runPhase('afterRead', signal())).toBeNull()
-      })
-
-      it('names what needed the manifest when the session has shut down', async () => {
-        const manager = createManager({ ...depsObj, session: shutDownSession() })
-        manager.ask(fetched(true))
-
-        await expect(manager.runPhase('beforeRead', signal())).rejects.toThrow('Catching up')
-        expect(mockFetchManifest).not.toHaveBeenCalled()
       })
     })
   })
@@ -1779,14 +1764,6 @@ describe('ManifestSyncManager', () => {
         controller.abort()
 
         await expect(sync(manifestSyncManager, 'force', controller.signal)).rejects.toThrow()
-
-        expect(mockFetchManifest).not.toHaveBeenCalled()
-      })
-
-      it('returns early without work once the session is shutting down', async () => {
-        depsObj.session.markShutdown()
-
-        expect(await sync(manifestSyncManager, 'force')).toBeNull()
 
         expect(mockFetchManifest).not.toHaveBeenCalled()
       })

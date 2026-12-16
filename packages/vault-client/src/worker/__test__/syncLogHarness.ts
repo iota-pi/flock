@@ -239,7 +239,7 @@ export class Device {
   /** A poll whose manifest phase syncs now, whenever the last sync ran */
   async manifestSync(): Promise<void> {
     const { manifestSyncManager } = this.services
-    const ask = manifestSyncManager.ask({ mode: 'now', until: 'served' })
+    const ask = manifestSyncManager.ask({ mode: 'now' })
     try {
       await this.poll()
     } finally {

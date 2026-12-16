@@ -482,7 +482,7 @@ describe('SyncOrchestrator', () => {
       orchestrator.onForeground()
       await vi.advanceTimersByTimeAsync(0)
       expect(mockManifestSyncManager.ask).toHaveBeenCalledTimes(1)
-      expect(mockManifestSyncManager.ask).toHaveBeenLastCalledWith({ mode: 'due', until: 'served' })
+      expect(mockManifestSyncManager.ask).toHaveBeenLastCalledWith({ mode: 'due' })
 
       setOnline(orchestrator, false)
       mockManifestSyncManager.ask.mockClear()
@@ -698,7 +698,7 @@ describe('SyncOrchestrator', () => {
       setOnline(orchestrator, true)
       await vi.advanceTimersByTimeAsync(0)
 
-      expect(mockManifestSyncManager.ask).toHaveBeenCalledWith({ mode: 'due', until: 'served' })
+      expect(mockManifestSyncManager.ask).toHaveBeenCalledWith({ mode: 'due' })
       expect(mockPoller.executePoll).toHaveBeenCalledTimes(1)
     })
 
@@ -717,7 +717,7 @@ describe('SyncOrchestrator', () => {
       await vi.advanceTimersByTimeAsync(0)
 
       expect(order).toEqual(['request', 'poll'])
-      expect(mockManifestSyncManager.ask).toHaveBeenCalledWith({ mode: 'due', until: 'served' })
+      expect(mockManifestSyncManager.ask).toHaveBeenCalledWith({ mode: 'due' })
     })
 
     it('runs no manifest sync of its own: there is no timer beside the poll', async () => {
@@ -758,7 +758,7 @@ describe('SyncOrchestrator', () => {
 
         await expect(orchestrator.syncManifest('force')).resolves.toEqual(SERVED)
 
-        expect(mockManifestSyncManager.ask).toHaveBeenLastCalledWith({ mode: 'force', until: 'served' })
+        expect(mockManifestSyncManager.ask).toHaveBeenLastCalledWith({ mode: 'force' })
         expect(mockManifestSyncManager.ask.mock.results.at(-1).value.close).toHaveBeenCalledTimes(1)
       })
 
@@ -788,7 +788,7 @@ describe('SyncOrchestrator', () => {
         const result = await orchestrator.syncManifest('force')
 
         expect(result).toEqual({ added: [], success: false, fetchedManifest: false })
-        expect(mockManifestSyncManager.ask).toHaveBeenLastCalledWith({ mode: 'force', until: 'served' })
+        expect(mockManifestSyncManager.ask).toHaveBeenLastCalledWith({ mode: 'force' })
         expect(mockManifestSyncManager.ask.mock.results.at(-1).value.close).toHaveBeenCalledTimes(1)
       })
 

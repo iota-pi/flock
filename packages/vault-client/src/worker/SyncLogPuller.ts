@@ -261,9 +261,7 @@ export class SyncLogPuller {
     if (!this.isCatchUpAsked) {
       this.catchUpAsk = this.deps.askManifest({
         mode: 'now',
-        until: 'fetched',
         beforeRead: true,
-        purpose: 'Catching up',
         onMet: () => this.dispatch({ type: 'catchUpSynced' }),
       })
     }
@@ -359,7 +357,7 @@ export class SyncLogPuller {
       // Can't happen by design, so the manifest sync that recovers from it says something went wrong
       log.error(`Log rows ${missingSeq}-${entry.seq - 1} are missing; moving past them`)
       if (!this.isRecoveryAsked) {
-        this.recoveryAsk = this.deps.askManifest({ mode: 'now', until: 'fetched', purpose: 'Recovering lost log rows' })
+        this.recoveryAsk = this.deps.askManifest({ mode: 'now' })
       }
     }
     return true

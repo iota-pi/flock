@@ -86,7 +86,7 @@ describe('ItemRecoveryService', () => {
       expect(mockRepoManager.storage.removeRange).toHaveBeenCalledWith([documentId])
       expect(onLocalCopyDiscarded).toHaveBeenCalledWith(documentId)
       expect(mockReconciler.reconcile).toHaveBeenCalledWith(itemId, { fetch: true })
-      expect(mockManifestSyncManager.ask).toHaveBeenCalledWith(expect.objectContaining({ mode: 'now', until: 'fetched' }))
+      expect(mockManifestSyncManager.ask).toHaveBeenCalledWith({ mode: 'now' })
       expect(mockRepoManager.storage.removeRange.mock.invocationCallOrder[0])
         .toBeLessThan(mockOrchestrator.pollNow.mock.invocationCallOrder[0])
       expect(mockRecoveryManager.unquarantine).toHaveBeenCalledWith(itemId)

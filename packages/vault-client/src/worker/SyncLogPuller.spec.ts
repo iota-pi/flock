@@ -63,8 +63,8 @@ class FakeManifest {
   }
 }
 
-const RECOVERY = expect.objectContaining({ purpose: 'Recovering lost log rows', mode: 'now', until: 'fetched' })
-const CATCH_UP = expect.objectContaining({ purpose: 'Catching up', mode: 'now', until: 'fetched', beforeRead: true })
+const RECOVERY = { mode: 'now' }
+const CATCH_UP = expect.objectContaining({ mode: 'now', beforeRead: true })
 
 describe('SyncLogPuller', () => {
   let session: SyncSessionState
