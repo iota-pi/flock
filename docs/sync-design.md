@@ -56,9 +56,12 @@ There's no write-ahead log. The doc is the only copy of a change, so nothing can
 
 ### Inbound: `SyncLogPuller`
 
-For each entry, in seq order: check contiguity, skip an own echo, decrypt, apply, then advance the cursor. The cursor is saved debounced, and only once `repo.flush` has written the docs its rows changed, so a stored cursor never covers a change the device didn't store (rule 1).
+For each entry of a page, in seq order: check contiguity, skip an own echo, decrypt, then apply. At the end of the page, store the docs it touched, index their items, and only then move the cursor. So the cursor never covers a change the device didn't store (rule 1), in memory or saved, and this is the only place that has to see to it.
 
-- **Own echoes** aren't applied and don't count as "another device" for clearing a `pullDecryption` quarantine. The cursor still waits for their docs: if the acknowledgement couldn't store the doc, the row brings the changes back after a crash.
+- **A page counts as a whole.** If a row can't be parked, or storing or indexing fails, the poll fails (rule 4) and the cursor, `lastPullAt` and catching up stay as they were. The next poll reads the page again, and applying a row twice changes nothing. So does the next session, after a shutdown part way through a page.
+- **The debounced save** writes the item sync records, then the cursor, and nothing else. `pulledAt` has to be stored first (S2), so if the records can't be saved, neither is the cursor.
+
+- **Own echoes** aren't applied and don't count as "another device" for clearing a `pullDecryption` quarantine, including when a page is read again. The cursor still waits for their docs: if the acknowledgement couldn't store the doc, the row brings the changes back after a crash.
 - **Decryption always comes first.** `loadIncremental` applies what it can of truncated or garbage bytes rather than throwing, so AES-GCM authentication is what rejects a damaged row.
 - **A doc that isn't loaded** never becomes an empty one: a row with missing dependencies parks, and the rest goes through `hydrateAutomergeDocumentBinary`, which merges into stored data and refuses to create a doc over it (rule 2).
 - **Applying never marks an item pending.** Server heads follow the doc only if the item isn't pending and the doc matched them before the row. Otherwise the doc has changes of its own, and moving the heads past them would mean they're never pushed.
@@ -75,7 +78,7 @@ A gap is a missing seq between the cursor and the next visible row. Where readin
 
 ### Parked entries and the `ItemReconciler`
 
-An entry that can't be applied yet (a failed decryption, a missing key, missing dependencies or a doc that won't load) is parked as ciphertext, and the cursor moves on. The `ItemReconciler` owns those items, and is the one targeted path for bringing a single item up to date away from manifest sync. Anything that needs one item's snapshot calls `reconcile(itemId, { fetch })`.
+An entry that can't be applied yet (a failed decryption, a missing key, missing dependencies or a doc that won't load) is parked as ciphertext, and the puller moves on. The `ItemReconciler` owns those items, and is the one targeted path for bringing a single item up to date away from manifest sync. Anything that needs one item's snapshot calls `reconcile(itemId, { fetch })`.
 
 - **Retries.** It fetches the item's snapshot at once, then re-applies the parked rows in seq order until nothing is missing. Later rows for the item, manifest syncs and keyring updates re-apply them, but only the first attempt, a keyring update and the backoff (`GAP_HEAL_DELAYS`) fetch the snapshot again: authors upload one only every 15 min to 1 h.
 - **After a day** (`missingChangesQuarantine`) of missing dependencies or failing to apply, the item is quarantined as `missingChanges`. It stays usable and keeps retrying, and a heal clears the quarantine.
