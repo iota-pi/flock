@@ -78,26 +78,66 @@ describe('real errors from each source', () => {
     })
   })
 
-  // `response.json()` fails before the tRPC client records the response, so there is no status.
-  // Chrome (like Node, which shares its engine) quotes a short body in the error. Other browsers don't.
   describe('responses that are not JSON, through the vault links', () => {
-    it.each([
-      [502, 'Bad Gateway', ['isNetwork', 'isServerError', 'requestFailure']],
-      [503, 'Service Unavailable', ['isServerError', 'requestFailure']],
-      [504, 'Gateway Timeout', ['isNetwork', 'isServerError', 'requestFailure']],
-      [500, 'Server Error', ['isServerError', 'requestFailure']],
-    ])('recognises a %i by the body Chrome quotes', async (status, body, expected) => {
-      const error = await requestError(async () => new Response(body, { status }))
+    const HTML = '<html><head><title>Service Unavailable</title></head></html>'
+    /** How each browser's `response.json()` fails. Only Chrome's message, which is Node's too, quotes the body. */
+    const BROWSERS: [string, ((body: string) => string) | null][] = [
+      ['Chrome', null],
+      ['Firefox', body => body === ''
+        ? 'JSON.parse: unexpected end of data at line 1 column 1 of the JSON data'
+        : 'JSON.parse: unexpected character at line 1 column 1 of the JSON data'],
+      ['Safari', () => 'The string did not match the expected pattern.'],
+    ]
 
-      expect(classifySyncError(error).status).toBeUndefined()
-      expect(flagsOf(error)).toEqual(expected)
-    })
+    describe.each(BROWSERS)('in %s', (_, wording) => {
+      beforeEach(() => {
+        if (!wording) return
+        vi.spyOn(Response.prototype, 'json').mockImplementation(async function (this: Response) {
+          const body = await this.text()
+          try {
+            return JSON.parse(body)
+          } catch {
+            throw new SyntaxError(wording(body))
+          }
+        })
+      })
 
-    it.each([
-      ['an HTML page', '<html><head><title>503 Service Unavailable</title></head></html>'],
-      ['an empty body', ''],
-    ])('does not recognise %s', async (_, body) => {
-      expect(flagsOf(await requestError(async () => new Response(body, { status: 503 })))).toEqual([])
+      afterEach(() => {
+        vi.restoreAllMocks()
+      })
+
+      describe.each([
+        ['an HTML page', HTML],
+        ['an empty body', ''],
+        ['plain text', 'Service Unavailable'],
+        ['plain text that starts like JSON', '503 Service Unavailable'],
+      ])('with %s', (_body, body) => {
+        it.each([
+          [400, []],
+          [401, ['isAuth', 'requestFailure']],
+          [403, []],
+          [413, []],
+          [429, ['isNetwork', 'requestFailure']],
+          [500, ['isServerError', 'requestFailure']],
+          [503, ['isNetwork', 'isServerError', 'requestFailure']],
+        ])('classifies a %i by its status', async (status, expected) => {
+          const error = await requestError(async () => new Response(body, { status }))
+
+          expect(classifySyncError(error).status).toBe(status)
+          expect(flagsOf(error)).toEqual(expected)
+        })
+      })
+
+      // The server answered, and may have done what was asked, so this is neither an outage nor a refusal
+      it.each([
+        ['an HTML page', HTML],
+        ['an empty body', ''],
+      ])('does not take a 200 with %s for an outage', async (_body, body) => {
+        const error = await requestError(async () => new Response(body, { status: 200 }))
+
+        expect(classifySyncError(error).status).toBeUndefined()
+        expect(flagsOf(error)).toEqual([])
+      })
     })
 
     it('goes by the status when the request went through the tracked fetch', async () => {

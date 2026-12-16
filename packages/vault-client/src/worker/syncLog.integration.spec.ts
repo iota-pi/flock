@@ -745,8 +745,8 @@ describe('sync log', () => {
     const MORE_POLLS_THAN_QUARANTINE_AN_ITEM = 6
 
     /** Answers a procedure's requests with a gateway's error. Returns a function that lets them through again. */
-    function answerWith(procedure: 'pollLog' | 'putSnapshots', status: number, message: string): () => void {
-      const client = createLinkedClient(async () => gatewayResponse(status, message))
+    function answerWith(procedure: 'pollLog' | 'putSnapshots', respond: () => Response): () => void {
+      const client = createLinkedClient(async () => respond())
       // The fake's methods answer at once, but its tRPC client awaits them, so they can return a promise
       const spy = procedure === 'pollLog'
         ? vi.spyOn(server, 'pollLog').mockImplementation(input => client.sync.pollLog.mutate(input) as never)
@@ -754,11 +754,14 @@ describe('sync log', () => {
       return () => spy.mockRestore()
     }
 
-    it('fails the poll on a 503 for snapshot uploads, quarantining nothing, and uploads once it has passed', async () => {
+    it.each([
+      ['JSON', () => gatewayResponse(503, 'Service Unavailable')],
+      ['an HTML page', () => new Response('<html><head><title>Service Unavailable</title></head></html>', { status: 503 })],
+    ])('fails the poll on a 503 with %s for snapshot uploads, quarantining nothing, and uploads once it has passed', async (_, respond) => {
       const a = await startDevice('device-a')
       const itemId = await a.create('item-1', { title: 'first' })
       await a.poll()
-      const letThrough = answerWith('putSnapshots', 503, 'Service Unavailable')
+      const letThrough = answerWith('putSnapshots', respond)
 
       for (let i = 0; i < MORE_POLLS_THAN_QUARANTINE_AN_ITEM; i += 1) {
         a.services.snapshotSchedule.requestNow()
@@ -777,7 +780,7 @@ describe('sync log', () => {
       const a = await startDevice('device-a')
       await a.create('item-1', { title: 'first' })
       await a.poll()
-      answerWith('putSnapshots', 401, 'Unauthorized')
+      answerWith('putSnapshots', () => gatewayResponse(401, 'Unauthorized'))
 
       for (let i = 0; i < MORE_POLLS_THAN_QUARANTINE_AN_ITEM; i += 1) {
         a.services.snapshotSchedule.requestNow()
@@ -790,7 +793,7 @@ describe('sync log', () => {
       const a = await startDevice('device-a')
       const itemId = await a.create('item-1', { title: 'first' })
       if (procedure === 'putSnapshots') await a.poll()
-      answerWith(procedure, 429, 'Too Many Requests')
+      answerWith(procedure, () => gatewayResponse(429, 'Too Many Requests'))
 
       a.services.snapshotSchedule.requestNow()
       await a.poll()
@@ -803,7 +806,7 @@ describe('sync log', () => {
     it('delivers an item by snapshot when its push gets a 413', async () => {
       const a = await startDevice('device-a')
       const itemId = await a.create('item-1', { title: 'first' })
-      const letThrough = answerWith('pollLog', 413, 'Request Entity Too Large')
+      const letThrough = answerWith('pollLog', () => gatewayResponse(413, 'Request Entity Too Large'))
 
       await a.poll()
       expect(a.services.itemSyncState.isSnapshotOnly(itemId)).toBe(true)

@@ -37,10 +37,31 @@ function clientOutdatedLink(): TRPCLink<VaultRouter> {
 }
 
 /**
+ * Wraps a fetch so that a failed response whose body isn't JSON (a gateway's HTML page, say) keeps its
+ * status. The tRPC client drops the response when it can't parse the body, so this swaps the body for
+ * an empty object, which it reports as an error with the response in `meta`. A successful response is
+ * left alone: an unreadable one says nothing about the server being down, and the request may have
+ * been carried out.
+ */
+function withReadableErrors(fetchImpl: typeof fetch): typeof fetch {
+  return async (input, init) => {
+    const response = await fetchImpl(input, init)
+    if (response.status < 400) return response
+    try {
+      await response.clone().json()
+      return response
+    } catch {
+      return new Response('{}', { status: response.status, statusText: response.statusText })
+    }
+  }
+}
+
+/**
  * Links for a tRPC client of the vault's server, including app routers built on the same tRPC
  * instance. They send the realm's session token (`getApiAuthToken`) and this build's protocol
- * version, report when the server says the build is too old, and fail requests that get no
- * response in time (see `withRequestTimeout`).
+ * version, report when the server says the build is too old, fail requests that get no response in
+ * time (see `withRequestTimeout`), and keep the status of every failed response (see
+ * `withReadableErrors`).
  */
 export function createVaultLinks(
   { url = getVaultTrpcUrl(), customFetch }: {
@@ -63,7 +84,8 @@ export function createVaultLinks(
           ...(token ? { Authorization: `Basic ${token}` } : {}),
         }
       },
-      fetch: withRequestTimeout(customFetch ?? ((input, init) => fetch(input, init))),
+      // The timeout goes inside: it reads the whole body, so parsing it can't stall or be aborted
+      fetch: withReadableErrors(withRequestTimeout(customFetch ?? ((input, init) => fetch(input, init)))),
     }),
   ]
 }

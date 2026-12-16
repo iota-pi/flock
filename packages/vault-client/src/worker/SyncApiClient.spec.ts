@@ -3,6 +3,7 @@ import { SyncApiClient, AuthError, AuthExpiredError, toAuthExpiredError } from '
 import { classifySyncError } from '../utils/errorClassifier'
 import * as runtimeModule from '../keys/runtime'
 import { spyOnExports } from '../../test/moduleMocks'
+import { createLinkedClient } from '../../test/vaultResponses'
 import { spyOnVaultTrpc } from './__test__/testUtils'
 
 const mockPutSnapshots = vi.fn()
@@ -34,6 +35,21 @@ describe('SyncApiClient', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     runtimeToken = 'default-token'
+  })
+
+  it('refreshes the token and tries again after a 401 with an HTML page', async () => {
+    const customFetch = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(new Response('<html></html>', { status: 401 }))
+      .mockResolvedValueOnce(new Response(JSON.stringify([{ result: { data: { entries: [] } } }])))
+    const linked = createLinkedClient(customFetch)
+    mockPollLog.mockImplementation(input => linked.sync.pollLog.mutate(input))
+    const refreshAuthToken = refreshTo('new-token')
+
+    const result = await new SyncApiClient({ refreshAuthToken }).pollLog({ account: 'acct', after: 0, push: [] })
+
+    expect(result).toEqual({ entries: [] })
+    expect(refreshAuthToken).toHaveBeenCalledTimes(1)
+    expect(customFetch).toHaveBeenCalledTimes(2)
   })
 
   describe('Token Acquisition', () => {
