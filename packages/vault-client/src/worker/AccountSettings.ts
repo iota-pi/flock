@@ -206,6 +206,9 @@ export class AccountSettings {
       throw new Error('Failed to write the settings document')
     }
 
+    // As in `ItemOperations.createDocumentOrThrow`, the doc must be in storage before the index lists
+    // it, or a crash before the Repo's throttled save leaves an indexed doc with no data (rule 1).
+    await this.deps.docStore.flushToStorage([this.docId])
     await this.deps.indexManager.addItemIds([this.docId])
     await this.deps.markDocumentDirty(this.docId)
     this.settings = await this.readSettings()
