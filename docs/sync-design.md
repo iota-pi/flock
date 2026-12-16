@@ -299,7 +299,7 @@ Items that can't be synced are quarantined in `manualRecoveryStore` and shown to
 
 `ClientEventHub.emit` is fire-and-forget. Async listeners are not awaited, and their rejections are caught and logged. This keeps producers such as item updates and request tracking from being slowed by listener I/O. Listeners must therefore handle concurrent in-flight invocations themselves, using `SingleFlightGuard`/`KeyedSingleFlightGuard`, `AsyncMutex`/`KeyedAsyncMutex`, `ItemLockCoordinator` or monotonic tick counters (for example the dirty ticks in `ItemSyncState`).
 
-Inside the worker, components call each other through plain callbacks that `SyncWorkerContext` wires up. A callback that starts async work runs it with `fireAndForget`, so the same applies to it: pushes, pull processing and Repo network events aren't slowed by it, and it must synchronize itself.
+Inside the worker, components call each other through plain callbacks that `SyncWorkerContext` and its layer builders (`worker/layers/`) wire up. Each builder takes only components from earlier layers, and calls to a later one go through `SyncSignals`. A callback that starts async work runs it with `fireAndForget`, so the same applies to it: pushes, pull processing and Repo network events aren't slowed by it, and it must synchronize itself.
 
 ## Server limits
 
