@@ -88,7 +88,7 @@ export interface SnapshotPushOutcome extends SnapshotPushResult {
 
 /**
  * Whether an item goes in the push. `skip` leaves it out (it's no longer dirty, or it's oversized and
- * quarantined); `fail` also marks the push failed, so it's retried.
+ * quarantined); `fail` also marks the push failed, so whatever it left dirty is retried.
  */
 type ItemPreparationResult =
   | { type: 'ready'; item: UploadableSnapshot; size: number }
@@ -120,7 +120,7 @@ export class SnapshotPusher {
   private readonly maxPayloadBytes: number
 
   private readonly consecutiveFailures = new ConsecutiveFailureCounter<ItemId>(MAX_CONSECUTIVE_SNAPSHOT_FAILURES)
-  /** Items found too large to upload this session, so the warning is given only once */
+  /** Items quarantined as too large to upload this session, so each is recorded and warned about only once */
   private readonly oversizedItems = new Set<ItemId>()
   private lastPush: SnapshotPushResult = { persisted: 0, total: 0 }
   private pushes = 0
@@ -251,7 +251,11 @@ export class SnapshotPusher {
     return result
   }
 
-  /** Counts a failure, quarantining the item once they reach the limit */
+  /**
+   * Counts a failure, quarantining the item once they reach the limit. The item leaves the queue only
+   * once the quarantine is stored: otherwise neither would hold it, and its snapshot would wait for
+   * its next edit. If it can't be stored, the item stays dirty and starts a new run of failures.
+   */
   private async handleSnapshotFailure(
     itemId: ItemId,
     tick: number,
@@ -266,38 +270,49 @@ export class SnapshotPusher {
     log.error(
       `Item ${itemId} reached max consecutive snapshot ${failureType} failures (${MAX_CONSECUTIVE_SNAPSHOT_FAILURES}). Reason: ${detailedReason}. Moving to manual recovery.`,
     )
+    const recorded = await this.tryQuarantine(itemId, 'snapshotFailure', { code: 'snapshotFailed', stage: failureType })
+    if (!recorded) return
+
     if (this.deps.state.clearDirty(itemId, tick)) {
       this.deps.onSnapshotAbandoned?.(itemId, `Snapshot ${failureType} for item ${itemId} failed: ${detailedReason}`)
     }
-
     this.deps.eventHub.emit({
       type: 'snapshotFailed',
       itemId,
       message: `Snapshot sync failed for item ${itemId}: ${detailedReason}. Changes are stored locally only.`,
     })
-
-    try {
-      await this.deps.recoveryManager.quarantine(
-        itemId,
-        'snapshotFailure',
-        { code: 'snapshotFailed', stage: failureType },
-      )
-    } catch (recoveryError) {
-      log.error('Failed to record manual recovery entry', recoveryError)
-    }
   }
 
-  private async handleOversizedItem(itemId: ItemId, snapshotSize: number): Promise<void> {
-    // Unconditionally, and with its flag, to avoid infinite retry loops while it's quarantined
-    this.deps.state.clearDirty(itemId)
-    this.deps.onSnapshotAbandoned?.(
-      itemId,
-      `The snapshot of item ${itemId} (${Math.round(snapshotSize / 1024)} KB) exceeds the ${MAX_ITEM_SIZE_KB} KB limit`,
-    )
-    if (this.oversizedItems.has(itemId)) return
+  /**
+   * Takes an oversized item out of the queue once its quarantine is stored, returning whether it was.
+   * An item marked again since `tick` (by an edit, a retry or a deletion) stays queued, and the next
+   * push settles it.
+   */
+  private async handleOversizedItem(itemId: ItemId, tick: number, snapshotSize: number): Promise<boolean> {
+    if (!await this.ensureOversizedQuarantined(itemId, snapshotSize)) return false
+    if (this.deps.state.clearDirty(itemId, tick)) {
+      this.deps.onSnapshotAbandoned?.(
+        itemId,
+        `The snapshot of item ${itemId} (${Math.round(snapshotSize / 1024)} KB) exceeds the ${MAX_ITEM_SIZE_KB} KB limit`,
+      )
+    }
+    return true
+  }
+
+  /** Quarantines an oversized item and warns about it, unless that's been done. Returns false if it can't be stored. */
+  private async ensureOversizedQuarantined(itemId: ItemId, snapshotSize: number): Promise<boolean> {
+    if (this.oversizedItems.has(itemId)) return true
+    // Added before the awaits, so a retry during them still removes it (`clearOversized`)
     this.oversizedItems.add(itemId)
     // An earlier session quarantined it, and gave the warning then
-    if (await this.isQuarantinedAsOversized(itemId)) return
+    if (await this.isQuarantinedAsOversized(itemId)) return true
+
+    const sizeKb = Math.round(snapshotSize / 1024)
+    if (!await this.tryQuarantine(itemId, 'oversized', { code: 'oversized', sizeKb })) {
+      // Or the next push would take it as quarantined
+      this.oversizedItems.delete(itemId)
+      return false
+    }
 
     log.error(
       `Snapshot for item ${itemId} exceeds maxPayloadBytes (${snapshotSize} > ${this.maxPayloadBytes}). Skipping.`,
@@ -305,16 +320,23 @@ export class SnapshotPusher {
     this.deps.eventHub.emit({
       type: 'snapshotFailed',
       itemId,
-      message: `Snapshot for item ${itemId} (${Math.round(snapshotSize / 1024)} KB) exceeds the ${MAX_ITEM_SIZE_KB} KB limit. Recreating the item with fresh history is required to resume sync.`,
+      message: `Snapshot for item ${itemId} (${sizeKb} KB) exceeds the ${MAX_ITEM_SIZE_KB} KB limit. Recreating the item with fresh history is required to resume sync.`,
     })
-    fireAndForget(
-      this.deps.recoveryManager.quarantine(
-        itemId,
-        'oversized',
-        { code: 'oversized', sizeKb: Math.round(snapshotSize / 1024) },
-      ),
-      'SnapshotPusher:quarantine',
-    )
+    return true
+  }
+
+  /**
+   * Records a quarantine, returning whether it was stored. A failure isn't thrown, so that it doesn't
+   * stop the other items' uploads.
+   */
+  private async tryQuarantine(...args: Parameters<RecoveryManager['quarantine']>): Promise<boolean> {
+    try {
+      await this.deps.recoveryManager.quarantine(...args)
+      return true
+    } catch (error) {
+      log.error(`Failed to record the quarantine of item ${args[0]}; leaving it to a later poll`, error)
+      return false
+    }
   }
 
   private async isQuarantinedAsOversized(itemId: ItemId): Promise<boolean> {
@@ -371,8 +393,8 @@ export class SnapshotPusher {
     }
 
     if (snapshotSize > this.maxPayloadBytes) {
-      await this.handleOversizedItem(itemId, snapshotSize)
-      return { type: 'skip' }
+      const recorded = await this.handleOversizedItem(itemId, tick, snapshotSize)
+      return { type: recorded ? 'skip' : 'fail' }
     }
 
     this.clearOversized(itemId)
