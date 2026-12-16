@@ -132,6 +132,7 @@ describe('real errors from each source', () => {
       it.each([
         ['an HTML page', HTML],
         ['an empty body', ''],
+        ['plain text', 'Service Unavailable'],
       ])('does not take a 200 with %s for an outage', async (_body, body) => {
         const error = await requestError(async () => new Response(body, { status: 200 }))
 
