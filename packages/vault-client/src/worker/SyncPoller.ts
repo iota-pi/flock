@@ -40,11 +40,10 @@ export class SyncPoller {
   }
 
   /**
-   * Runs the manifest sync that must come before reading the log, such as catching up, then pushes
-   * pending changes and reads the log, then runs any other manifest sync that is asked for
-   * or due, then heals parked rows, uploads the snapshots that are due (a rewrite's among them) and settles the rewrite's items,
-   * after the pushes that must precede them (S1). Aborting `signal` cancels the poll, which then reports `'no-poll'`. Polls go
-   * through the untracked client, so they don't show as activity in the sync status.
+   * Runs the poll's phases in order (see "The poll" in docs/sync-design.md). Snapshots go up after the
+   * pushes that must precede them (S1). Aborting `signal` cancels the poll, which then reports
+   * `'no-poll'`. Polls go through the untracked client, so they don't show as activity in the sync
+   * status.
    */
   async executePoll(signal: AbortSignal = new AbortController().signal): Promise<PollOutcome> {
     if (!this.isOperational) return 'no-poll'
