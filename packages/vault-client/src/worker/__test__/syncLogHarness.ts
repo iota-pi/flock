@@ -160,10 +160,15 @@ export class Device {
     this.context.setOnlineState(isOnline)
   }
 
+  /** The item's doc, or undefined when this device has none */
+  async readDoc(id: ItemId): Promise<Automerge.Doc<Record<string, unknown>> | undefined> {
+    const handle = await this.services.docStore.findHandle(id)
+    return handle?.isReady() ? handle.doc() : undefined
+  }
+
   /** The heads of the item's doc, or null when this device has none */
   async heads(id: ItemId): Promise<string[] | null> {
-    const handle = await this.services.docStore.findHandle(id)
-    const doc = handle?.isReady() ? handle.doc() : undefined
+    const doc = await this.readDoc(id)
     return doc ? Automerge.getHeads(doc) : null
   }
 
@@ -238,6 +243,20 @@ export class Device {
     await this.poll()
     await this.uploadSnapshots()
     await this.poll()
+  }
+
+  /** The user's "Replace from server", without leaving the orchestrator polling on its own schedule */
+  async replaceFromServer(id: ItemId): Promise<void> {
+    try {
+      await this.services.itemRecoveryService.replaceFromServer(id)
+    } finally {
+      await this.services.orchestrator.shutdown()
+    }
+  }
+
+  /** Where a new session would start reading the log */
+  async storedLogCursor(): Promise<number | null> {
+    return getSyncMetadataStorage(this.name).getItem<number>(SYNC_METADATA_KEYS.LOG_CURSOR)
   }
 
   async pending(): Promise<ItemId[]> {

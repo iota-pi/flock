@@ -48,7 +48,7 @@ export class SyncOrchestrator {
   private pollState: PollState = INITIAL_POLL_STATE
   /** Identifies the poll whose result counts. Starting or aborting a poll makes earlier results stale. */
   private pollRunId = 0
-  /** The latest poll, which settles after every earlier one */
+  /** The latest poll, or task run between polls, which settles after every earlier one */
   private pollInFlight: Promise<void> | null = null
   private readonly pollRun = new AbortableRun(() => this.isOperational)
 
@@ -288,6 +288,26 @@ export class SyncOrchestrator {
       throw error
     }
     return close(ticket)
+  }
+
+  /**
+   * Runs `task` once the poll in flight has settled, and holds back any other until it's done. It must
+   * not wait for a poll itself. Throws if the session is shut down, and a shutdown waits for the task.
+   */
+  async runBetweenPolls(task: () => Promise<void>): Promise<void> {
+    while (this.pollInFlight) {
+      await this.pollInFlight
+    }
+    checkAlive(null, !this.isShutdown, 'Sync session is shut down')
+    const run = task()
+    // Every poll waits for the one before it, so this takes a poll's place in that order
+    const tracked: Promise<void> = run
+      .catch(() => {}) // The caller gets the error
+      .finally(() => {
+        if (this.pollInFlight === tracked) this.pollInFlight = null
+      })
+    this.pollInFlight = tracked
+    await run
   }
 
   /** Polls soon to push local changes, batching flushes made in the same turn into one poll */

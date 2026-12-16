@@ -20,7 +20,7 @@ export interface SyncSignalHandlers {
    * into it lacks them: marks it pending, resolving once the mark is stored
    */
   unsentChanges: (itemId: ItemId) => Promise<void>
-  /** An item's doc has no data in local storage, so only its snapshot can restore it */
+  /** An item's doc has no data in local storage, so only the server can restore it */
   localDataMissing: (itemId: ItemId) => void
   /** The account's metadata changed */
   metadataUpdated: (metadata: VaultMetadata) => void

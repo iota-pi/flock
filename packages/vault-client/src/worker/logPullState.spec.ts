@@ -115,6 +115,8 @@ const rows: Row[] = [
     to: state(morePages, true),
   },
 
+  { name: 'starts over once rewound', from: state(gap(1), true), event: { type: 'rewound' }, to: state(idle) },
+
   // Stopping
   { name: 'forgets where reading stopped on stop', from: state(gap(1), true), event: { type: 'stop' }, to: state(idle, true) },
 ]

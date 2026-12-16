@@ -6,7 +6,7 @@ import type { IncomingChanges } from './IncomingChanges'
 import type { AutomergeDocStore } from './docStore'
 import type { ItemSyncState } from './ItemSyncState'
 import type { SyncSessionState } from './SyncSessionState'
-import type { LogCursorStore } from './stores/LogCursorStore'
+import type { LogCursorStore, LogPosition } from './stores/LogCursorStore'
 import type { LogPushResult } from './ChangeOutbox'
 import type { ManifestAsk, ManifestAskOptions } from './ManifestSyncManager'
 import { decryptWithKeyResolution } from './utils/decryptWithKeyResolution'
@@ -28,6 +28,9 @@ import {
 } from './logPullState'
 
 const log = createLogger('SyncLogPuller')
+
+/** Where a new device starts reading */
+const START_OF_LOG: Readonly<LogPosition> = { cursor: 0, lastPullAt: null }
 
 /** What `pollLog` returns for the log */
 export interface LogPage {
@@ -69,7 +72,7 @@ interface PageContext {
  * still be in flight, and an entry that can't be applied is parked rather than blocking the cursor.
  */
 export class SyncLogPuller {
-  private position = { cursor: 0, lastPullAt: null as number | null }
+  private position: LogPosition = { ...START_OF_LOG }
   /** Where reading stopped, and whether it's catching up (`logPullState.ts`) */
   private state: LogPullState = INITIAL_LOG_PULL_STATE
   /** Seqs of this device's own rows that the cursor hasn't passed yet */
@@ -162,6 +165,24 @@ export class SyncLogPuller {
       } catch (error) {
         log.error('Failed to save the log cursor', error)
       }
+    })
+  }
+
+  /**
+   * Goes back to the start of the log, as a new device, so that catch-up runs again: a manifest sync,
+   * then every row the log still has. Applying a row twice changes nothing. It's for an item whose
+   * local copy is gone, since the cursor has passed rows whose changes may be in no snapshot yet.
+   *
+   * Run it between polls (`SyncOrchestrator.runBetweenPolls`), so that no page is being read. Throws if
+   * the position can't be saved, leaving it where it was.
+   */
+  async rewind(): Promise<void> {
+    await this.saveMutex.runExclusive(async () => {
+      await this.deps.cursorStore.save({ ...START_OF_LOG })
+      this.position = { ...START_OF_LOG }
+      // This device's own rows have to be applied this time, rather than skipped as echoes
+      this.ownSeqs.clear()
+      this.dispatch({ type: 'rewound' })
     })
   }
 

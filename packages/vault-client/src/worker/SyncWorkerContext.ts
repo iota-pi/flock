@@ -698,7 +698,7 @@ export class SyncWorkerContext {
 /** Binds the events that components raise for ones built after them, once every component exists */
 function bindSignals(signals: SyncSignals, services: SyncWorkerServices): void {
   const {
-    orchestrator, itemReconciler, accountSettings, manifestSyncManager, storageRecoveryService, changeOutbox,
+    orchestrator, accountSettings, manifestSyncManager, storageRecoveryService, itemRecoveryService, changeOutbox,
   } = services
 
   /** Marks an item pending, resolving once the mark is stored, so its changes are pushed */
@@ -720,7 +720,10 @@ function bindSignals(signals: SyncSignals, services: SyncWorkerServices): void {
     pollNow: () => orchestrator.pollNow(),
     activity: () => orchestrator.onActivity(),
     unsentChanges: markPending,
-    localDataMissing: itemId => itemReconciler.reconcile(itemId, { fetch: true }),
+    localDataMissing: itemId => fireAndForget(
+      itemRecoveryService.restoreMissing(itemId),
+      'SyncWorkerContext:restoreMissing',
+    ),
     metadataUpdated: metadata => accountSettings.handleLocalMetadata(metadata),
     askManifest: options => manifestSyncManager.ask(options),
   })
