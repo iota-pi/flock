@@ -63,6 +63,39 @@ export function mergeIndexDocuments(
   }
 }
 
+/**
+ * Adds items to an index, taking them (and only them) out of the tombstones. Returns the same index if
+ * it has them all already, and the same `itemIds` array if only tombstones change.
+ */
+export function addToIndex(doc: NormalizedIndexDocument, ids: ItemId[]): NormalizedIndexDocument {
+  const live = new Set(doc.itemIds)
+  const added = new Set(ids)
+  const hasNew = ids.some(id => !live.has(id))
+  const hasTombstoned = doc.tombstoneIds.some(id => added.has(id))
+  if (!hasNew && !hasTombstoned) return doc
+  return {
+    ...doc,
+    itemIds: hasNew ? Array.from(new Set([...doc.itemIds, ...ids])) : doc.itemIds,
+    tombstoneIds: doc.tombstoneIds.filter(id => !added.has(id)),
+  }
+}
+
+/**
+ * Takes items out of an index and tombstones them, including any it didn't have. Returns the same index
+ * if they're all tombstoned already, and the same `itemIds` array if only tombstones change.
+ */
+export function removeFromIndex(doc: NormalizedIndexDocument, ids: ItemId[]): NormalizedIndexDocument {
+  const tombstones = new Set(doc.tombstoneIds)
+  const removed = new Set(ids)
+  const hasLive = doc.itemIds.some(id => removed.has(id))
+  if (!hasLive && ids.every(id => tombstones.has(id))) return doc
+  return {
+    ...doc,
+    itemIds: hasLive ? doc.itemIds.filter(id => !removed.has(id)) : doc.itemIds,
+    tombstoneIds: Array.from(new Set([...doc.tombstoneIds, ...ids])),
+  }
+}
+
 export interface AutomergeIndexManagerOptions {
   accountId: string
   indexStore: IndexStore
@@ -138,17 +171,24 @@ export class AutomergeIndexManager {
   }
 
   /**
-   * Runs a write unless this session's copy of the index says it would change nothing. Most calls
-   * change nothing (every item is re-added when it's bound at startup), and skipping one never
-   * undoes a tombstone, so a stale copy can only cause a write that finds nothing to change.
+   * Applies a change to the stored index, unless this session's copy says it would change nothing.
+   * `change` must be pure and return the same index when it changes nothing. Most calls change nothing
+   * (every item is re-added when it's bound at startup), and skipping one never undoes a tombstone, so a
+   * stale copy can only cause a write that finds nothing to change.
    */
-  private async withLockUnlessUnchanged(
-    isUnchanged: (doc: NormalizedIndexDocument) => boolean,
-    task: () => Promise<void>,
-  ): Promise<void> {
+  private async applyChange(change: (doc: NormalizedIndexDocument) => NormalizedIndexDocument): Promise<void> {
     return this.mutex.runExclusive(async () => {
-      if (isUnchanged(await this.getCached())) return
-      await this.withIndexLock(task)
+      const cached = await this.getCached()
+      if (change(cached) === cached) return
+      await this.withIndexLock(async () => {
+        const stored = await this.getIndexSnapshotInternal()
+        const changed = change(stored)
+        if (changed === stored) return
+        await this.saveIndex(changed)
+        if (changed.itemIds !== stored.itemIds) {
+          this.emitIndexUpdated(changed.itemIds)
+        }
+      })
     })
   }
 
@@ -212,70 +252,12 @@ export class AutomergeIndexManager {
 
   /** Adds items to the index, taking them out of the tombstones */
   async addItemIds(itemIds: ItemId[]): Promise<void> {
-    const isUnchanged = (doc: NormalizedIndexDocument) => {
-      const live = new Set(doc.itemIds)
-      const tombstones = new Set(doc.tombstoneIds)
-      return itemIds.every(id => live.has(id) && !tombstones.has(id))
-    }
-    return this.withLockUnlessUnchanged(isUnchanged, async () => {
-      const doc = await this.getIndexSnapshotInternal()
-      const current = new Set(doc.itemIds)
-      const tombstoneSet = new Set(doc.tombstoneIds)
-      const idsToAdd = itemIds
-      let updated = false
-      for (const id of idsToAdd) {
-        if (!current.has(id)) {
-          current.add(id)
-          updated = true
-        }
-      }
-      let tombstoneUpdated = false
-      for (const id of idsToAdd) {
-        if (tombstoneSet.has(id)) {
-          tombstoneSet.delete(id)
-          tombstoneUpdated = true
-        }
-      }
-      if (updated || tombstoneUpdated) {
-        doc.itemIds = Array.from(current)
-        doc.tombstoneIds = Array.from(tombstoneSet)
-        await this.saveIndex(doc)
-        if (updated) {
-          this.emitIndexUpdated(doc.itemIds)
-        }
-      }
-    })
+    return this.applyChange(doc => addToIndex(doc, itemIds))
   }
 
+  /** Takes items out of the index and tombstones them */
   async removeItemIds(itemIds: ItemId[]): Promise<void> {
-    const isUnchanged = (doc: NormalizedIndexDocument) => {
-      const live = new Set(doc.itemIds)
-      const tombstones = new Set(doc.tombstoneIds)
-      return itemIds.every(id => !live.has(id) && tombstones.has(id))
-    }
-    return this.withLockUnlessUnchanged(isUnchanged, async () => {
-      const doc = await this.getIndexSnapshotInternal()
-      const removeSet = new Set(itemIds)
-      const current = doc.itemIds
-      const newItemIds = current.filter(id => !removeSet.has(id))
-      const tombstoneSet = new Set(doc.tombstoneIds)
-      let tombstoneUpdated = false
-      for (const id of itemIds) {
-        if (!tombstoneSet.has(id)) {
-          tombstoneSet.add(id)
-          tombstoneUpdated = true
-        }
-      }
-
-      if (newItemIds.length !== current.length || tombstoneUpdated) {
-        doc.itemIds = newItemIds
-        doc.tombstoneIds = Array.from(tombstoneSet)
-        await this.saveIndex(doc)
-        if (newItemIds.length !== current.length) {
-          this.emitIndexUpdated(newItemIds)
-        }
-      }
-    })
+    return this.applyChange(doc => removeFromIndex(doc, itemIds))
   }
 
   async listItemIds(): Promise<ItemId[]> {
