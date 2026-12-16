@@ -13,7 +13,6 @@ import {
   removeManualRecoveryEntryIfMatches,
   upsertManualRecoveryEntry,
 } from '../shared/manualRecoveryStore'
-import { normalizeSyncError } from '@vault/shared'
 import { createLogger } from '../utils/logger'
 
 const log = createLogger('RecoveryManager')
@@ -129,10 +128,9 @@ export class RecoveryManager {
     error: unknown,
     options?: Pick<QuarantineOptions, 'serverVersion'>,
   ): Promise<void> {
-    const normalizedError = normalizeSyncError(error)
     log.error('Failed to decrypt item', {
       itemId,
-      error: normalizedError,
+      error,
     })
 
     await this.quarantine(itemId, kind, { code: 'decryptionFailed' }, options)
