@@ -96,14 +96,15 @@ describe('IncomingChanges', () => {
       expect(indexManager.addItemIds).toHaveBeenCalledTimes(1)
     })
 
-    it('leaves out items kept out of the index, and items with missing dependencies', async () => {
+    it('only stores items kept out of the index and echoed ones, and leaves out items with missing dependencies', async () => {
       await incoming.apply(SETTINGS, new Uint8Array())
       docStore.applyIncomingChanges.mockResolvedValueOnce({ status: 'missingDeps' })
       await incoming.apply(ITEM, new Uint8Array())
 
-      await incoming.indexApplied()
+      await incoming.indexApplied([DELETED])
 
-      expect(docStore.flushToStorage).not.toHaveBeenCalled()
+      expect(docStore.flushToStorage).toHaveBeenCalledExactlyOnceWith([SETTINGS, DELETED])
+      expect(docStore.getAutomergeItem).not.toHaveBeenCalled()
       expect(indexManager.addItemIds).not.toHaveBeenCalled()
     })
 

@@ -407,6 +407,15 @@ export class ReplaceFromServer extends DeviceCommand {
 
 type InFlight = 'none' | 'poll' | 'upload' | 'manifestSync'
 
+async function startOperation(device: Device, operation: InFlight): Promise<void> {
+  switch (operation) {
+    case 'poll': await device.poll(); break
+    case 'upload': await device.uploadSnapshots(); break
+    case 'manifestSync': await device.manifestSync(); break
+    case 'none': break
+  }
+}
+
 /** The tab dies, maybe in the middle of an operation, and the app is opened again */
 export class Crash extends DeviceCommand {
   constructor(device: number, readonly during: InFlight, readonly ticks: number) {
@@ -417,7 +426,7 @@ export class Crash extends DeviceCommand {
     const device = world.devices[this.device]
     const isOnline = device.isOnline
     world.server.isDown = !isOnline
-    const operation = this.startOperation(device)
+    const operation = startOperation(device, this.during)
     for (let i = 0; i < this.ticks; i += 1) {
       await new Promise(resolve => setTimeout(resolve, 0))
     }
@@ -427,15 +436,6 @@ export class Crash extends DeviceCommand {
     model.unstored.delete(this.device)
     await device.start()
     device.setOnline(isOnline)
-  }
-
-  private startOperation(device: Device): Promise<unknown> | undefined {
-    switch (this.during) {
-      case 'poll': return device.poll()
-      case 'upload': return device.uploadSnapshots()
-      case 'manifestSync': return device.manifestSync()
-      default: return undefined
-    }
   }
 
   toString(): string {
@@ -492,6 +492,31 @@ export class FailStateSave extends DeviceCommand {
 
   toString(): string {
     return `failStateSave(${deviceName(this.device)})`
+  }
+}
+
+/**
+ * The device's docs can't be written to storage while it polls, as on a full disk, though its other
+ * storage carries on. Afterwards writes go through again, and the tab carries on.
+ */
+export class PollWithFailedDocWrites extends DeviceCommand {
+  constructor(device: number, readonly during: Exclude<InFlight, 'none'>) {
+    super(device)
+  }
+
+  async run(model: Model, world: World): Promise<void> {
+    const allowDocWrites = world.devices[this.device].failDocWrites()
+    try {
+      await asDevice(model, world, this.device, device => startOperation(device, this.during))
+    } catch {
+      // The operation may throw where a poll reports a failure, and must leave nothing behind either way
+    } finally {
+      allowDocWrites()
+    }
+  }
+
+  toString(): string {
+    return `pollWithFailedDocWrites(${deviceName(this.device)}, ${this.during})`
   }
 }
 
@@ -679,6 +704,11 @@ export function commandArbitrary(deviceCount: number): fc.Arbitrary<SyncCommand>
     { weight: 2, arbitrary: fc.tuple(device, fc.boolean()).map(([d, clean]) => new SwitchTab(d, clean)) },
     { weight: 1, arbitrary: fc.constant(new LoseResponse()) },
     { weight: 1, arbitrary: device.map(d => new FailStateSave(d)) },
+    {
+      weight: 2,
+      arbitrary: fc.tuple(device, fc.constantFrom<'poll' | 'upload' | 'manifestSync'>('poll', 'upload', 'manifestSync'))
+        .map(([d, during]) => new PollWithFailedDocWrites(d, during)),
+    },
     { weight: 1, arbitrary: fc.constant(new Idle()) },
     {
       weight: 2,
@@ -767,7 +797,7 @@ async function syncRounds(world: World, model: Model, trace: string[]): Promise<
 
 /**
  * Brings every device back online and lets the system settle: first until it converges, then past
- * `pulledChangesGrace` so that devices holding pulled changes no snapshot confirms upload them (S3).
+ * `pulledChangesGrace` so that devices holding pulled changes no snapshot confirms upload them (S2).
  */
 export async function quiesce(world: World, model: Model): Promise<void> {
   const trace: string[] = []
