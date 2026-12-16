@@ -214,7 +214,7 @@ describe('sync log', () => {
     await a.poll()
 
     server.hiddenSeqs.add(1)
-    await b.poll()
+    expect(await b.poll()).toBe('success')
 
     expect(b.services.puller.cursor).toBe(0)
     expect(b.services.puller.hasImmediatePendingPulls()).toBe(false)
@@ -226,6 +226,33 @@ describe('sync log', () => {
     expect(b.services.puller.cursor).toBe(2)
     expect((await b.read(first))?.title).toBe('one')
     expect((await b.read(second))?.title).toBe('two')
+    expect(b.services.puller.isRecoveryAsked).toBe(false)
+  })
+
+  it('takes its own row for an echo, though another device\'s hidden row kept it off the page it was pushed with', async () => {
+    const a = await startDevice('device-a')
+    const b = await startDevice('device-b')
+    await a.poll()
+    await b.poll()
+    const fromA = await a.create('item-1', { title: 'from a' })
+    await a.poll()
+    const fromB = await b.create('item-2', { title: 'from b' })
+    const apply = vi.spyOn(b.services.docStore, 'applyIncomingChanges')
+
+    server.hiddenSeqs.add(1)
+    await b.poll()
+    expect(await b.pending()).toEqual([])
+    expect(b.services.puller.cursor).toBe(0)
+    // Its snapshot doesn't wait for the gap
+    await b.uploadSnapshots()
+    expect(server.items.has(fromB)).toBe(true)
+
+    server.hiddenSeqs.clear()
+    await b.poll()
+
+    expect(b.services.puller.cursor).toBe(2)
+    expect(apply.mock.calls.map(([itemId]) => itemId)).toEqual([fromA])
+    expect(server.head).toBe(2)
   })
 
   it('moves past a lost row, and heals the item from its snapshot in the same poll', async () => {
@@ -954,11 +981,24 @@ describe('sync log', () => {
     it('keeps the edit when the rows before it have expired', async () => {
       const { a, itemId } = await editedSinceSnapshot()
       server.expireLog(server.head - 1)
-      const later = Date.now() + SYNC_TIMEOUTS.gapWait
+      const later = Date.now() + FRESH_LOG_GAP_MS
       server.clock = () => later
 
       await a.replaceFromServer(itemId)
 
+      expect((await a.read(itemId))?.title).toBe('second')
+    })
+
+    it('brings back the edit with a later poll when a row before it isn\'t visible yet', async () => {
+      const { a, itemId } = await editedSinceSnapshot()
+      server.hiddenSeqs.add(server.head - 1)
+
+      await a.replaceFromServer(itemId)
+      expect(a.services.puller.cursor).toBeLessThan(server.head)
+      expect((await a.read(itemId))?.title).toBe('first')
+
+      server.hiddenSeqs.clear()
+      await a.poll()
       expect((await a.read(itemId))?.title).toBe('second')
     })
 
@@ -1279,6 +1319,31 @@ describe('sync log', () => {
       expect(fetchManifest).toHaveBeenCalledTimes(1)
       expect(b.services.puller.cursor).toBe(server.head)
       expect(b.services.manifestSyncManager.getDueAt()).not.toBe(Date.now())
+    })
+
+    it('passes rows the TTL removed as expired, though the next was too fresh to read at first', async () => {
+      const a = await startDevice('device-a')
+      const first = await a.create('item-1', { title: 'first' })
+      await a.sync()
+      server.expireLog()
+      const second = await a.create('item-2', { title: 'second' })
+      await a.poll()
+
+      const b = await startDevice('device-b')
+      const fetchManifest = vi.spyOn(server, 'fetchManifest')
+      expect(await b.poll()).toBe('success')
+      expect(b.services.puller.cursor).toBe(0)
+      expect(b.services.puller.hasImmediatePendingPulls()).toBe(false)
+      expect((await b.read(first))?.title).toBe('first')
+
+      const later = server.clock() + FRESH_LOG_GAP_MS
+      server.clock = () => later
+      expect(await b.poll()).toBe('success')
+
+      expect(b.services.puller.cursor).toBe(server.head)
+      expect((await b.read(second))?.title).toBe('second')
+      // Catch-up's, and none to recover the expired rows
+      expect(fetchManifest).toHaveBeenCalledTimes(1)
     })
 
     it('reads nothing past rows the TTL removed while the next is fresh, then passes them after a restart', async () => {

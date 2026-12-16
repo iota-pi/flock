@@ -60,7 +60,6 @@ describe('SyncOrchestrator', () => {
     mockPuller = {
       loadState: vi.fn().mockResolvedValue(undefined),
       hasImmediatePendingPulls: vi.fn().mockReturnValue(false),
-      gapRepollDelay: undefined,
       isCaughtUp: true,
     }
 
@@ -423,23 +422,6 @@ describe('SyncOrchestrator', () => {
       // Backoff should not have restarted or starved; advancing to the scheduled window executes poll
       await vi.advanceTimersByTimeAsync(50000)
       expect(mockPoller.executePoll).toHaveBeenCalledTimes(2)
-    })
-
-    it('polls again after the gap delay, and never at 0ms, while waiting on a gap', async () => {
-      mockPoller.executePoll.mockResolvedValue('success')
-      mockPuller.gapRepollDelay = 1000
-
-      orchestrator.start()
-      setOnline(orchestrator, true)
-      await vi.advanceTimersByTimeAsync(0)
-      expect(mockPoller.executePoll).toHaveBeenCalledTimes(1)
-
-      await vi.advanceTimersByTimeAsync(100)
-      expect(mockPoller.executePoll).toHaveBeenCalledTimes(1)
-
-      // The delay plus jitter
-      await vi.advanceTimersByTimeAsync(5000)
-      expect(mockPoller.executePoll.mock.calls.length).toBeGreaterThan(1)
     })
   })
 

@@ -74,10 +74,6 @@ export const SYNC_TIMEOUTS = {
   itemSyncSaveMaxWait: 5000,
   /** Debounce before uploading a snapshot that manifest sync found missing or newer on this device */
   upstreamSnapshotDebounce: 2000,
-  /** How long a seq may stay missing from the log before the row counts as lost */
-  gapWait: 30_000,
-  /** The first re-poll while waiting on a gap. Each one after it waits twice as long. */
-  gapRepollBase: 1000,
   /** A device that last finished a pull this long ago may be behind the log's TTL */
   logCatchUpAge: 25 * 24 * 60 * 60 * 1000,
   /** How long an item's author has to upload a snapshot of pulled changes before this device does it */
