@@ -43,6 +43,10 @@ export interface SyncOrchestratorDeps {
  * manifest sync is a phase of the poll, which this asks for (`ManifestSyncManager.ask`). This
  * class owns the timers and runs the poll; every decision about when to poll is a transition of
  * `pollState` (see `pollSchedule.ts`).
+ *
+ * Polls and the tasks run between them never overlap, even after an abort: each waits for the one
+ * before it to settle (`pollInFlight`). What runs only inside a poll, such as applying log rows,
+ * healing parked ones and manifest sync, relies on that and takes no lock of its own.
  */
 export class SyncOrchestrator {
   private pollState: PollState = INITIAL_POLL_STATE
