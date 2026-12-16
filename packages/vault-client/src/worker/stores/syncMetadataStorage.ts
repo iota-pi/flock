@@ -33,8 +33,8 @@ export interface PersistedSyncCursors {
 }
 
 /**
- * Returns a cached LocalForage instance for the account's consolidated sync metadata database.
- * This ensures only a single IndexedDB connection pool is maintained across all 4 metadata stores.
+ * Returns the LocalForage instance for the account's sync metadata database, which holds every key in
+ * `SYNC_METADATA_KEYS`. It's cached, so everything that reads or writes those keys shares one connection.
  */
 export function getSyncMetadataStorage(accountId: string): LocalForage {
   return createAccountStore(SYNC_METADATA_STORE_NAME, accountId)
