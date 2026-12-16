@@ -68,7 +68,7 @@ describe('SnapshotBuilder', () => {
 
     const result = await deferring.build('item-1' as ItemId)
 
-    expect(result).toEqual({ type: 'deferred', reason: 'unpushed' })
+    expect(result).toEqual({ type: 'deferred' })
     expect(mockSave).not.toHaveBeenCalled()
   })
 

@@ -1,16 +1,10 @@
 import type { DataVersionStatus, ReencryptOptions, ReencryptResult, SyncDiagnostics, UnsyncedChanges, VaultDoc, VaultMetadata } from '../shared/types'
-import type { ManualRecoveryEntry, ReadManualRecoveryOptions } from '../shared/manualRecoveryStore'
+import type { ManualRecoveryEntry } from '../shared/manualRecoveryStore'
 import type { ItemId } from '@vault/shared'
 
 export interface InitRepoOptions {
   /** The main thread's session token, which the worker keeps only in memory */
   authToken?: string | null
-}
-
-/** How many of the snapshots a push tried to upload the server persisted */
-export interface SnapshotPushResult {
-  persisted: number
-  total: number
 }
 
 /** Whether saving the items that failed to save locally (e.g. over quota) succeeded this time */
@@ -39,7 +33,7 @@ export interface SyncApi<TDoc extends VaultDoc = VaultDoc, TMeta extends VaultMe
   restoreFromBinaries: (documents: Partial<Record<string, string>>) => Promise<string[]>
   flushSync: () => Promise<void>
   fullResync: () => Promise<boolean>
-  pushSnapshots: () => Promise<SnapshotPushResult>
+  pushSnapshots: () => Promise<void>
   /**
    * Called when the page is hidden and may be closed: saves the dirty flags now and flushes the log
    * push. Snapshots go up only if they're already due.
@@ -54,8 +48,8 @@ export interface SyncApi<TDoc extends VaultDoc = VaultDoc, TMeta extends VaultMe
   forceOverwriteRecoveryItem: (itemId: ItemId) => Promise<void>
   forceDeleteRecoveryItem: (itemId: ItemId) => Promise<void>
   recreateOversizedItem: (itemId: ItemId) => Promise<ItemId>
-  dismissRecoveryItem: (entryId: string) => Promise<void>
-  listRecoveryItems: (options?: ReadManualRecoveryOptions) => Promise<ManualRecoveryEntry[]>
+  dismissRecoveryItem: (itemId: ItemId) => Promise<void>
+  listRecoveryItems: () => Promise<ManualRecoveryEntry[]>
   updateVaultKey: (vaultKey: string) => Promise<void>
   updateAuthToken: (token: string | null) => Promise<void>
   failAuthTokenRefresh: () => Promise<void>

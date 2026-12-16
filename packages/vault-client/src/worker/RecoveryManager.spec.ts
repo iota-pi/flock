@@ -6,7 +6,6 @@ import { spyOnExports } from '../../test/moduleMocks'
 
 const mockReadManualRecoveryEntries = vi.fn()
 const mockReadManualRecoveryCount = vi.fn()
-const mockRemoveManualRecoveryEntryById = vi.fn()
 const mockRemoveManualRecoveryEntryByItemId = vi.fn()
 const mockRemoveManualRecoveryEntryIfMatches = vi.fn()
 const mockUpsertManualRecoveryEntry = vi.fn()
@@ -15,7 +14,6 @@ beforeEach(() => {
   spyOnExports(manualRecoveryStoreModule, {
     readManualRecoveryEntries: (...args: any[]) => mockReadManualRecoveryEntries(...args),
     readManualRecoveryCount: (...args: any[]) => mockReadManualRecoveryCount(...args),
-    removeManualRecoveryEntryById: (...args: any[]) => mockRemoveManualRecoveryEntryById(...args),
     removeManualRecoveryEntryByItemId: (...args: any[]) => mockRemoveManualRecoveryEntryByItemId(...args),
     removeManualRecoveryEntryIfMatches: (...args: any[]) => mockRemoveManualRecoveryEntryIfMatches(...args),
     upsertManualRecoveryEntry: (...args: any[]) => mockUpsertManualRecoveryEntry(...args),
@@ -36,7 +34,6 @@ describe('RecoveryManager', () => {
 
     mockReadManualRecoveryEntries.mockResolvedValue([])
     mockReadManualRecoveryCount.mockResolvedValue(0)
-    mockRemoveManualRecoveryEntryById.mockResolvedValue(undefined)
     mockRemoveManualRecoveryEntryByItemId.mockResolvedValue(undefined)
     mockRemoveManualRecoveryEntryIfMatches.mockResolvedValue(true)
     mockUpsertManualRecoveryEntry.mockResolvedValue({ entry: {}, changed: true })
@@ -126,6 +123,17 @@ describe('RecoveryManager', () => {
         entries: [],
       })
     })
+
+    it('lets a released item that fails again be reported at once', async () => {
+      const consoleSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
+      await recoveryManager.reportDecryptionFailure('item-1' as ItemId, 'pullDecryption', new Error('fail 1'))
+
+      await recoveryManager.unquarantine('item-1' as ItemId)
+      await recoveryManager.reportDecryptionFailure('item-1' as ItemId, 'pullDecryption', new Error('fail 2'))
+
+      expect(mockUpsertManualRecoveryEntry).toHaveBeenCalledTimes(2)
+      consoleSpy.mockRestore()
+    })
   })
 
   describe('resolveQuarantines', () => {
@@ -161,27 +169,6 @@ describe('RecoveryManager', () => {
     })
   })
 
-  describe('dismissEntry', () => {
-    it('removes entry by id and emits event', async () => {
-      await recoveryManager.dismissEntry('entry-456')
-
-      expect(mockRemoveManualRecoveryEntryById).toHaveBeenCalledWith('account-123', 'entry-456')
-      expect(onEventMock).toHaveBeenCalledTimes(1)
-    })
-
-    it('lets a dismissed item that fails again be reported at once', async () => {
-      const consoleSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
-      await recoveryManager.reportDecryptionFailure('item-1' as ItemId, 'pullDecryption', new Error('fail 1'))
-
-      // An entry's ID is its item's ID
-      await recoveryManager.dismissEntry('item-1')
-      await recoveryManager.reportDecryptionFailure('item-1' as ItemId, 'pullDecryption', new Error('fail 2'))
-
-      expect(mockUpsertManualRecoveryEntry).toHaveBeenCalledTimes(2)
-      consoleSpy.mockRestore()
-    })
-  })
-
   describe('listRecoveryItems', () => {
     it('returns entries from manual recovery store', async () => {
       const mockEntries = [{ id: 'item-1', itemId: 'item-1', reason: 'err', kind: 'pullDecryption', createdAt: 1 }]
@@ -189,7 +176,7 @@ describe('RecoveryManager', () => {
 
       const result = await recoveryManager.listRecoveryItems()
       expect(result).toBe(mockEntries)
-      expect(mockReadManualRecoveryEntries).toHaveBeenCalledWith('account-123', undefined)
+      expect(mockReadManualRecoveryEntries).toHaveBeenCalledWith('account-123')
     })
   })
 

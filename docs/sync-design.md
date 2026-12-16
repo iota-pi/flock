@@ -259,6 +259,7 @@ Items that can't be synced are quarantined in `manualRecoveryStore` and shown to
 - **What clears an entry.** A server-confirmed snapshot upload or an explicit user action clears any kind. `pullDecryption` also clears when an entry from another device applies, `missingChanges` when the item heals, and `snapshotDecryption` or `hydrationFailed` when the server copy merges.
 - **The inbound phases await the quarantines they record and clear,** so one that can't be written fails the poll and is tried again. Nothing that would stop the retry moves first: `ManifestHydrator` clears quarantines before recording base versions.
 - **`SnapshotPusher` takes an item out of the queue only once its quarantine is stored.** If it can't be, the item stays dirty for the next poll, but the poll doesn't fail, so other items still upload. It clears the item by the tick it was built at, so an edit, retry or deletion made during the write stays queued.
+- **Reading the store returns every entry.** The engine takes an item that isn't listed as healthy, so a page of entries would have it sync quarantined items again.
 - A weaker quarantine never overwrites an `oversized` entry. Check `kind`, never reason text.
 
 ## One active tab

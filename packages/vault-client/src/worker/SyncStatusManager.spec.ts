@@ -14,6 +14,12 @@ describe('SyncStatusManager', () => {
   }
   let emittedStatuses: string[]
 
+  /** Reports the first status, as loading the session does, and forgets it */
+  function startSession(): void {
+    statusManager.setDegradedPull(false)
+    emittedStatuses = []
+  }
+
   beforeEach(() => {
     clientEventHub = new ClientEventHub()
     emittedStatuses = []
@@ -26,23 +32,16 @@ describe('SyncStatusManager', () => {
     statusManager = new SyncStatusManager(clientEventHub, session)
   })
 
-  it('initializes with offline status and resets cleanly', () => {
+  it('starts offline, and reports its first status at the first update', () => {
     expect(statusManager['status']).toBe('offline')
 
-    statusManager.reset()
-    expect(statusManager['status']).toBe('idle')
+    statusManager.setDegradedPull(false)
+
     expect(emittedStatuses).toEqual(['idle'])
-
-    session.setOnline(false)
-
-    statusManager.reset()
-    expect(statusManager['status']).toBe('offline')
-    expect(emittedStatuses).toEqual(['idle', 'offline'])
   })
 
   it('handles online and offline transitions', () => {
-    statusManager.reset()
-    emittedStatuses = []
+    startSession()
 
     setOnline(false)
     expect(statusManager['status']).toBe('offline')
@@ -54,8 +53,7 @@ describe('SyncStatusManager', () => {
   })
 
   it('tracks in-flight requests and sets status to syncing', () => {
-    statusManager.reset()
-    emittedStatuses = []
+    startSession()
 
     statusManager.startRequest()
     expect(statusManager['status']).toBe('syncing')
@@ -73,61 +71,22 @@ describe('SyncStatusManager', () => {
     expect(emittedStatuses).toEqual(['syncing', 'idle'])
   })
 
-  it('preserves activeRequests across reset() so in-flight requests do not desynchronize', () => {
-    statusManager.reset()
-    emittedStatuses = []
+  it('resumes syncing on reconnecting while a request is still pending', () => {
+    startSession()
 
     statusManager.startRequest()
-    expect(statusManager['status']).toBe('syncing')
-    expect(emittedStatuses).toEqual(['syncing'])
-
-    // When reset() is called with in-flight requests outstanding:
-    statusManager.reset()
-    // activeRequests is preserved and status remains syncing
-    expect(statusManager['status']).toBe('syncing')
-    // No spurious status change emitted
-    expect(emittedStatuses).toEqual(['syncing'])
-
-    // A second request starts (e.g. after reconnect)
-    statusManager.startRequest()
-    expect(statusManager['status']).toBe('syncing')
-
-    // The first in-flight request completes
-    statusManager.finishRequest()
-    // Should NOT transition to idle because second request is still in flight
-    expect(statusManager['status']).toBe('syncing')
-    expect(emittedStatuses).toEqual(['syncing'])
-
-    // The second request completes
-    statusManager.finishRequest()
-    expect(statusManager['status']).toBe('idle')
-    expect(emittedStatuses).toEqual(['syncing', 'idle'])
-  })
-
-  it('preserves activeRequests across reset() while offline and resumes syncing upon reconnecting', () => {
-    statusManager.reset()
-    emittedStatuses = []
-
-    statusManager.startRequest()
-    expect(statusManager['status']).toBe('syncing')
-
-    // Reset with offline state
-    session.setOnline(false)
-    statusManager.reset()
+    setOnline(false)
     expect(statusManager['status']).toBe('offline')
 
-    // Reconnecting while request is still pending restores syncing status
     setOnline(true)
     expect(statusManager['status']).toBe('syncing')
 
-    // Request completes
     statusManager.finishRequest()
     expect(statusManager['status']).toBe('idle')
   })
 
   it('transitions to degraded on poll failure and recovers on success', () => {
-    statusManager.reset()
-    emittedStatuses = []
+    startSession()
 
     statusManager.handlePollResult('failure')
     expect(statusManager['status']).toBe('degraded')
@@ -150,8 +109,7 @@ describe('SyncStatusManager', () => {
   })
 
   it('transitions to degraded on quota exceeded', () => {
-    statusManager.reset()
-    emittedStatuses = []
+    startSession()
 
     statusManager.setQuotaExceeded(true)
     expect(statusManager['status']).toBe('degraded')
@@ -163,8 +121,7 @@ describe('SyncStatusManager', () => {
   })
 
   it('transitions to degraded on pull retry state active', () => {
-    statusManager.reset()
-    emittedStatuses = []
+    startSession()
 
     statusManager.setDegradedPull(true)
     expect(statusManager['status']).toBe('degraded')
@@ -176,8 +133,7 @@ describe('SyncStatusManager', () => {
   })
 
   it('transitions to offline on auth-failure outcome', () => {
-    statusManager.reset()
-    emittedStatuses = []
+    startSession()
 
     statusManager.handlePollResult('auth-failure')
     expect(statusManager['status']).toBe('offline')
@@ -189,8 +145,7 @@ describe('SyncStatusManager', () => {
   })
 
   it('ignores no-poll outcomes', () => {
-    statusManager.reset()
-    emittedStatuses = []
+    startSession()
 
     statusManager.handlePollResult('no-poll')
     expect(statusManager['status']).toBe('idle')
@@ -198,8 +153,7 @@ describe('SyncStatusManager', () => {
   })
 
   it('is degraded after a snapshot failure until the next successful poll', () => {
-    statusManager.reset()
-    emittedStatuses = []
+    startSession()
 
     statusManager.setSnapshotFailed()
     expect(statusManager['status']).toBe('degraded')

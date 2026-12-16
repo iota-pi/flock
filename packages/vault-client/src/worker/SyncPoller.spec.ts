@@ -45,7 +45,7 @@ describe('SyncPoller', () => {
     reconciler = { runDue: vi.fn().mockResolvedValue(undefined) }
     apiClient = { pollLog: vi.fn().mockResolvedValue(response()) }
     runManifestPhase = vi.fn().mockResolvedValue(null)
-    snapshots = { pushDue: vi.fn().mockResolvedValue({ persisted: 0, total: 0, success: true }) }
+    snapshots = { pushDue: vi.fn().mockResolvedValue(undefined) }
     rewrites = { beforeSnapshotPhase: vi.fn(), runDue: vi.fn(), onPollStopped: vi.fn() }
     exchange = createLogExchange({
       accountId: 'account-1',
