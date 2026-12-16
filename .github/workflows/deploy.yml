@@ -28,7 +28,7 @@ jobs:
           VITE_RELEASE: ${{ github.sha }}
 
       # Needs no credentials. It changes the JS, which has to match the maps sent to Sentry.
-      - run: yarn sentry-cli sourcemaps inject dist/app
+      - run: yarn sentry sourcemap inject dist/app
 
       - name: Keep source maps out of the site
         run: |
@@ -92,7 +92,7 @@ jobs:
 
       # Before the deploy, so the new version's first errors are readable. A Sentry outage shouldn't
       # hold up a release.
-      - run: yarn sentry-cli sourcemaps upload dist/sourcemaps
+      - run: yarn sentry sourcemap upload --no-wait dist/sourcemaps
         continue-on-error: true
         env:
           SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
