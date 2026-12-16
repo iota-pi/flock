@@ -1,52 +1,36 @@
-import type { Repo, DocHandle, DocumentId } from '@automerge/automerge-repo/slim'
+import type { DocHandle, DocumentId } from '@automerge/automerge-repo/slim'
 
-import { AutomergeDocStore, AutomergeIndexManager } from './docStore'
 import type { RepoDoc } from './docStore/AutomergeDocStore'
 import { IndexStore } from './stores/IndexStore'
-import { LogCursorStore } from './stores/LogCursorStore'
 import { SyncLogDatabase } from './stores/SyncLogDatabase'
-import { SnapshotPusher } from './SnapshotPusher'
-import { SnapshotSchedule } from './SnapshotSchedule'
-import { SnapshotBuilder } from './SnapshotBuilder'
-import { SyncOrchestrator } from './SyncOrchestrator'
-import { SyncPoller } from './SyncPoller'
-import { createLogExchange } from './LogExchange'
-import { ManifestHydrator } from './ManifestHydrator'
-import { ManifestSyncManager } from './ManifestSyncManager'
-import { ItemOperations } from './ItemOperations'
-import { INBOUND_MESSAGE_RESOLVABLE_KINDS, RecoveryManager } from './RecoveryManager'
-import { ChangeOutbox } from './ChangeOutbox'
-import { ItemReconciler } from './ItemReconciler'
-import { IncomingChanges } from './IncomingChanges'
-import { ItemSyncState } from './ItemSyncState'
 import type { PendingMark } from './stores/itemSyncRecords'
-import { SyncLogPuller } from './SyncLogPuller'
 import type { ClientEventHub } from './SyncEventHub'
 import { SyncStatusManager } from './SyncStatusManager'
 import { SyncProgressTracker } from './SyncProgressTracker'
 import { countStuckItems } from './stuckItems'
 import { hasFinishedSyncReset, resetSyncState } from './syncReset'
 import { LastSyncedStore } from './stores/LastSyncedStore'
-import { AutomergeRepoManager } from './AutomergeRepoManager'
 import { toVaultItemIdFromAutomergeId, isIndexDocument } from './utils/automerge'
-import { settingsDocId, type ItemId } from '@vault/shared'
+import type { ItemId } from '@vault/shared'
 import { ServiceLifecycleManager, type ServiceRegistration } from './ServiceLifecycleManager'
 import type { SyncApiClient } from './SyncApiClient'
-import { StorageRecoveryService } from './StorageRecoveryService'
-import { ItemRecoveryService } from './ItemRecoveryService'
-import { SnapshotRewriter } from './SnapshotRewriter'
-import { SnapshotFormatUpgrade } from './SnapshotFormatUpgrade'
-import { DataVersionTracker, MigrationRequiredError, readDeviceDataVersion } from './DataVersionTracker'
+import { MigrationRequiredError, readDeviceDataVersion } from './DataVersionTracker'
 import { fireAndForget } from '../utils/fireAndForget'
 import { ForegroundTracker } from './ForegroundTracker'
 import { ActiveTabLock } from './ActiveTabLock'
 import { SyncSessionState } from './SyncSessionState'
 import { SyncSignals } from './SyncSignals'
+import type { LayerContext } from './layers/layerContext'
+import { buildStorageLayer, type StorageLayer } from './layers/storageLayer'
+import { buildInboundLayer, type InboundLayer } from './layers/inboundLayer'
+import { buildOutboundLayer, type OutboundLayer } from './layers/outboundLayer'
+import { buildSnapshotLayer, type SnapshotLayer } from './layers/snapshotLayer'
+import { buildPollingLayer, type PollingLayer } from './layers/pollingLayer'
+import { buildRecoveryLayer, type RecoveryLayer } from './layers/recoveryLayer'
 import { DEFAULT_SYNC_DOMAIN, type LegacyHooks, type SyncDomain } from './domain'
-import { AccountSettings, withSettingsDocPassthrough } from './AccountSettings'
+import { withSettingsDocPassthrough, type AccountSettings } from './AccountSettings'
 import { getVaultStorageNames } from '../shared/storageNames'
-import { isServerCopyQuarantine } from '../shared/manualRecoveryStore'
-import { AbortError, isAbortError, untilAborted, withTimeout } from '../utils/abort'
+import { AbortError, untilAborted, withTimeout } from '../utils/abort'
 import { SYNC_TIMEOUTS } from '../shared/syncConfig'
 import { DSK_KEY, openLocalStorage, type LocalStorage } from './localEncryption/openLocalStorage'
 import { LocalCipher, LocalDataUnreadableError, LocalKeyUnavailableError } from './localEncryption/LocalCipher'
@@ -129,33 +113,10 @@ export interface SyncWorkerContextConfig extends SyncSessionConfig {
 }
 
 /** The components `initialize` builds once local storage is open */
-export interface SyncWorkerServices {
+export interface SyncWorkerServices extends
+  StorageLayer, InboundLayer, OutboundLayer, SnapshotLayer, PollingLayer, RecoveryLayer {
   activeTabLock: ActiveTabLock
   foregroundTracker: ForegroundTracker
-  repo: Repo
-  repoManager: AutomergeRepoManager
-  syncLogDatabase: SyncLogDatabase
-  indexStore: IndexStore
-  itemSyncState: ItemSyncState
-  docStore: AutomergeDocStore
-  indexManager: AutomergeIndexManager
-  recoveryManager: RecoveryManager
-  changeOutbox: ChangeOutbox
-  itemReconciler: ItemReconciler
-  puller: SyncLogPuller
-  poller: SyncPoller
-  snapshotSchedule: SnapshotSchedule
-  snapshotPusher: SnapshotPusher
-  orchestrator: SyncOrchestrator
-  manifestHydrator: ManifestHydrator
-  manifestSyncManager: ManifestSyncManager
-  itemOperations: ItemOperations
-  storageRecoveryService: StorageRecoveryService
-  itemRecoveryService: ItemRecoveryService
-  snapshotRewriter: SnapshotRewriter
-  accountSettings: AccountSettings
-  snapshotFormatUpgrade: SnapshotFormatUpgrade | null
-  dataVersionTracker: DataVersionTracker
   syncProgress: SyncProgressTracker
 }
 
@@ -182,10 +143,6 @@ export class SyncWorkerContext {
   /** The sealed database, whose `meta` store holds the wrapped device storage key */
   private sealedStorage: LocalStorage['storage'] | null = null
   private readonly config: SyncWorkerContextConfig
-  /** Asks the main thread to refresh the keyring, for every component that meets an unknown key version */
-  private readonly emitKeyVersionMissing = (kver: string): void => {
-    this.clientEventHub.emit({ type: 'keyVersionMissing', kver })
-  }
 
   constructor(config: SyncWorkerContextConfig) {
     this.config = config
@@ -217,382 +174,85 @@ export class SyncWorkerContext {
   }
 
   /**
-   * Builds the components in the order data flows through them, so each takes the ones it calls. The
-   * events that point back up that order go through `signals`, bound once every component exists.
+   * Builds the components a layer at a time, in the order data flows through them, so each layer takes
+   * the earlier ones it needs. The events that point back up that order go through `signals`, bound
+   * once every component exists.
    */
   private createServices(local: LocalStorage): SyncWorkerServices {
-    const { accountId, keys, clientEventHub } = this.config
-    const { session } = this
+    const { accountId, clientEventHub, config } = this
     const signals = new SyncSignals()
+    const context: LayerContext = {
+      accountId,
+      session: this.session,
+      clientEventHub,
+      apiClient: this.apiClient,
+      keys: config.keys,
+      domain: this.domain,
+      legacy: this.legacy,
+      signals,
+      onKeyVersionMissing: kver => clientEventHub.emit({ type: 'keyVersionMissing', kver }),
+    }
+
     const activeTabLock = new ActiveTabLock(accountId, { onDisplaced: () => this.onDisplaced() })
     const foregroundTracker = new ForegroundTracker({
       isVisible: this.isVisible,
       onActivity: () => signals.raise.activity(),
     })
-    const cipherOptions = local.cipher ? { cipher: local.cipher } : undefined
-    const indexStore = new IndexStore(accountId, cipherOptions)
-    const syncLogDatabase = new SyncLogDatabase(accountId)
-    const itemSyncState = new ItemSyncState({ db: syncLogDatabase, session })
-
-    const repoManager = new AutomergeRepoManager(accountId, local.storage, {
-      saveDebounceRate: this.config.repoSaveDebounceMs,
-    })
-    const { repo } = repoManager
-
-    const docStore = new AutomergeDocStore({
-      repo,
-      onHandleReplaced: this.config.onDocHandleReplaced,
-      storageAdapter: repoManager.storage,
-      codec: this.domain.codec,
-      isLocallyUnreadable: documentId => this.unreadableDocuments.has(documentId),
-      onLocalDataMissing: itemId => signals.raise.localDataMissing(itemId),
-    })
-
-    const settingsId = settingsDocId(accountId)
-    const indexManager = new AutomergeIndexManager({
-      accountId,
-      indexStore,
-      onIndexUpdated: itemIds => {
-        this.config.onIndexUpdated?.(itemIds)
-        clientEventHub.emit({ type: 'indexUpdated', itemIds: itemIds.filter(id => id !== settingsId) })
-      },
-      onMetadataUpdated: metadata => signals.raise.metadataUpdated(metadata),
-    })
-
-    const recoveryManager = new RecoveryManager({ accountId, eventHub: clientEventHub })
-
     const syncProgress = new SyncProgressTracker({
       eventHub: clientEventHub,
       store: new LastSyncedStore(accountId),
       countUnpushedChanges: () => this.countUnpushedChanges(),
     })
 
-    const snapshotSchedule = new SnapshotSchedule({
-      state: itemSyncState,
-      session,
-      onDueChanged: () => signals.raise.snapshotDue(),
+    const storage = buildStorageLayer(context, {
+      local,
+      repoSaveDebounceMs: config.repoSaveDebounceMs,
+      isLocallyUnreadable: documentId => this.unreadableDocuments.has(documentId),
+      onDocHandleReplaced: config.onDocHandleReplaced,
+      onIndexUpdated: config.onIndexUpdated,
     })
-
-    const snapshotBuilder = new SnapshotBuilder(docStore, keys, this.domain.codec, itemSyncState)
-
-    // Only the mark: the push's acknowledgement marks the item dirty for its snapshot
-    const markDocumentDirty = (itemId: ItemId) => signals.raise.unsentChanges(itemId)
-
-    const itemOperations = new ItemOperations({
-      accountId,
-      docStore,
-      indexManager,
-      eventHub: clientEventHub,
-      markDocumentDirty,
-      recoveryManager,
-      hooks: this.domain.hooks,
-      mergedTextFields: this.domain.mergedTextFields,
-    })
-
-    const accountSettings = new AccountSettings({
-      accountId,
-      docStore,
-      indexManager,
-      eventHub: clientEventHub,
-      markDocumentDirty,
-      syncedKeys: this.domain.syncedMetadataKeys,
-      legacySettings: this.legacy.legacySettings,
-      withAuth: request => this.apiClient.executeWithAuth(request),
-    })
-
-    const storeItems: ItemOperations['storeItems'] = (items, options) => itemOperations.storeItems(items, options)
-
-    // A merged or covered snapshot's heads are on the server, but this device's server heads may
-    // already be past them, such as after it pushed rows a stale snapshot lacks
-    const advanceServerHeads = (itemId: ItemId, heads: string[]) =>
-      itemSyncState.advanceServerHeads(itemId, heads, docStore.readLoadedDoc(itemId))
-
-    const manifestHydrator = new ManifestHydrator({
-      accountId,
-      session,
-      apiClient: this.apiClient,
-      docStore,
-      indexManager,
-      itemSyncState,
-      snapshotSchedule,
-      keys,
-      storeItems,
-      onKeyVersionMissing: this.emitKeyVersionMissing,
-      decodeLegacyItem: this.legacy.decodeLegacyItem,
-      onMigrationRequired: () => clientEventHub.emit({ type: 'migrationRequired', reason: 'account' }),
-      onDecryptionFailure: (itemId, error, serverVersion) => (
-        recoveryManager.reportDecryptionFailure(itemId, 'snapshotDecryption', error, { serverVersion })
-      ),
-      // Quarantined with the version that failed, so manifest sync skips it until the server has a newer one
-      // The hydrator logs the error, which can quote decrypted content, so it isn't stored
-      onRepeatedHydrationError: (itemId, _error, serverVersion) => (
-        recoveryManager.quarantine(itemId, 'unknown', { code: 'hydrationFailed' }, { serverVersion })
-      ),
-      onItemSnapshotHydrated: advanceServerHeads,
-      onItemsSettled: itemIds => recoveryManager.resolveQuarantines(itemIds, isServerCopyQuarantine),
-      onLocalChangesFound: itemId => signals.raise.unsentChanges(itemId),
-    })
-
-    const incoming = new IncomingChanges({
-      docStore,
-      indexManager,
-      itemSyncState,
+    const inbound = buildInboundLayer(context, {
+      ...storage,
+      foregroundTracker,
       onItemApplied: itemId => this.notifyDocumentReceived(itemId),
-      isUnindexed: itemId => accountSettings.isSettingsDoc(itemId) || isIndexDocument(itemId),
-    })
-
-    const itemReconciler = new ItemReconciler({
-      db: syncLogDatabase,
-      keys,
-      docStore,
-      indexManager,
-      incoming,
-      itemSyncState,
-      recoveryManager,
-      fetchSnapshots: (itemIds, signal) => manifestHydrator.fetchSnapshots(itemIds, signal),
-      onWorkDue: () => signals.raise.workDue(),
-      onKeyVersionMissing: this.emitKeyVersionMissing,
       onHealingChange: isHealing => this.statusManager.setDegradedPull(isHealing),
     })
-
-    const puller = new SyncLogPuller({
-      cursorStore: new LogCursorStore(accountId),
-      docs: docStore,
-      keys,
-      session,
-      incoming,
-      reconciler: itemReconciler,
-      askManifest: options => signals.raise.askManifest(options),
-      itemSyncState,
-      onKeyVersionMissing: this.emitKeyVersionMissing,
-      onRemoteChangesApplied: itemIds => {
-        // Someone is using another device, so poll at the active rate while a tab is visible
-        foregroundTracker.noteActivity()
-        return recoveryManager.resolveQuarantines(itemIds, INBOUND_MESSAGE_RESOLVABLE_KINDS)
-      },
-      // At start, so this is the one place the item records load
-      onLoad: async () => {
-        const [flagged] = await Promise.all([itemSyncState.load(), itemReconciler.load()])
-        if (flagged.length === 0) return
-        // The startup audit: re-queues what an earlier session left flagged, apart from quarantined
-        // items. A quarantine that can't be read quarantines nothing, so every flagged item goes up.
-        const quarantined = new Set<ItemId>()
-        try {
-          for (const { itemId } of await recoveryManager.listRecoveryItems()) {
-            quarantined.add(itemId)
-          }
-        } catch (error) {
-          if (isAbortError(error)) return
-          log.error('Failed to read manual recovery entries during startup audit', error)
-        }
-        snapshotSchedule.queueRestored(flagged.filter(itemId => !quarantined.has(itemId)))
-      },
-    })
-
-    const logExchange = createLogExchange({ accountId, session, puller, apiClient: this.apiClient })
-
-    const changeOutbox = new ChangeOutbox({
-      docStore,
-      keys,
-      session,
-      itemSyncState,
-      exchange: logExchange,
-      snapshotSchedule,
-      onMarked: () => {
-        signals.raise.workDue()
-        syncProgress.scheduleRecount()
-      },
-      // The acknowledgement is the one place an edit makes its item dirty
-      onAcknowledged: itemId => snapshotSchedule.markItemDirty(itemId),
-    })
-
-    const pushToLog = (itemIds: ItemId[], signal: AbortSignal) => changeOutbox.pushItems(itemIds, signal)
-
-    const snapshotRewriter = new SnapshotRewriter({
-      schedule: snapshotSchedule,
-      state: itemSyncState,
-      indexManager,
-      apiClient: this.apiClient,
-      session,
-      catchUp: puller,
-      runPollNow: () => signals.raise.pollNow(),
-      onStage: stage => this.clientEventHub.emit({ type: 'reencryptStage', stage }),
-    })
-
-    const snapshotPusher = new SnapshotPusher({
-      accountId,
-      session,
-      schedule: snapshotSchedule,
-      state: itemSyncState,
-      builder: snapshotBuilder,
-      pushToLog,
-      storeDocs: itemIds => docStore.flushToStorage(itemIds),
-      onSnapshotStored: details => {
-        itemSyncState.confirmSnapshotOnly(details.itemId, details.heads)
-        snapshotRewriter.onSnapshotStored(details)
-      },
-      onSnapshotAbandoned: (itemId, reason) => snapshotRewriter.onSnapshotAbandoned(itemId, reason),
-      eventHub: clientEventHub,
-      recoveryManager,
-      apiClient: this.apiClient,
-      runPollNow: () => signals.raise.pollNow(),
-      isCaughtUp: () => puller.isCaughtUp,
-      hasPendingMarks: () => itemSyncState.listPending().length > 0,
-    })
-
-    const dataVersionTracker = new DataVersionTracker({
-      accountId,
-      dataVersion: this.domain.dataVersion ?? 0,
-      raiseAccountDataVersion: () => this.apiClient.raiseDataVersion({ account: accountId }),
-      maxDeviceVersion: this.maxDeviceVersion(accountSettings),
-    })
-
-    const snapshotFormatUpgrade = this.legacy.upgradeSnapshotFormat
-      ? new SnapshotFormatUpgrade({
-        accountId,
-        onUpgraded: () => fireAndForget(
-          dataVersionTracker.onSnapshotsUpgraded(),
-          'SyncWorkerContext:raiseAccountDataVersion',
-        ),
-        rewriteSnapshots: signal => snapshotRewriter.request({ signal }),
-      })
-      : null
-
-    const manifestSyncManager = new ManifestSyncManager({
-      accountId,
-      session,
-      docStore,
-      indexManager,
-      snapshotSchedule,
-      snapshotPusher,
-      keys,
-      recoveryManager,
-      apiClient: this.apiClient,
-      hydrator: manifestHydrator,
-      storeItems,
-      // Without a legacy source there is nothing to move: the main app's device gate keeps out the
-      // local layouts that held synced keys (a device with keys left is never recorded as migrated,
-      // see `maxDeviceVersion`), and `AccountSettings.mutate` never writes them locally
-      migrateLegacySettings: this.legacy.legacySettings ? () => accountSettings.migrateLegacySettings() : undefined,
-      fetchManifestEverySync: this.legacy.fetchManifestEverySync,
-      uploadHeadlessSnapshots: this.legacy.uploadHeadlessSnapshots,
-      reapplyLostDeletes: this.legacy.reapplyLostDeletes,
-      onSyncedWithoutFailures: () => {
-        snapshotFormatUpgrade?.onSyncedWithoutFailures()
-        fireAndForget(dataVersionTracker.onSyncedWithoutFailures(), 'SyncWorkerContext:recordDeviceDataVersion')
-      },
-      onSnapshotCovered: advanceServerHeads,
-      onManifestSynced: () => itemReconciler.onManifestSynced(),
-      itemSyncState,
-    })
-
-    const poller = new SyncPoller({
-      session,
-      puller,
-      exchange: logExchange,
-      outbox: changeOutbox,
-      reconciler: itemReconciler,
-      runManifestPhase: (stage, signal) => manifestSyncManager.runPhase(stage, signal),
-      snapshots: snapshotPusher,
-      rewrites: snapshotRewriter,
-    })
-
-    const orchestrator = new SyncOrchestrator({
-      session,
-      poller,
-      clientEventHub,
-      puller,
-      manifestSyncManager,
+    const outbound = buildOutboundLayer(context, { ...storage, ...inbound, syncProgress })
+    const snapshots = buildSnapshotLayer(context, { ...storage, ...inbound, ...outbound })
+    const polling = buildPollingLayer(context, {
+      ...storage,
+      ...inbound,
+      ...outbound,
+      ...snapshots,
+      foregroundTracker,
       onPollResult: outcome => {
         this.statusManager.handlePollResult(outcome)
         syncProgress.onPollResult(outcome)
       },
-      getCadence: () => {
-        if (!foregroundTracker.isVisible) return 'hidden'
-        return foregroundTracker.isActive ? 'active' : 'idle'
-      },
-      getSnapshotDueAt: () => snapshotSchedule.nextDueAt,
+      maxDeviceVersion: this.maxDeviceVersion(storage.accountSettings),
     })
-
-    const storageRecoveryService = new StorageRecoveryService({
-      session,
-      clientEventHub,
-      outbox: changeOutbox,
-      docStore,
-      itemSyncState,
-      snapshotPusher,
-      metadataStore: indexStore,
-      orchestrator,
-    })
-
-    const itemRecoveryService = new ItemRecoveryService({
-      repoManager,
-      docStore,
-      recoveryManager,
-      snapshotSchedule,
-      snapshotPusher,
-      reconciler: itemReconciler,
-      reconcileItem: itemId => orchestrator.pollWithTicket(
-        () => itemReconciler.openTicket(itemId),
-        ticket => itemReconciler.closeTicket(ticket),
-      ),
-      itemOperations,
+    const recovery = buildRecoveryLayer(context, {
+      ...storage,
+      ...inbound,
+      ...outbound,
+      ...snapshots,
+      ...polling,
       onLocalCopyDiscarded: documentId => this.unreadableDocuments.delete(documentId),
     })
 
-    /** Marks an item pending, resolving once the mark is stored, so its changes are pushed */
-    const markPending = async (itemId: ItemId): Promise<void> => {
-      // Recorded first, so that once storage has room, `retrySave` writes a mark that failed here
-      storageRecoveryService.recordEdit(itemId)
-      try {
-        await changeOutbox.mark(itemId)
-      } catch (error) {
-        // A full disk is reported to the user, and the change stands in memory until `retrySave`
-        if (!isQuotaError(error)) throw error
-        log.warn(`Failed to mark ${itemId} pending while storage is full`, error)
-      }
-    }
-
-    signals.bind({
-      workDue: () => orchestrator.flush(),
-      snapshotDue: () => orchestrator.onSnapshotDue(),
-      pollNow: () => orchestrator.pollNow(),
-      activity: () => orchestrator.onActivity(),
-      unsentChanges: markPending,
-      localDataMissing: itemId => itemReconciler.reconcile(itemId, { fetch: true }),
-      metadataUpdated: metadata => accountSettings.handleLocalMetadata(metadata),
-      askManifest: options => manifestSyncManager.ask(options),
-    })
-
-    return {
+    const services: SyncWorkerServices = {
       activeTabLock,
       foregroundTracker,
-      repo,
-      repoManager,
-      syncLogDatabase,
-      indexStore,
-      itemSyncState,
-      docStore,
-      indexManager,
-      recoveryManager,
-      changeOutbox,
-      itemReconciler,
-      puller,
-      poller,
-      snapshotSchedule,
-      snapshotPusher,
-      orchestrator,
-      manifestHydrator,
-      manifestSyncManager,
-      itemOperations,
-      storageRecoveryService,
-      itemRecoveryService,
-      snapshotRewriter,
-      accountSettings,
-      snapshotFormatUpgrade,
-      dataVersionTracker,
       syncProgress,
+      ...storage,
+      ...inbound,
+      ...outbound,
+      ...snapshots,
+      ...polling,
+      ...recovery,
     }
+    bindSignals(signals, services)
+    return services
   }
 
   /** The migration app's legacy hooks, or none */
@@ -1033,4 +693,35 @@ export class SyncWorkerContext {
     }
     return { pending, quarantined }
   }
+}
+
+/** Binds the events that components raise for ones built after them, once every component exists */
+function bindSignals(signals: SyncSignals, services: SyncWorkerServices): void {
+  const {
+    orchestrator, itemReconciler, accountSettings, manifestSyncManager, storageRecoveryService, changeOutbox,
+  } = services
+
+  /** Marks an item pending, resolving once the mark is stored, so its changes are pushed */
+  const markPending = async (itemId: ItemId): Promise<void> => {
+    // Recorded first, so that once storage has room, `retrySave` writes a mark that failed here
+    storageRecoveryService.recordEdit(itemId)
+    try {
+      await changeOutbox.mark(itemId)
+    } catch (error) {
+      // A full disk is reported to the user, and the change stands in memory until `retrySave`
+      if (!isQuotaError(error)) throw error
+      log.warn(`Failed to mark ${itemId} pending while storage is full`, error)
+    }
+  }
+
+  signals.bind({
+    workDue: () => orchestrator.flush(),
+    snapshotDue: () => orchestrator.onSnapshotDue(),
+    pollNow: () => orchestrator.pollNow(),
+    activity: () => orchestrator.onActivity(),
+    unsentChanges: markPending,
+    localDataMissing: itemId => itemReconciler.reconcile(itemId, { fetch: true }),
+    metadataUpdated: metadata => accountSettings.handleLocalMetadata(metadata),
+    askManifest: options => manifestSyncManager.ask(options),
+  })
 }
