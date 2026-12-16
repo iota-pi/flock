@@ -15,14 +15,14 @@ export interface ClassifiedError {
 }
 
 /*
- * The engine's own errors are matched by name, which each class sets in its constructor. Messages are matched only for errors from
- * `fetch` and the browser, whose wording is all they have, so an engine error that happens to say
- * "timed out" isn't mistaken for an outage.
+ * An error is classified by its HTTP status, its name or its tRPC code. Our own errors are matched by
+ * name, which each class sets in its constructor. Messages are matched only for errors from the browser,
+ * whose wording is all they have, so an engine error that happens to say "timed out" isn't mistaken for
+ * an outage.
  */
 
 const NETWORK_ERROR_NAMES = new Set([
   'NetworkError',
-  'FetchError',
   'AbortError',
   'TimeoutError',
   // `withRequestTimeout`'s error for a request that stalled
@@ -31,49 +31,34 @@ const NETWORK_ERROR_NAMES = new Set([
 
 const NETWORK_HTTP_STATUSES = new Set([502, 503, 504, 408, 429])
 
-const NETWORK_ERROR_CODES = new Set([
-  'ECONNREFUSED',
-  'ECONNRESET',
-  'ETIMEDOUT',
-  'ENOTFOUND',
-  'EAI_AGAIN',
-  'TIMEOUT',
-  'NETWORK_ERROR',
-])
+/**
+ * What a response that isn't JSON fails with, when its body is one of these phrases and the browser
+ * quotes it (Chrome does: `Unexpected token 'B', "Bad Gateway" is not valid JSON`). The tRPC client
+ * keeps no status for such a response.
+ */
+const GATEWAY_ERROR_SUBSTRINGS = ['bad gateway', 'gateway timeout'] as const
 
-/** What `fetch` rejects with when the request never got an answer, in each browser and in Node */
+/** What `fetch` rejects with when the request never got an answer, in each browser */
 const NETWORK_ERROR_SUBSTRINGS = [
+  // Chrome
   'failed to fetch',
+  'net::err',
+  // Firefox
   'networkerror',
+  // Safari
+  'load failed',
   'the network connection was lost',
   'the internet connection appears to be offline',
   'the request timed out',
-  'load failed',
-  'fetch failed',
-  'net::err',
-  'econnrefused',
-  'econnreset',
-  'etimedout',
-  'enotfound',
-  'socket hang up',
+  // WebKit can pass on the system's own wording, and these may be how Linux builds of it put it
   'connection refused',
   'connection reset',
   'connection timed out',
-  'gateway timeout',
-  'bad gateway',
+  ...GATEWAY_ERROR_SUBSTRINGS,
 ] as const
 
-const SERVER_ERROR_NAMES = new Set(['InternalServerError', 'ServerError'])
-
-const SERVER_ERROR_CODES = new Set(['INTERNAL_SERVER_ERROR', 'SERVER_ERROR'])
-
-const SERVER_ERROR_SUBSTRINGS = [
-  'internal server error',
-  'server error',
-  'service unavailable',
-  'bad gateway',
-  'gateway timeout',
-] as const
+/** As `GATEWAY_ERROR_SUBSTRINGS`, for bodies that say only that the server failed */
+const SERVER_ERROR_SUBSTRINGS = ['server error', 'service unavailable', ...GATEWAY_ERROR_SUBSTRINGS] as const
 
 /** The status and tRPC code the server sends when it rejects a request's credentials */
 export const SESSION_REJECTED_STATUS = 401
@@ -233,7 +218,6 @@ export function classifySyncError(error: unknown): ClassifiedError {
       if (
         (currentName && NETWORK_ERROR_NAMES.has(currentName)) ||
         (currentStatus !== undefined && NETWORK_HTTP_STATUSES.has(currentStatus)) ||
-        (currentCode && NETWORK_ERROR_CODES.has(currentCode)) ||
         (currentMessage && NETWORK_ERROR_SUBSTRINGS.some(sub => currentMessage.includes(sub)))
       ) {
         isNetwork = true
@@ -243,9 +227,7 @@ export function classifySyncError(error: unknown): ClassifiedError {
     // 4. Server
     if (!isServerError) {
       if (
-        (currentName && SERVER_ERROR_NAMES.has(currentName)) ||
         (currentStatus !== undefined && currentStatus >= 500 && currentStatus <= 599) ||
-        (currentCode && SERVER_ERROR_CODES.has(currentCode)) ||
         (currentMessage && SERVER_ERROR_SUBSTRINGS.some(sub => currentMessage.includes(sub)))
       ) {
         isServerError = true
