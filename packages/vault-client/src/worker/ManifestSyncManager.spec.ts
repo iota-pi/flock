@@ -127,7 +127,7 @@ describe('ManifestSyncManager', () => {
       requestNow: vi.fn(),
     } as any
     const mockSnapshotPusher = {
-      pushDue: vi.fn().mockResolvedValue({ persisted: 0, total: 0, success: true }),
+      pushDue: vi.fn().mockResolvedValue(undefined),
     } as any
 
     storeItemsSpy = vi.fn().mockResolvedValue(undefined)

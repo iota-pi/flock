@@ -5,15 +5,12 @@ import {
   type ManualRecoveryEntry,
   type ManualRecoveryKind,
   type ManualRecoveryMatch,
-  type ReadManualRecoveryOptions,
   readManualRecoveryEntries,
   readManualRecoveryCount,
-  removeManualRecoveryEntryById,
   removeManualRecoveryEntryByItemId,
   removeManualRecoveryEntryIfMatches,
   upsertManualRecoveryEntry,
 } from '../shared/manualRecoveryStore'
-import { normalizeSyncError } from '@vault/shared'
 import { createLogger } from '../utils/logger'
 
 const log = createLogger('RecoveryManager')
@@ -42,9 +39,9 @@ export interface QuarantineOptions {
 export class RecoveryManager {
   constructor(private readonly deps: RecoveryManagerDeps) {}
 
-  async pushRecoveryItems(options?: ReadManualRecoveryOptions): Promise<ManualRecoveryEntry[]> {
+  async pushRecoveryItems(): Promise<ManualRecoveryEntry[]> {
     try {
-      const entries = await readManualRecoveryEntries(this.deps.accountId, options)
+      const entries = await readManualRecoveryEntries(this.deps.accountId)
       this.deps.eventHub.emit({ type: 'recoveryItemsChanged', entries })
       return entries
     } catch (error) {
@@ -53,8 +50,8 @@ export class RecoveryManager {
     }
   }
 
-  async listRecoveryItems(options?: ReadManualRecoveryOptions): Promise<ManualRecoveryEntry[]> {
-    return await readManualRecoveryEntries(this.deps.accountId, options)
+  async listRecoveryItems(): Promise<ManualRecoveryEntry[]> {
+    return await readManualRecoveryEntries(this.deps.accountId)
   }
 
   /**
@@ -82,6 +79,7 @@ export class RecoveryManager {
     }
   }
 
+  /** Clears the item's entry, whatever its kind, and announces the change */
   async unquarantine(itemId: ItemId): Promise<void> {
     const accountId = this.deps.accountId
     if (!itemId) return
@@ -115,24 +113,15 @@ export class RecoveryManager {
     }
   }
 
-  async dismissEntry(entryId: string): Promise<void> {
-    const accountId = this.deps.accountId
-    if (!entryId) return
-
-    await removeManualRecoveryEntryById(accountId, entryId)
-    await this.pushRecoveryItems()
-  }
-
   async reportDecryptionFailure(
     itemId: ItemId,
     kind: DecryptionFailureKind,
     error: unknown,
     options?: Pick<QuarantineOptions, 'serverVersion'>,
   ): Promise<void> {
-    const normalizedError = normalizeSyncError(error)
     log.error('Failed to decrypt item', {
       itemId,
-      error: normalizedError,
+      error,
     })
 
     await this.quarantine(itemId, kind, { code: 'decryptionFailed' }, options)

@@ -3,7 +3,6 @@ import * as Comlink from 'comlink'
 import * as Automerge from '@automerge/automerge/slim'
 
 import type { InitRepoOptions, SyncApi } from './syncProtocol'
-import type { ReadManualRecoveryOptions } from '../shared/manualRecoveryStore'
 import { ClientEventHub, type ClientEvent } from './SyncEventHub'
 
 import type { ReencryptOptions, VaultDoc, VaultMetadata } from '../shared/types'
@@ -292,7 +291,6 @@ export class SyncWorker implements SyncApi {
       await this.initializeAccountSession(context)
 
       this.clientEventHub.emit({ type: 'ready' })
-      context.statusManager.reset()
 
       this.ready.resolve(context)
     } catch (err) {
@@ -392,11 +390,11 @@ export class SyncWorker implements SyncApi {
   recreateOversizedItem = (itemId: ItemId): Promise<ItemId> =>
     this.withContext(ctx => ctx.services.itemRecoveryService.recreateOversizedItem(itemId))
 
-  dismissRecoveryItem = (entryId: string) =>
-    this.withContext(ctx => ctx.services.recoveryManager.dismissEntry(entryId))
+  dismissRecoveryItem = (itemId: ItemId) =>
+    this.withContext(ctx => ctx.services.recoveryManager.unquarantine(itemId))
 
-  listRecoveryItems = (options?: ReadManualRecoveryOptions) =>
-    this.withContext(ctx => ctx.services.recoveryManager.listRecoveryItems(options))
+  listRecoveryItems = () =>
+    this.withContext(ctx => ctx.services.recoveryManager.listRecoveryItems())
 
   updateVaultKey = async (vaultKey: string) => {
     await this.keyring.load(vaultKey)

@@ -38,7 +38,7 @@ const mockSyncApi = {
   failAuthTokenRefresh: vi.fn().mockResolvedValue(undefined),
   reencryptAllItems: vi.fn().mockResolvedValue({ succeeded: [], failed: [] }),
   flushSync: vi.fn().mockResolvedValue(undefined),
-  pushSnapshots: vi.fn().mockResolvedValue({ persisted: 0, total: 0 }),
+  pushSnapshots: vi.fn().mockResolvedValue(undefined),
   onPageHidden: vi.fn().mockResolvedValue(undefined),
   retrySave: vi.fn().mockResolvedValue({ success: true }),
   setVisibility: vi.fn().mockResolvedValue(undefined),
@@ -915,8 +915,8 @@ describe('SyncBridge', () => {
       await SyncBridge.forceDeleteRecoveryItem('item-1' as ItemId)
       expect(mockSyncApi.forceDeleteRecoveryItem).toHaveBeenCalledWith('item-1')
 
-      await SyncBridge.dismissRecoveryItem('entry-1')
-      expect(mockSyncApi.dismissRecoveryItem).toHaveBeenCalledWith('entry-1')
+      await SyncBridge.dismissRecoveryItem('item-1' as ItemId)
+      expect(mockSyncApi.dismissRecoveryItem).toHaveBeenCalledWith('item-1')
 
       await SyncBridge.updateVaultKey('new-key')
       expect(mockSyncApi.updateVaultKey).toHaveBeenCalledWith('new-key')

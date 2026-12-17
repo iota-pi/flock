@@ -27,16 +27,12 @@ export type ManualRecoveryDetail =
   | { code: 'hydrationFailed' }
   | { code: 'oversized'; sizeKb: number }
   | { code: 'snapshotFailed'; stage: ManualRecoveryStage }
-  /** Only older builds' rewrites wrote this; rewrites now quarantine through the snapshot pipeline (`snapshotFailed`) */
-  | { code: 'reencryptionFailed'; stage: ManualRecoveryStage }
   | { code: 'waitingForChanges' }
   | { code: 'changesWontApply' }
-  | { code: 'snapshotNeverStored' }
-  | { code: 'keyVersionMissing' }
-  | { code: 'changesNeverArrived' }
   | { code: 'unspecified' }
 
 export type ManualRecoveryEntry = {
+  /** The item's ID, which the entry is stored under */
   id: string
   itemId: ItemId
   /** Display text built from `detail` when the entry is read; it isn't stored */
@@ -89,7 +85,7 @@ const UNSPECIFIED_DETAIL: ManualRecoveryDetail = { code: 'unspecified' }
 
 /**
  * Rebuilds a detail from only the fields its code allows, so nothing else stored alongside it survives.
- * Anything unrecognised becomes `unspecified`.
+ * Anything unrecognised becomes `unspecified`, including codes only older builds wrote.
  */
 export function sanitizeManualRecoveryDetail(value: unknown): ManualRecoveryDetail {
   if (!value || typeof value !== 'object') return UNSPECIFIED_DETAIL
@@ -99,16 +95,12 @@ export function sanitizeManualRecoveryDetail(value: unknown): ManualRecoveryDeta
     case 'hydrationFailed':
     case 'waitingForChanges':
     case 'changesWontApply':
-    case 'snapshotNeverStored':
-    case 'keyVersionMissing':
-    case 'changesNeverArrived':
     case 'unspecified':
       return { code: detail.code }
     case 'oversized':
       return isNonNegativeInteger(detail.sizeKb) ? { code: 'oversized', sizeKb: detail.sizeKb } : UNSPECIFIED_DETAIL
     case 'snapshotFailed':
-    case 'reencryptionFailed':
-      return isStage(detail.stage) ? { code: detail.code, stage: detail.stage } : UNSPECIFIED_DETAIL
+      return isStage(detail.stage) ? { code: 'snapshotFailed', stage: detail.stage } : UNSPECIFIED_DETAIL
     default:
       return UNSPECIFIED_DETAIL
   }
@@ -125,18 +117,10 @@ export function describeManualRecoveryDetail(detail: ManualRecoveryDetail): stri
         + 'Recreating the item with fresh history is required to resume sync.'
     case 'snapshotFailed':
       return `Snapshot ${detail.stage} failed repeatedly. Changes are stored locally only.`
-    case 'reencryptionFailed':
-      return detail.stage === 'build' ? 'Re-encryption snapshot build failed' : 'Re-encryption upload failed'
     case 'waitingForChanges':
       return 'Waiting for changes from another device'
     case 'changesWontApply':
       return 'Changes from another device repeatedly failed to apply'
-    case 'snapshotNeverStored':
-      return 'This device\'s snapshot of the item was never stored'
-    case 'keyVersionMissing':
-      return 'The key version for the item\'s heads never arrived'
-    case 'changesNeverArrived':
-      return 'The item never received the changes the server\'s snapshot holds'
     case 'unspecified':
       return 'Auto-recovery exhausted all options.'
   }
@@ -188,15 +172,7 @@ function getManualRecoveryStorage(accountId: string) {
   return createAccountStore(STORE_NAME, accountId)
 }
 
-export const DEFAULT_MANUAL_RECOVERY_LIMIT = 100
-export const MAX_MANUAL_RECOVERY_LIMIT = 500
-
-export interface ReadManualRecoveryOptions {
-  limit?: number
-  offset?: number
-}
-
-function sortEntries(left: ManualRecoveryEntry, right: ManualRecoveryEntry): number {
+function compareEntries(left: ManualRecoveryEntry, right: ManualRecoveryEntry): number {
   if (left.createdAt !== right.createdAt) {
     return right.createdAt - left.createdAt
   }
@@ -204,57 +180,15 @@ function sortEntries(left: ManualRecoveryEntry, right: ManualRecoveryEntry): num
   return left.id.localeCompare(right.id)
 }
 
-function insertSorted(candidates: ManualRecoveryEntry[], entry: ManualRecoveryEntry, maxCapacity: number): void {
-  if (candidates.length === 0) {
-    candidates.push(entry)
-    return
-  }
-
-  let low = 0
-  let high = candidates.length
-  while (low < high) {
-    const mid = (low + high) >>> 1
-    if (sortEntries(entry, candidates[mid]) < 0) {
-      high = mid
-    } else {
-      low = mid + 1
-    }
-  }
-
-  candidates.splice(low, 0, entry)
-  if (candidates.length > maxCapacity) {
-    candidates.pop()
-  }
-}
-
-export async function readManualRecoveryEntries(
-  accountId: string,
-  options?: ReadManualRecoveryOptions,
-): Promise<ManualRecoveryEntry[]> {
+/** Every entry, newest first. Callers rely on seeing them all to tell which items are quarantined. */
+export async function readManualRecoveryEntries(accountId: string): Promise<ManualRecoveryEntry[]> {
   if (!accountId) return []
-
-  const limit = Math.min(
-    Math.max(options?.limit ?? DEFAULT_MANUAL_RECOVERY_LIMIT, 1),
-    MAX_MANUAL_RECOVERY_LIMIT,
-  )
-  const offset = Math.max(options?.offset ?? 0, 0)
-  const maxNeeded = offset + limit
-
-  const candidates: ManualRecoveryEntry[] = []
-  const storage = getManualRecoveryStorage(accountId)
-
-  await storage.iterate<unknown, void>(raw => {
-    const value = normalizeManualRecoveryEntry(raw)
-    if (value) {
-      if (candidates.length < maxNeeded) {
-        insertSorted(candidates, value, maxNeeded)
-      } else if (sortEntries(value, candidates[candidates.length - 1]) < 0) {
-        insertSorted(candidates, value, maxNeeded)
-      }
-    }
+  const entries: ManualRecoveryEntry[] = []
+  await getManualRecoveryStorage(accountId).iterate<unknown, void>(raw => {
+    const entry = normalizeManualRecoveryEntry(raw)
+    if (entry) entries.push(entry)
   })
-
-  return candidates.slice(offset, offset + limit)
+  return entries.sort(compareEntries)
 }
 
 export async function readManualRecoveryCount(accountId: string): Promise<number> {
@@ -361,14 +295,6 @@ export async function removeManualRecoveryEntryByItemId(accountId: string, itemI
   const storage = getManualRecoveryStorage(accountId)
   await entryMutex.runExclusive(entryLockKey(accountId, itemId), () => (
     runStorageOperation(() => storage.removeItem(itemId))
-  ))
-}
-
-export async function removeManualRecoveryEntryById(accountId: string, id: string): Promise<void> {
-  if (!accountId) return
-  const storage = getManualRecoveryStorage(accountId)
-  await entryMutex.runExclusive(entryLockKey(accountId, id), () => (
-    runStorageOperation(() => storage.removeItem(id))
   ))
 }
 
