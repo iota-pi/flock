@@ -81,7 +81,16 @@ An entry that can't be applied yet (a failed decryption, a missing key, missing 
 - **After a day** (`missingChangesQuarantine`) of missing dependencies or failing to apply, the item is quarantined as `missingChanges`. It stays usable and keeps retrying, and a heal clears the quarantine.
 - **A row that won't decrypt** quarantines its item as `pullDecryption` after `MAX_PULL_RETRIES` (5), and is dropped once the quarantine is recorded. **A row waiting for a key** is never quarantined.
 - **A keyring update** also re-fetches every item quarantined for its server copy (`isServerCopyQuarantine`).
-- **Replace from server** (`replaceFromServer`) removes the local copy, then waits on a ticket that only its own item's fetch settles, so other items failing to sync can't fail it. If the fetch fails, the item stays quarantined.
+- **Replace from server** (`replaceFromServer`) rewinds the log, removes the local copy, then waits on a ticket that only its own item's fetch settles, so other items failing to sync can't fail it. If the fetch fails, the item stays quarantined.
+
+### Rewinding the log
+
+An item whose local copy is gone needs more than its snapshot: the cursor has passed rows whose changes may be in no snapshot yet. So `SyncLogPuller.rewind` takes the device back to a new device's position (cursor 0, no finished pull). Catch-up then runs as usual: a manifest sync, then every row still in the log, with snapshot uploads held until the manifest sync has run. Applying a row twice changes nothing.
+
+- **The rewind is saved before the copy is removed,** so a crash can't leave the copy gone and the cursor past its rows. If it can't be saved, nothing is removed.
+- **Both run between polls** (`SyncOrchestrator.runBetweenPolls`). A poll between them could move the cursor past the rows again, and one reading a page would take the rewound cursor for a gap.
+- **This device's own rows are applied,** not skipped as echoes.
+- **An indexed item with no local data** (`restoreMissing`) does the same, once per item a session. Fetching the item reports it missing again, as does every read of one the server has no copy of.
 
 ### Poll result contract
 
@@ -269,7 +278,7 @@ Items that can't be synced are quarantined in `manualRecoveryStore` and shown to
 - **"Use here"** (`SyncBridge.takeOverHere`) reloads the keyring from storage first, since a displaced tab heard no `KEY_ROTATED` or `PASSWORD_CHANGED`. If the cache no longer opens, the password changed and the vault locks.
 - **The migration app** takes over like any tab.
 - **Without Web Locks** every tab runs its engine, since a single tab is assumed.
-- **A frozen background tab is the only overlap.** It can't handle the stolen lock until it thaws, and may write briefly before it does. So keep what tolerates that: item records save per field, the cursor and base versions only rise, and index writes start from the stored index.
+- **A frozen background tab is the only overlap.** It can't handle the stolen lock until it thaws, and may write briefly before it does. So keep what tolerates that: item records save per field, base versions only rise, the cursor only moves back to read rows again, and index writes start from the stored index.
 
 ## Local storage layout
 

@@ -1,4 +1,5 @@
 import * as fc from 'fast-check'
+import * as Automerge from '@automerge/automerge/slim'
 import { SYNC_LOG_TTL_DAYS, type ItemId } from '@vault/shared'
 import type { Keyring } from '../../keys/Keyring'
 import { SYNC_TIMEOUTS } from '../../shared/syncConfig'
@@ -347,6 +348,61 @@ export class ResetSync extends DeviceCommand {
   }
 }
 
+/**
+ * Whether the server's snapshot of the item and the rows still in the log hold everything `device` has
+ * of it. If not, replacing the device's copy may lose what only it held: an edit it hadn't pushed, or
+ * one whose row was lost or expired before a snapshot had it.
+ */
+async function isHeldByServer(world: World, device: Device, itemId: ItemId): Promise<boolean> {
+  const heads = await device.heads(itemId)
+  const snapshot = world.server.items.get(itemId)?.snapshot
+  if (!heads || !snapshot) return false
+  let doc = Automerge.load<Record<string, unknown>>(await world.keys.decryptBytes(snapshot, itemId))
+  for (const row of world.server.rows.filter(({ itemId: id }) => id === itemId)) {
+    doc = Automerge.loadIncremental(doc, await world.keys.decryptBytes(row.encryptedMessage, itemId))
+  }
+  return Automerge.hasHeads(doc, heads)
+}
+
+/**
+ * The user replaces the device's copy of an item with the server's, which must bring back everything
+ * the server holds, in its snapshot or in the log. A healthy copy stands in for an unreadable one, and
+ * the item is left alone where the app would warn of a real loss (see `isHeldByServer`).
+ */
+export class ReplaceFromServer extends DeviceCommand {
+  constructor(device: number, readonly item: number) {
+    super(device)
+  }
+
+  check(model: Readonly<Model>): boolean {
+    return super.check(model) && model.items.length > 0
+  }
+
+  async run(model: Model, world: World): Promise<void> {
+    const device = world.devices[this.device]
+    const itemId = pickItem(model, this.item)
+    if (!device.isOnline || !(await device.liveIds()).includes(itemId)) return
+    if (!await isHeldByServer(world, device, itemId)) return
+    const heads = await device.heads(itemId)
+    // Past any fresh gap, which recovery would wait out, and with no response lost on the way, so that
+    // this one attempt has to restore the item
+    world.clockOffset += SYNC_TIMEOUTS.gapWait
+    world.server.loseNextResponse = false
+    // An unreadable copy never loads, so the device starts again with the doc not in memory
+    await device.restart()
+    markStored(model, this.device)
+    await asDevice(model, world, this.device, active => active.replaceFromServer(itemId))
+    const doc = await device.readDoc(itemId)
+    if (!doc || !Automerge.hasHeads(doc, heads!)) {
+      throw new Error(`Replacing ${itemId} on ${device.name} lost changes the server holds`)
+    }
+  }
+
+  toString(): string {
+    return `replaceFromServer(${deviceName(this.device)}, item#${this.item})`
+  }
+}
+
 type InFlight = 'none' | 'poll' | 'upload' | 'manifestSync'
 
 /** The tab dies, maybe in the middle of an operation, and the app is opened again */
@@ -604,6 +660,7 @@ export function commandArbitrary(deviceCount: number): fc.Arbitrary<SyncCommand>
     { weight: 2, arbitrary: device.map(d => new SetOnline(d, true)) },
     { weight: 1, arbitrary: device.map(d => new Restart(d)) },
     { weight: 1, arbitrary: device.map(d => new ResetSync(d)) },
+    { weight: 2, arbitrary: fc.tuple(device, item).map(([d, i]) => new ReplaceFromServer(d, i)) },
     {
       weight: 2,
       arbitrary: fc.tuple(

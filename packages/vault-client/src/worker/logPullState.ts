@@ -44,6 +44,8 @@ export type LogPullEvent =
   | { type: 'rowRead' }
   /** A page was processed, stopping at a gap or after its last entry */
   | { type: 'pageRead'; stoppedAtGap: boolean; hasMore: boolean }
+  /** The position went back to a new device's, so catch-up has to run again */
+  | { type: 'rewound' }
   /** The puller is shutting down */
   | { type: 'stop' }
 
@@ -136,6 +138,9 @@ export function transitionLogPull(state: LogPullState, event: LogPullEvent): Log
       // Reaching the end of the log finishes catching up
       return { state: { read: IDLE, catchingUp: false }, effects: [] }
     }
+
+    case 'rewound':
+      return { state: INITIAL_LOG_PULL_STATE, effects: [] }
 
     case 'stop':
       if (state.read.kind === 'idle') return unchanged(state)

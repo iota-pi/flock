@@ -13,6 +13,7 @@ describe('ItemRecoveryService', () => {
   let reconcileItem: any
   let mockReconciler: any
   let mockItemOperations: any
+  let mockPuller: any
   let onLocalCopyDiscarded: Mock<(documentId: DocumentId) => void>
   let service: ItemRecoveryService
 
@@ -23,6 +24,7 @@ describe('ItemRecoveryService', () => {
     }
     mockDocStore = {
       hasDataInStorage: vi.fn().mockResolvedValue(true),
+      readLoadedDoc: vi.fn().mockReturnValue(undefined),
     }
     mockRecoveryManager = {
       unquarantine: vi.fn().mockResolvedValue(undefined),
@@ -38,6 +40,7 @@ describe('ItemRecoveryService', () => {
     mockItemOperations = {
       recreateOversizedItem: vi.fn().mockResolvedValue('item-new'),
     }
+    mockPuller = { rewind: vi.fn().mockResolvedValue(undefined) }
     onLocalCopyDiscarded = vi.fn()
     service = new ItemRecoveryService({
       repoManager: mockRepoManager,
@@ -47,6 +50,8 @@ describe('ItemRecoveryService', () => {
       snapshotPusher: mockSnapshotPusher,
       reconciler: mockReconciler,
       reconcileItem,
+      runBetweenPolls: task => task(),
+      puller: mockPuller,
       itemOperations: mockItemOperations,
       onLocalCopyDiscarded,
     })
@@ -68,6 +73,32 @@ describe('ItemRecoveryService', () => {
       expect(mockRecoveryManager.unquarantine).toHaveBeenCalledWith(itemId)
     })
 
+    it('rewinds the log before it removes the local copy, and removes nothing if that fails', async () => {
+      await service.replaceFromServer('item-1' as ItemId)
+
+      expect(mockPuller.rewind.mock.invocationCallOrder[0])
+        .toBeLessThan(mockRepoManager.repo.delete.mock.invocationCallOrder[0])
+
+      mockRepoManager.repo.delete.mockClear()
+      mockRepoManager.storage.removeRange.mockClear()
+      mockPuller.rewind.mockRejectedValueOnce(new Error('disk full'))
+      await expect(service.replaceFromServer('item-1' as ItemId)).rejects.toThrow('disk full')
+
+      expect(mockRepoManager.repo.delete).not.toHaveBeenCalled()
+      expect(mockRepoManager.storage.removeRange).not.toHaveBeenCalled()
+    })
+
+    it('only fetches the item again when its copy has loaded, such as after an earlier try restored it', async () => {
+      mockDocStore.readLoadedDoc.mockReturnValue({ title: 'restored' })
+
+      await service.replaceFromServer('item-1' as ItemId)
+
+      expect(mockPuller.rewind).not.toHaveBeenCalled()
+      expect(mockRepoManager.storage.removeRange).not.toHaveBeenCalled()
+      expect(reconcileItem).toHaveBeenCalledWith('item-1')
+      expect(mockRecoveryManager.unquarantine).toHaveBeenCalledWith('item-1')
+    })
+
     it('keeps the item quarantined when the server has no copy to replace it with', async () => {
       mockDocStore.hasDataInStorage.mockResolvedValueOnce(false)
 
@@ -82,6 +113,39 @@ describe('ItemRecoveryService', () => {
       await expect(service.replaceFromServer('item-1' as ItemId)).rejects.toThrow(/could not be downloaded/)
 
       expect(mockRecoveryManager.unquarantine).not.toHaveBeenCalled()
+    })
+  })
+
+  describe('restoreMissing', () => {
+    const itemId = 'item-missing' as ItemId
+
+    it('rewinds the log before fetching the item, and only fetches it after that', async () => {
+      await service.restoreMissing(itemId)
+      await service.restoreMissing(itemId)
+
+      expect(mockPuller.rewind).toHaveBeenCalledTimes(1)
+      expect(mockReconciler.reconcile).toHaveBeenCalledTimes(2)
+      expect(mockReconciler.reconcile).toHaveBeenCalledWith(itemId, { fetch: true })
+      expect(mockPuller.rewind.mock.invocationCallOrder[0])
+        .toBeLessThan(mockReconciler.reconcile.mock.invocationCallOrder[0])
+    })
+
+    it('doesn\'t rewind again for an item being replaced, whose fetch reports it missing', async () => {
+      await service.replaceFromServer(itemId)
+      await service.restoreMissing(itemId)
+
+      expect(mockPuller.rewind).toHaveBeenCalledTimes(1)
+    })
+
+    it('leaves the item missing when the rewind fails, and tries again when it\'s next read', async () => {
+      mockPuller.rewind.mockRejectedValueOnce(new Error('disk full'))
+
+      await service.restoreMissing(itemId)
+      expect(mockReconciler.reconcile).not.toHaveBeenCalled()
+
+      await service.restoreMissing(itemId)
+      expect(mockPuller.rewind).toHaveBeenCalledTimes(2)
+      expect(mockReconciler.reconcile).toHaveBeenCalledTimes(1)
     })
   })
 

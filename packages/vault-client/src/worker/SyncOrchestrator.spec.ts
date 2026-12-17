@@ -619,6 +619,48 @@ describe('SyncOrchestrator', () => {
     })
   })
 
+  describe('runBetweenPolls', () => {
+    it('waits for the poll in flight, and holds back the next one until the task is done', async () => {
+      let resolvePoll!: (outcome: PollOutcome) => void
+      let finishTask!: () => void
+      mockPoller.executePoll.mockImplementationOnce(() => new Promise(resolve => { resolvePoll = resolve }))
+      const task = vi.fn(() => new Promise<void>(resolve => { finishTask = resolve }))
+      orchestrator.start()
+      await vi.advanceTimersByTimeAsync(0)
+
+      const ran = orchestrator.runBetweenPolls(task)
+      await vi.advanceTimersByTimeAsync(0)
+      expect(task).not.toHaveBeenCalled()
+
+      resolvePoll('success')
+      await vi.advanceTimersByTimeAsync(0)
+      expect(task).toHaveBeenCalledTimes(1)
+      orchestrator.flush()
+      await vi.advanceTimersByTimeAsync(10)
+      expect(mockPoller.executePoll).toHaveBeenCalledTimes(1)
+
+      finishTask()
+      await ran
+      await vi.advanceTimersByTimeAsync(0)
+      expect(mockPoller.executePoll).toHaveBeenCalledTimes(2)
+    })
+
+    it('passes on the task\'s error, and polling carries on', async () => {
+      await expect(orchestrator.runBetweenPolls(async () => { throw new Error('disk full') })).rejects.toThrow('disk full')
+
+      await orchestrator.pollNow()
+      expect(mockPoller.executePoll).toHaveBeenCalledTimes(1)
+    })
+
+    it('runs nothing once shut down', async () => {
+      const task = vi.fn().mockResolvedValue(undefined)
+      await shutDown(orchestrator)
+
+      await expect(orchestrator.runBetweenPolls(task)).rejects.toThrow('shut down')
+      expect(task).not.toHaveBeenCalled()
+    })
+  })
+
   describe('manifest sync as a phase of the poll', () => {
     it('asks for a manifest sync on reconnection', async () => {
       orchestrator.start()

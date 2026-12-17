@@ -18,6 +18,7 @@ import {
   LoseResponse,
   Poll,
   quiesce,
+  ReplaceFromServer,
   runScenario,
   Store,
   SwitchTab,
@@ -91,6 +92,20 @@ describe('sync model', () => {
       new SwitchTab(1, true),
       new Crash(1, 'none', 0),
       new Poll(1),
+    ])).resolves.toBeUndefined()
+  })
+
+  // Replacing the copy fetched only the snapshot, and the log cursor had moved past the edit's row
+  it('keeps an edit only the log holds when its item is replaced from the server', { timeout: 60_000 }, async () => {
+    await expect(runScenario(2, [
+      new Create(0),
+      new Poll(0),
+      new UploadSnapshots(0),
+      new Edit(0, 0),
+      new Poll(0),
+      new ReplaceFromServer(0, 0),
+      new Poll(1),
+      new ReplaceFromServer(1, 0),
     ])).resolves.toBeUndefined()
   })
 
