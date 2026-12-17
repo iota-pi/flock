@@ -2,7 +2,6 @@ import type { ItemId } from '@vault/shared'
 import type { AutomergeDocStore, AutomergeIndexManager } from './docStore'
 import type { ItemSyncState } from './ItemSyncState'
 import { areHeadsEqual } from './utils/automerge'
-import { AsyncMutex } from '../utils/AsyncMutex'
 
 export interface IncomingChangesDeps {
   docStore: Pick<AutomergeDocStore, 'applyIncomingChanges' | 'flushToStorage' | 'getAutomergeItem'>
@@ -18,11 +17,6 @@ export interface IncomingChangesDeps {
 export class IncomingChanges {
   /** Items changes were applied to, until `indexApplied` stores them and lists or tombstones them */
   private readonly unstored = new Set<ItemId>()
-  /**
-   * Indexing runs one call at a time. Otherwise an earlier call that read an item live could list it
-   * after a later one tombstoned it, and listing takes an item out of the tombstones (rule 2).
-   */
-  private readonly indexMutex = new AsyncMutex()
 
   constructor(private readonly deps: IncomingChangesDeps) {}
 
@@ -59,12 +53,10 @@ export class IncomingChanges {
    * the index doesn't depend on the app subscribing to the items.
    *
    * `echoed` are the items of this device's own rows in the page, whose docs are only stored.
+   *
+   * Only a poll may call this (see `SyncOrchestrator`): an overlapping call could undo a tombstone.
    */
   async indexApplied(echoed: Iterable<ItemId> = []): Promise<void> {
-    await this.indexMutex.runExclusive(() => this.indexAppliedExclusive(echoed))
-  }
-
-  private async indexAppliedExclusive(echoed: Iterable<ItemId>): Promise<void> {
     // Taken now, so an item changed again meanwhile is stored and indexed by the next call
     const applied = Array.from(this.unstored)
     const touched = Array.from(new Set([...applied, ...echoed]))
