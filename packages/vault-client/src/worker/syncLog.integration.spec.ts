@@ -101,6 +101,47 @@ describe('sync log', () => {
     expect((await b.read(itemId))?.title).toBe('first')
   })
 
+  // The debounced save used to store the docs itself, and forgot a row applied while it did
+  it('keeps the stored cursor before a row whose doc failed to store, though a save overlapped its page', async () => {
+    const a = await startDevice('device-a')
+    // The Repo never stores a doc by itself here, so a crash loses whatever sync didn't store
+    const b = await startDevice('device-b', { config: { repoSaveDebounceMs: DAY } })
+    const itemId = await a.create('item-1', { title: 'first' })
+    await a.sync()
+    await b.sync()
+    await new Promise(resolve => setTimeout(resolve, LOG_CURSOR_SAVE_DELAY_MS))
+    await a.edit(itemId, { title: 'second' })
+    await a.poll()
+    expect(await b.poll()).toBe('success')
+
+    // Any doc write by B's debounced save is held until the next page is done
+    const docStore = b.services.docStore
+    const flushToStorage = docStore.flushToStorage.bind(docStore)
+    const held = Promise.withResolvers<void>()
+    const flush = vi.spyOn(docStore, 'flushToStorage').mockImplementation(async ids => {
+      await flushToStorage(ids)
+      await held.promise
+    })
+    await new Promise(resolve => setTimeout(resolve, LOG_CURSOR_SAVE_DELAY_MS))
+    flush.mockRestore()
+
+    await a.edit(itemId, { title: 'third' })
+    await a.poll()
+    const allowDocWrites = b.failDocWrites()
+    expect(await b.poll()).toBe('failure')
+    expect(b.services.puller.hasImmediatePendingPulls()).toBe(false)
+    allowDocWrites()
+    held.resolve()
+    await new Promise(resolve => setTimeout(resolve, LOG_CURSOR_SAVE_DELAY_MS))
+    await b.crash()
+    await b.start()
+
+    expect((await b.read(itemId))?.title).toBe('second')
+    expect(await b.storedLogCursor()).toBe(server.head - 1)
+    expect(await b.poll()).toBe('success')
+    expect((await b.read(itemId))?.title).toBe('third')
+  })
+
   it('keeps pulled changes from being marked pending or pushed back', async () => {
     const a = await startDevice('device-a')
     const b = await startDevice('device-b')
@@ -1060,6 +1101,35 @@ describe('sync log', () => {
       await a.start()
 
       expect((await a.read(itemId))?.title).toBe('only in the log')
+    })
+
+    it('keeps the edit when it\'s replaced while a page is being stored', async () => {
+      const { a, itemId } = await editedSinceSnapshot()
+      const b = await startDevice('device-b')
+      await b.poll()
+      const other = await b.create('item-2')
+      await b.poll()
+
+      // A's poll is storing B's item, so the rewind has to wait for it to move past that page
+      const { docStore, orchestrator, itemRecoveryService } = a.services
+      const flushToStorage = docStore.flushToStorage.bind(docStore)
+      const held = Promise.withResolvers<void>()
+      const flush = vi.spyOn(docStore, 'flushToStorage').mockImplementationOnce(async ids => {
+        await held.promise
+        await flushToStorage(ids)
+      })
+      const polling = orchestrator.pollNow()
+      await vi.waitFor(() => expect(flush).toHaveBeenCalledWith([other]))
+      const rewind = vi.spyOn(a.services.puller, 'rewind')
+      const replacing = itemRecoveryService.replaceFromServer(itemId)
+      await new Promise(resolve => setTimeout(resolve, 0))
+      expect(rewind).not.toHaveBeenCalled()
+      held.resolve()
+      await Promise.all([polling, replacing])
+
+      expect(rewind).toHaveBeenCalledTimes(1)
+      expect((await a.read(itemId))?.title).toBe('second')
+      expect(await a.liveIds()).toEqual(expect.arrayContaining([itemId, other]))
     })
 
     it('keeps the local copy when the log position can\'t be saved', async () => {

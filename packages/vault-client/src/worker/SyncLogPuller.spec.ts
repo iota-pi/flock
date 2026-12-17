@@ -70,7 +70,6 @@ describe('SyncLogPuller', () => {
   let session: SyncSessionState
   let stored: { cursor: number; lastPullAt: number | null }
   let cursorStore: { load: AnyMock; save: AnyMock }
-  let docs: { flushToStorage: AnyMock }
   let keys: { hasKey: AnyMock; decryptBytes: AnyMock; waitForKey: AnyMock }
   let incoming: { apply: AnyMock; indexApplied: AnyMock }
   let reconciler: { park: AnyMock; onLogEntry: AnyMock }
@@ -88,7 +87,6 @@ describe('SyncLogPuller', () => {
         stored = { ...position }
       }),
     }
-    docs = { flushToStorage: vi.fn().mockResolvedValue(undefined) }
     keys = {
       hasKey: vi.fn().mockReturnValue(true),
       decryptBytes: vi.fn(async () => new Uint8Array([1, 2, 3])),
@@ -104,7 +102,6 @@ describe('SyncLogPuller', () => {
     manifest = new FakeManifest()
     puller = new SyncLogPuller({
       cursorStore: cursorStore as unknown as SyncLogPullerDeps['cursorStore'],
-      docs,
       keys: keys as unknown as KeyProvider,
       session,
       incoming: incoming as unknown as SyncLogPullerDeps['incoming'],
@@ -222,13 +219,18 @@ describe('SyncLogPuller', () => {
     expect(puller.cursor).toBe(1)
   })
 
-  it('holds the cursor where parking failed, so the poll fails and the row is read again', async () => {
+  it('holds the cursor before a page in which parking failed, so the poll fails and its rows are read again', async () => {
     incoming.apply.mockResolvedValueOnce(true).mockResolvedValueOnce(false)
     reconciler.park.mockRejectedValueOnce(new Error('quota'))
 
     await expect(puller.process(page([entry(1), entry(2)]))).rejects.toThrow('quota')
 
-    expect(puller.cursor).toBe(1)
+    expect(puller.cursor).toBe(0)
+    expect(incoming.indexApplied).not.toHaveBeenCalled()
+
+    await puller.process(page([entry(1), entry(2)]))
+    expect(incoming.apply).toHaveBeenCalledTimes(4)
+    expect(puller.cursor).toBe(2)
   })
 
   it('tells the reconciler about each entry applied for an item', async () => {
@@ -245,10 +247,80 @@ describe('SyncLogPuller', () => {
       .toBeGreaterThan(Math.max(...incoming.apply.mock.invocationCallOrder))
   })
 
-  it('fails the page when indexing fails to store', async () => {
-    incoming.indexApplied.mockRejectedValueOnce(new Error('disk full'))
+  describe('when a page fails to store', () => {
+    beforeEach(() => {
+      incoming.indexApplied.mockRejectedValueOnce(new Error('disk full'))
+    })
 
-    await expect(puller.process(page([entry(1)]))).rejects.toThrow('disk full')
+    it('fails the page and stays before it, then reads all of it again', async () => {
+      const rows = page([entry(1), entry(2)])
+      await expect(puller.process(rows)).rejects.toThrow('disk full')
+
+      expect(puller.cursor).toBe(0)
+      expect(onRemoteChangesApplied).not.toHaveBeenCalled()
+      await puller.shutdown()
+      expect(stored).toEqual({ cursor: 0, lastPullAt: NOW - 1000 })
+
+      await puller.process(rows)
+      expect(incoming.apply).toHaveBeenCalledTimes(4)
+      expect(puller.cursor).toBe(2)
+    })
+
+    it('never polls again at once, whether or not the log has more rows', async () => {
+      await expect(puller.process(page([entry(1)], { hasMore: true }))).rejects.toThrow('disk full')
+
+      expect(puller.hasImmediatePendingPulls()).toBe(false)
+    })
+
+    it('still knows its own rows when it reads them again', async () => {
+      puller.recordOwnPushes([{ itemId: ITEM, seq: 1 }])
+      await expect(puller.process(page([entry(1)]))).rejects.toThrow('disk full')
+
+      await puller.process(page([entry(1)]))
+
+      expect(puller.cursor).toBe(1)
+      expect(incoming.indexApplied).toHaveBeenLastCalledWith(new Set([ITEM]))
+      expect(incoming.apply).not.toHaveBeenCalled()
+      expect(onRemoteChangesApplied).not.toHaveBeenCalled()
+    })
+
+    it('passes a lost row again, asking for one recovery sync', async () => {
+      const afterGap = page([entry(3, { createdAt: NOW - SYNC_TIMEOUTS.gapWait })])
+      await expect(puller.process(afterGap)).rejects.toThrow('disk full')
+      expect(puller.cursor).toBe(0)
+
+      await puller.process(afterGap)
+
+      expect(puller.cursor).toBe(3)
+      expect(manifest.open).toEqual([RECOVERY])
+    })
+
+    it('goes on catching up', async () => {
+      await puller.rewind()
+      puller.askCatchUpIfBehind(NOW)
+      manifest.fetch()
+      await expect(puller.process(page([entry(1)]))).rejects.toThrow('disk full')
+      await puller.shutdown()
+      expect(stored).toEqual({ cursor: 0, lastPullAt: null })
+
+      // Expected while catching up, so it asks for no recovery
+      await puller.process(page([entry(3, { createdAt: NOW - SYNC_TIMEOUTS.gapWait })]))
+      expect(manifest.open).toEqual([])
+      expect(puller.isCaughtUp).toBe(true)
+    })
+  })
+
+  it('leaves a page for the next session if this one shuts down while applying it', async () => {
+    incoming.apply.mockImplementationOnce(async () => {
+      session.markShutdown()
+      return true
+    })
+
+    await puller.process(page([entry(1)]))
+    await puller.shutdown()
+
+    expect(incoming.indexApplied).not.toHaveBeenCalled()
+    expect(stored.cursor).toBe(0)
   })
 
   describe('gaps', () => {
@@ -307,7 +379,6 @@ describe('SyncLogPuller', () => {
       stored = { cursor: 0, lastPullAt: null }
       const fresh = new SyncLogPuller({
         cursorStore: cursorStore as unknown as SyncLogPullerDeps['cursorStore'],
-        docs,
         keys: keys as unknown as KeyProvider,
         session,
         incoming: incoming as unknown as SyncLogPullerDeps['incoming'],
@@ -332,7 +403,6 @@ describe('SyncLogPuller', () => {
       stored = { cursor: 3, lastPullAt: null }
       const fresh = new SyncLogPuller({
         cursorStore: cursorStore as unknown as SyncLogPullerDeps['cursorStore'],
-        docs,
         keys: keys as unknown as KeyProvider,
         session,
         incoming: incoming as unknown as SyncLogPullerDeps['incoming'],
@@ -375,7 +445,6 @@ describe('SyncLogPuller', () => {
       await puller.shutdown({ clearLocalData: true })
       const fresh = new SyncLogPuller({
         cursorStore: cursorStore as unknown as SyncLogPullerDeps['cursorStore'],
-        docs,
         keys: keys as unknown as KeyProvider,
         session,
         incoming: incoming as unknown as SyncLogPullerDeps['incoming'],
@@ -432,37 +501,18 @@ describe('SyncLogPuller', () => {
 
 
   describe('saving the cursor', () => {
-    it('stores the docs pulled rows were applied to before saving the cursor', async () => {
-      const order: string[] = []
-      docs.flushToStorage.mockImplementation(async (itemIds: ItemId[]) => {
-        order.push(`flush:${itemIds.join(',')}`)
-      })
-      cursorStore.save.mockImplementation(async (position: typeof stored) => {
-        order.push(`save:${position.cursor}`)
-        stored = { ...position }
-      })
+    it('stores the docs of pulled rows and its own before moving past them', async () => {
+      const cursors: number[] = []
+      incoming.indexApplied.mockImplementation(async () => { cursors.push(puller.cursor) })
       const other = 'item-2' as ItemId
       puller.recordOwnPushes([{ itemId: other, seq: 3 }])
 
-      await puller.process(page([entry(1), entry(2, { itemId: other }), entry(3, { itemId: other })]))
+      await puller.process(page([entry(1), entry(2), entry(3, { itemId: other })]))
       await puller.shutdown()
 
-      expect(order).toEqual([`flush:${ITEM},${other}`, 'save:3'])
-    })
-
-    it("doesn't save the cursor if a doc fails to store, and stores it again next time", async () => {
-      docs.flushToStorage.mockRejectedValueOnce(new Error('QuotaExceededError'))
-      await puller.process(page([entry(1)]))
-      await puller.shutdown()
-
-      expect(cursorStore.save).not.toHaveBeenCalled()
-      expect(stored.cursor).toBe(0)
-
-      await puller.process(page([entry(2)]))
-      await puller.shutdown()
-
-      expect(docs.flushToStorage).toHaveBeenLastCalledWith([ITEM])
-      expect(stored.cursor).toBe(2)
+      expect(cursors).toEqual([0])
+      expect(incoming.indexApplied).toHaveBeenCalledExactlyOnceWith(new Set([other]))
+      expect(stored.cursor).toBe(3)
     })
 
     it('stores the S2 records for pulled changes before saving the cursor', async () => {
@@ -520,7 +570,6 @@ describe('SyncLogPuller', () => {
         })
         realPuller = new SyncLogPuller({
           cursorStore: cursorStore as unknown as SyncLogPullerDeps['cursorStore'],
-          docs,
           keys: keys as unknown as KeyProvider,
           session,
           incoming: realIncoming,
@@ -537,7 +586,7 @@ describe('SyncLogPuller', () => {
         vi.useRealTimers()
       })
 
-      it('has pulledAt saved for every item under a cursor saved part way through a page', async () => {
+      it('stays before a page still being applied, with pulledAt saved for every item under its cursor', async () => {
         const [A, B, C] = ['item-a', 'item-b', 'item-c'] as ItemId[]
         const stalled = Promise.withResolvers<Uint8Array>()
         keys.decryptBytes.mockImplementation(async (payload: { cipher: string }) => (
@@ -552,39 +601,15 @@ describe('SyncLogPuller', () => {
         await vi.advanceTimersByTimeAsync(1500)
         await vi.waitFor(() => expect(cursorStore.save).toHaveBeenCalled())
 
-        expect(stored.cursor).toBe(2)
+        expect(stored.cursor).toBe(1)
         const records = await db.getAll<ItemSyncRecord>(SYNC_LOG_STORES.items)
         const pulled = records.filter(record => record.pulledAt !== undefined).map(record => record.itemId)
-        expect(pulled.sort()).toEqual([A, B])
+        expect(pulled).toContain(A)
 
         stalled.resolve(new Uint8Array([1]))
         await second
+        expect(realPuller.cursor).toBe(3)
       })
-    })
-
-    it("doesn't store a doc again once a saved cursor covers it", async () => {
-      await puller.process(page([entry(1)]))
-      await puller.shutdown()
-
-      await puller.process(page([entry(2, { itemId: 'item-2' as ItemId })]))
-      await puller.shutdown()
-
-      expect(docs.flushToStorage).toHaveBeenLastCalledWith(['item-2'])
-      expect(stored.cursor).toBe(2)
-    })
-
-    // Its push read the changes from the doc in memory, and if they never reached storage, the row is
-    // what brings them back after a crash
-    it("doesn't save the cursor past its own row until that row's doc is stored", async () => {
-      puller.recordOwnPushes([{ itemId: ITEM, seq: 1 }])
-      docs.flushToStorage.mockRejectedValueOnce(new Error('QuotaExceededError'))
-      await puller.process(page([entry(1)]))
-      await puller.shutdown()
-
-      expect(puller.cursor).toBe(1)
-      expect(docs.flushToStorage).toHaveBeenLastCalledWith([ITEM])
-      expect(cursorStore.save).not.toHaveBeenCalled()
-      expect(stored.cursor).toBe(0)
     })
   })
 
@@ -604,6 +629,22 @@ describe('SyncLogPuller', () => {
       await puller.process(page([entry(1), entry(2)]))
       expect(incoming.apply).toHaveBeenCalledTimes(2)
       expect(puller.cursor).toBe(2)
+    })
+
+    it('isn\'t undone by a save in flight, or one that comes due later', async () => {
+      const records = Promise.withResolvers<void>()
+      itemSyncState.save.mockReturnValueOnce(records.promise)
+      await puller.process(page([entry(1)]))
+      const saving = puller.shutdown()
+      await vi.waitFor(() => expect(itemSyncState.save).toHaveBeenCalled())
+
+      const rewinding = puller.rewind()
+      records.resolve()
+      await Promise.all([saving, rewinding])
+      expect(cursorStore.save.mock.calls.map(([position]) => position.cursor)).toEqual([1, 0])
+
+      await puller.shutdown()
+      expect(stored).toEqual({ cursor: 0, lastPullAt: null })
     })
 
     it('stays where it was when the position can\'t be saved', async () => {

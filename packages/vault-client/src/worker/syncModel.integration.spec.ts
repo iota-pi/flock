@@ -16,6 +16,7 @@ import {
   Idle,
   LoseResponse,
   Poll,
+  PollWithFailedDocWrites,
   quiesce,
   ReplaceFromServer,
   runScenario,
@@ -68,7 +69,7 @@ describe('sync model', () => {
     )).resolves.toBeUndefined()
   })
 
-  it('converges through tab switches, a lost response and a failed save', { timeout: 60_000 }, async () => {
+  it('converges through tab switches, a lost response and failed saves', { timeout: 60_000 }, async () => {
     // Every command the random runs pick from only rarely, in one fixed scenario. It checks itself.
     await expect(runScenario(2, [
       new Create(0),
@@ -91,6 +92,12 @@ describe('sync model', () => {
       new SwitchTab(1, true),
       new Crash(1, 'none', 0),
       new Poll(1),
+      new Edit(0, 0),
+      new PollWithFailedDocWrites(0, 'poll'),
+      new Crash(0, 'none', 0),
+      new PollWithFailedDocWrites(1, 'manifestSync'),
+      new Idle(),
+      new Crash(1, 'none', 0),
     ])).resolves.toBeUndefined()
   })
 

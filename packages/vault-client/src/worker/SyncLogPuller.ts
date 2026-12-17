@@ -1,9 +1,8 @@
-import { debounce } from 'lodash-es'
+import { debounce, isEqual } from 'lodash-es'
 import type { ItemId, SyncLogEntry } from '@vault/shared'
 import type { KeyProvider } from '../keys/Keyring'
 import type { ItemReconciler, ParkReason } from './ItemReconciler'
 import type { IncomingChanges } from './IncomingChanges'
-import type { AutomergeDocStore } from './docStore'
 import type { ItemSyncState } from './ItemSyncState'
 import type { SyncSessionState } from './SyncSessionState'
 import type { LogCursorStore, LogPosition } from './stores/LogCursorStore'
@@ -41,11 +40,12 @@ export interface LogPage {
 
 export interface SyncLogPullerDeps {
   cursorStore: Pick<LogCursorStore, 'load' | 'save'>
-  /** Writes pulled docs to storage, which has to happen before the cursor moves past their rows */
-  docs: Pick<AutomergeDocStore, 'flushToStorage'>
   keys: KeyProvider
   session: SyncSessionState
-  /** Applies rows, recording `pulledAt` for the docs that gained changes (S2), and indexes the items they were applied to */
+  /**
+   * Applies rows, recording `pulledAt` for the docs that gained changes (S2), then stores the docs and
+   * indexes their items, which has to happen before the position moves past the rows
+   */
   incoming: Pick<IncomingChanges, 'apply' | 'indexApplied'>
   reconciler: Pick<ItemReconciler, 'park' | 'onLogEntry'>
   /** Asks for the manifest syncs catching up and recovering lost rows need (`ManifestSyncManager.ask`) */
@@ -72,19 +72,18 @@ interface PageContext {
  * still be in flight, and an entry that can't be applied is parked rather than blocking the cursor.
  */
 export class SyncLogPuller {
-  private position: LogPosition = { ...START_OF_LOG }
+  /**
+   * The end of the last page whose docs are all stored and indexed, so it's always safe to save. A
+   * page that fails leaves it alone, and its rows are read and applied again.
+   */
+  private position: Readonly<LogPosition> = START_OF_LOG
   /** Where reading stopped, and whether it's catching up (`logPullState.ts`) */
   private state: LogPullState = INITIAL_LOG_PULL_STATE
   /** Seqs of this device's own rows that the cursor hasn't passed yet */
   private readonly ownSeqs = new Set<number>()
-  /**
-   * Items log rows were applied to, or this device's own rows echoed for, that may not have reached
-   * storage under a saved cursor yet
-   */
-  private readonly unflushedItems = new Set<ItemId>()
   /** Items log rows were applied to that `onRemoteChangesApplied` hasn't handled yet */
   private readonly unreportedItems = new Set<ItemId>()
-  /** Saves run one at a time, so a slow flush can't let an older cursor overwrite a newer one */
+  /** Saves run one at a time, so a slow one can't let an older cursor overwrite a newer one */
   private readonly saveMutex = new AsyncMutex()
   /**
    * How far the server's clock is ahead of this device's, from the last page of the log, or null
@@ -136,24 +135,14 @@ export class SyncLogPuller {
   }
 
   /**
-   * Saves the cursor once the docs its rows were applied to are in storage (sync rule 1), and the
-   * `pulledAt` S2 records for them. If either fails to save, the stored cursor stays behind, and those
-   * rows are pulled and applied again.
+   * Saves the position, whose docs are already stored (`process`), once the `pulledAt` S2 records of
+   * its rows are. If either fails to save, the stored position stays behind, and those rows are pulled
+   * and applied again.
    */
   private async save(): Promise<void> {
     await this.saveMutex.runExclusive(async () => {
-      // Taken together, so every row under this cursor was applied to one of these items
-      const position = { ...this.position }
-      const items = Array.from(this.unflushedItems)
-      try {
-        await this.deps.docs.flushToStorage(items)
-      } catch (error) {
-        log.error('Failed to store pulled docs; not saving the log cursor', error)
-        return
-      }
-      for (const itemId of items) {
-        this.unflushedItems.delete(itemId)
-      }
+      // Taken first, so that the records saved cover every row under it
+      const { position } = this
       try {
         await this.deps.itemSyncState.save()
       } catch (error) {
@@ -178,8 +167,8 @@ export class SyncLogPuller {
    */
   async rewind(): Promise<void> {
     await this.saveMutex.runExclusive(async () => {
-      await this.deps.cursorStore.save({ ...START_OF_LOG })
-      this.position = { ...START_OF_LOG }
+      await this.deps.cursorStore.save(START_OF_LOG)
+      this.position = START_OF_LOG
       // This device's own rows have to be applied this time, rather than skipped as echoes
       this.ownSeqs.clear()
       this.dispatch({ type: 'rewound' })
@@ -196,7 +185,6 @@ export class SyncLogPuller {
       await this.save()
     }
     this.ownSeqs.clear()
-    this.unflushedItems.clear()
     this.unreportedItems.clear()
     this.dispatch({ type: 'stop' })
   }
@@ -304,53 +292,55 @@ export class SyncLogPuller {
   }
 
   /**
-   * Applies a page of the log in seq order, then stores the docs it changed, indexes them and reports
-   * them. Throws, leaving the cursor where it stopped, if storage fails.
+   * Applies a page of the log in seq order, stores and indexes the docs it touched, and only then moves
+   * the position to where it stopped. Throws if storage fails, leaving the position alone: the next
+   * poll reads the page again, and applying a row twice changes nothing.
    */
   async process(page: LogPage): Promise<void> {
     if (this.deps.session.isShutdown) return
     this.observeServerClock(page.serverNow)
     const entries = [...page.entries].sort((a, b) => a.seq - b.seq)
     const context: PageContext = { timedOutKeys: new Set<string>() }
-    const start = { ...this.position }
+    const echoed = new Set<ItemId>()
+    let { cursor } = this.position
     let stoppedAtGap = false
 
-    try {
-      for (const entry of entries) {
-        if (entry.seq <= this.position.cursor) continue
-        if (entry.seq !== this.position.cursor + 1 && !this.passGap(entry, page.serverNow)) {
-          stoppedAtGap = true
-          break
-        }
-        this.dispatch({ type: 'rowRead' })
-        if (this.ownSeqs.delete(entry.seq)) {
-          // The push read the changes from the doc in memory. If storing it failed, this row is what
-          // brings them back after a crash, so the cursor waits for the doc as for a pulled row.
-          this.unflushedItems.add(entry.itemId)
-        } else if (await this.handleEntry(entry, context)) {
-          this.unreportedItems.add(entry.itemId)
-          this.unflushedItems.add(entry.itemId)
-        }
-        this.position.cursor = entry.seq
+    for (const entry of entries) {
+      if (entry.seq <= cursor) continue
+      if (entry.seq !== cursor + 1 && !this.passGap(entry, cursor + 1, page.serverNow)) {
+        stoppedAtGap = true
+        break
       }
-
-      this.dispatch({ type: 'pageRead', stoppedAtGap, hasMore: page.hasMore })
-      if (!stoppedAtGap && !page.hasMore) {
-        this.position.lastPullAt = page.serverNow
-        this.notifyChanged()
+      this.dispatch({ type: 'rowRead' })
+      if (this.ownSeqs.has(entry.seq)) {
+        // The push read the changes from the doc in memory. If storing it failed, this row is what
+        // brings them back after a crash, so the position waits for the doc as for a pulled row.
+        echoed.add(entry.itemId)
+      } else if (await this.handleEntry(entry, context)) {
+        this.unreportedItems.add(entry.itemId)
       }
-    } finally {
-      this.forgetPassedOwnSeqs()
-      if (this.position.cursor !== start.cursor || this.position.lastPullAt !== start.lastPullAt) {
-        this.saveDebounced()
-      }
+      cursor = entry.seq
     }
 
-    // Not once shutdown may be clearing local data
-    if (!this.deps.session.isShutdown) {
-      await this.deps.incoming.indexApplied()
-      await this.reportApplied()
+    // Shutdown may be clearing local data. The next session reads the page again.
+    if (this.deps.session.isShutdown) return
+    await this.deps.incoming.indexApplied(echoed)
+
+    const isLogEnd = !stoppedAtGap && !page.hasMore
+    this.moveTo({ cursor, lastPullAt: isLogEnd ? page.serverNow : this.position.lastPullAt })
+    this.dispatch({ type: 'pageRead', stoppedAtGap, hasMore: page.hasMore })
+    await this.reportApplied()
+  }
+
+  /** Moves past rows whose docs are stored and indexed, and saves the position soon */
+  private moveTo(position: LogPosition): void {
+    if (isEqual(position, this.position)) return
+    this.position = position
+    // Own rows the cursor has passed, such as those a gap skipped, can no longer echo
+    for (const seq of this.ownSeqs) {
+      if (seq <= position.cursor) this.ownSeqs.delete(seq)
     }
+    this.saveDebounced()
   }
 
   /** Reports the applied items, keeping them for the next page if that fails, since the cursor has passed their rows */
@@ -360,16 +350,8 @@ export class SyncLogPuller {
     this.unreportedItems.clear()
   }
 
-  /** Own rows the cursor has passed, such as those a gap skipped, can no longer echo */
-  private forgetPassedOwnSeqs(): void {
-    for (const seq of this.ownSeqs) {
-      if (seq <= this.position.cursor) this.ownSeqs.delete(seq)
-    }
-  }
-
-  /** Decides about a missing seq before `entry`, and returns whether the cursor moved past it */
-  private passGap(entry: SyncLogEntry, serverNow: number): boolean {
-    const missingSeq = this.position.cursor + 1
+  /** Decides about the seqs missing from `missingSeq` to `entry`, and returns whether to read past them */
+  private passGap(entry: SyncLogEntry, missingSeq: number, serverNow: number): boolean {
     const effects = this.dispatch({ type: 'gapFound', missingSeq, nextCreatedAt: entry.createdAt, serverNow })
     if (!effects.includes('passGap')) return false
 
@@ -380,7 +362,6 @@ export class SyncLogPuller {
         this.recoveryAsk = this.deps.askManifest({ mode: 'now', until: 'fetched', purpose: 'Recovering lost log rows' })
       }
     }
-    this.position.cursor = entry.seq - 1
     return true
   }
 

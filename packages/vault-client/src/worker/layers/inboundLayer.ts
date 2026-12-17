@@ -91,7 +91,6 @@ export function buildInboundLayer(context: LayerContext, deps: InboundLayerDeps)
 
   const puller = new SyncLogPuller({
     cursorStore: new LogCursorStore(accountId),
-    docs: docStore,
     keys,
     session,
     incoming,
