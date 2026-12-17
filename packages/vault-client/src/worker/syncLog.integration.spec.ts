@@ -7,6 +7,7 @@ import { SYNC_LOG_STORES } from '../shared/syncLogStorage'
 import { FakeVaultServer } from './__test__/FakeVaultServer'
 import { toDocumentIdFromItemId } from './utils/automerge'
 import { fence } from './__test__/crashFence'
+import { createLinkedClient, gatewayResponse } from '../../test/vaultResponses'
 import { createAccountKeys, Device, installLocalStorage } from './__test__/syncLogHarness'
 
 const DAY = 24 * 60 * 60 * 1000
@@ -770,6 +771,80 @@ describe('sync log', () => {
       server.isDown = false
       a.context.setOnlineState(true)
       await expectDelivered(a, b, itemId, rows, version)
+    })
+  })
+
+  describe('requests a gateway answers itself', () => {
+    const MORE_POLLS_THAN_QUARANTINE_AN_ITEM = 6
+
+    /** Answers a procedure's requests with a gateway's error. Returns a function that lets them through again. */
+    function answerWith(procedure: 'pollLog' | 'putSnapshots', status: number, message: string): () => void {
+      const client = createLinkedClient(async () => gatewayResponse(status, message))
+      // The fake's methods answer at once, but its tRPC client awaits them, so they can return a promise
+      const spy = procedure === 'pollLog'
+        ? vi.spyOn(server, 'pollLog').mockImplementation(input => client.sync.pollLog.mutate(input) as never)
+        : vi.spyOn(server, 'putSnapshots').mockImplementation(input => client.items.putSnapshots.mutate(input) as never)
+      return () => spy.mockRestore()
+    }
+
+    it('fails the poll on a 503 for snapshot uploads, quarantining nothing, and uploads once it has passed', async () => {
+      const a = await startDevice('device-a')
+      const itemId = await a.create('item-1', { title: 'first' })
+      await a.poll()
+      const letThrough = answerWith('putSnapshots', 503, 'Service Unavailable')
+
+      for (let i = 0; i < MORE_POLLS_THAN_QUARANTINE_AN_ITEM; i += 1) {
+        a.services.snapshotSchedule.requestNow()
+        expect(await a.poll()).toBe('failure')
+      }
+      expect(await a.quarantined()).toEqual([])
+      expect(a.services.itemSyncState.isDirty(itemId)).toBe(true)
+
+      letThrough()
+      a.services.snapshotSchedule.requestNow()
+      expect(await a.poll()).toBe('success')
+      expect(server.items.has(itemId)).toBe(true)
+    })
+
+    it('reports a rejected session on a 401 for snapshot uploads, quarantining nothing', async () => {
+      const a = await startDevice('device-a')
+      await a.create('item-1', { title: 'first' })
+      await a.poll()
+      answerWith('putSnapshots', 401, 'Unauthorized')
+
+      for (let i = 0; i < MORE_POLLS_THAN_QUARANTINE_AN_ITEM; i += 1) {
+        a.services.snapshotSchedule.requestNow()
+        expect(await a.poll()).toBe('auth-failure')
+      }
+      expect(await a.quarantined()).toEqual([])
+    })
+
+    it.each(['pollLog', 'putSnapshots'] as const)('defers outbound writes on a 429 for %s, quarantining nothing', async procedure => {
+      const a = await startDevice('device-a')
+      const itemId = await a.create('item-1', { title: 'first' })
+      if (procedure === 'putSnapshots') await a.poll()
+      answerWith(procedure, 429, 'Too Many Requests')
+
+      a.services.snapshotSchedule.requestNow()
+      await a.poll()
+
+      expect(a.context.session.outboundQuota.isDeferred()).toBe(true)
+      expect(await a.quarantined()).toEqual([])
+      expect(a.services.itemSyncState.isDirty(itemId)).toBe(true)
+    })
+
+    it('delivers an item by snapshot when its push gets a 413', async () => {
+      const a = await startDevice('device-a')
+      const itemId = await a.create('item-1', { title: 'first' })
+      const letThrough = answerWith('pollLog', 413, 'Request Entity Too Large')
+
+      await a.poll()
+      expect(a.services.itemSyncState.isSnapshotOnly(itemId)).toBe(true)
+
+      letThrough()
+      await a.sync()
+      expect(server.items.has(itemId)).toBe(true)
+      expect(await a.pending()).toEqual([])
     })
   })
 

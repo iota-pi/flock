@@ -5,6 +5,7 @@ import { StaleKeyringError, VaultNotInitializedError } from '../keys/Keyring'
 import { RequestTimeoutError } from '../keys/requestTimeout'
 import { AuthError, AuthExpiredError } from '../worker/SyncApiClient'
 import { TRPCClientError } from '@trpc/client'
+import { gatewayResponse, jsonResponse, requestError } from '../../test/vaultResponses'
 
 /** A tRPC error response, as `httpBatchLink` turns it into a `TRPCClientError` */
 function trpcError(code: string, httpStatus: number, message: string = code) {
@@ -44,6 +45,37 @@ describe('real errors from each source', () => {
       ['a payload too large', trpcError('PAYLOAD_TOO_LARGE', 413), []],
     ])('classifies %s', (_, error, expected) => {
       expect(flagsOf(error)).toEqual(expected)
+    })
+  })
+
+  // The tRPC client can't read these bodies as errors, so only the response says what happened
+  describe('JSON responses tRPC did not write, through the vault links', () => {
+    it.each([
+      [400, 'Bad Request', []],
+      [401, 'Unauthorized', ['isAuth', 'requestFailure']],
+      [403, 'Forbidden', []],
+      [404, 'Not Found', []],
+      [408, 'Request Timeout', ['isNetwork', 'requestFailure']],
+      [413, 'Request Entity Too Large', []],
+      [429, 'Too Many Requests', ['isNetwork', 'requestFailure']],
+      [500, 'Internal Server Error', ['isServerError', 'requestFailure']],
+      [502, 'Bad Gateway', ['isNetwork', 'isServerError', 'requestFailure']],
+      [503, 'Service Unavailable', ['isNetwork', 'isServerError', 'requestFailure']],
+      [504, 'Gateway Timeout', ['isNetwork', 'isServerError', 'requestFailure']],
+    ])('classifies a %i by its status', async (status, message, expected) => {
+      const error = await requestError(async () => gatewayResponse(status, message))
+
+      expect(classifySyncError(error).status).toBe(status)
+      expect(flagsOf(error)).toEqual(expected)
+    })
+
+    it("takes the server's own status over the response's, which covers a whole batch", async () => {
+      const error = await requestError(async () => jsonResponse(207, [
+        { error: { code: -32001, message: 'UNAUTHORIZED', data: { code: 'UNAUTHORIZED', httpStatus: 401 } } },
+      ]))
+
+      expect(classifySyncError(error).status).toBe(401)
+      expect(flagsOf(error)).toEqual(['isAuth', 'requestFailure'])
     })
   })
 
