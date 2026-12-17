@@ -1,10 +1,3 @@
-export interface SingleFlightOptions {
-  /**
-   * Callback invoked when a concurrent caller coalesces onto an already running promise.
-   */
-  onCoalesce?: () => void
-}
-
 /**
  * SingleFlightGuard (TaskDeduplicator) guarantees that only one instance of an
  * asynchronous operation is in flight at any given time. Concurrent invocations
@@ -24,11 +17,9 @@ export class SingleFlightGuard<T = void> {
    * Executes an async operation, or returns the in-flight promise if one is already running.
    *
    * @param fn The async operation to execute.
-   * @param options Optional configuration, such as an onCoalesce callback.
    */
-  async run(fn: () => Promise<T>, options?: SingleFlightOptions): Promise<T> {
+  async run(fn: () => Promise<T>): Promise<T> {
     if (this.running) {
-      options?.onCoalesce?.()
       return this.running
     }
 
@@ -84,13 +75,6 @@ export class KeyedSingleFlightGuard<K, T = void> {
   private running = new Map<K, Promise<T>>()
 
   /**
-   * Whether an operation for the given key is currently in flight.
-   */
-  isRunning(key: K): boolean {
-    return this.running.has(key)
-  }
-
-  /**
    * The active in-flight promise for the key, or undefined if idle.
    */
   getPromise(key: K): Promise<T> | undefined {
@@ -102,12 +86,10 @@ export class KeyedSingleFlightGuard<K, T = void> {
    *
    * @param key The partition key for the operation.
    * @param fn The async operation to execute.
-   * @param options Optional configuration, such as an onCoalesce callback.
    */
-  async run(key: K, fn: () => Promise<T>, options?: SingleFlightOptions): Promise<T> {
+  async run(key: K, fn: () => Promise<T>): Promise<T> {
     const existing = this.running.get(key)
     if (existing) {
-      options?.onCoalesce?.()
       return existing
     }
 
@@ -127,23 +109,6 @@ export class KeyedSingleFlightGuard<K, T = void> {
         this.running.delete(key)
       }
     }
-  }
-
-  /**
-   * Safely awaits any active in-flight promise for the key.
-   * Suppresses errors from the in-flight task to ensure teardowns / shutdowns do not crash.
-   * Returns the resolved value if successful, or undefined if rejected or idle.
-   */
-  async waitForRunning(key: K): Promise<T | undefined> {
-    const promise = this.running.get(key)
-    if (promise) {
-      try {
-        return await promise
-      } catch {
-        return undefined
-      }
-    }
-    return undefined
   }
 
   /**

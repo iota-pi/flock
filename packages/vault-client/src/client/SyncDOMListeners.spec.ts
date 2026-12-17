@@ -5,19 +5,19 @@ import { SYNC_TIMEOUTS } from '../shared/syncConfig'
 describe('SyncDOMListeners', () => {
   let listeners: SyncDOMListeners
   let callbacks: SyncDOMListenersCallbacks
-  let onOnlineChange: ReturnType<typeof vi.fn<(isOnline: boolean) => void>>
+  let setOnlineState: ReturnType<typeof vi.fn<(isOnline: boolean) => void>>
   let onVisibilityHidden: ReturnType<typeof vi.fn<() => void>>
   let onKeyringChange: ReturnType<typeof vi.fn<() => void>>
   let onReconnect: ReturnType<typeof vi.fn<() => void>>
 
   beforeEach(() => {
     listeners = new SyncDOMListeners()
-    onOnlineChange = vi.fn<(isOnline: boolean) => void>()
+    setOnlineState = vi.fn<(isOnline: boolean) => void>()
     onVisibilityHidden = vi.fn<() => void>()
     onKeyringChange = vi.fn<() => void>()
     onReconnect = vi.fn<() => void>()
     callbacks = {
-      onOnlineChange,
+      setOnlineState,
       onVisibilityHidden,
       onKeyringChange,
       onReconnect,
@@ -35,13 +35,13 @@ describe('SyncDOMListeners', () => {
     const onLineSpy = vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(false)
     window.dispatchEvent(new Event('offline'))
     await vi.waitFor(() => {
-      expect(callbacks.onOnlineChange).toHaveBeenCalledWith(false)
+      expect(callbacks.setOnlineState).toHaveBeenCalledWith(false)
     })
 
     onLineSpy.mockReturnValue(true)
     window.dispatchEvent(new Event('online'))
     await vi.waitFor(() => {
-      expect(callbacks.onOnlineChange).toHaveBeenCalledWith(true)
+      expect(callbacks.setOnlineState).toHaveBeenCalledWith(true)
     })
   })
 
@@ -184,7 +184,7 @@ describe('SyncDOMListeners', () => {
 
     // Dispatched events after stop should not trigger callbacks
     window.dispatchEvent(new Event('online'))
-    expect(callbacks.onOnlineChange).not.toHaveBeenCalled()
+    expect(callbacks.setOnlineState).not.toHaveBeenCalled()
   })
 
   describe('reconnect callback sequencing', () => {

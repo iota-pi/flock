@@ -9,7 +9,6 @@ import { spyOnExports } from '../../test/moduleMocks'
 
 const mockReadManualRecoveryEntries = vi.fn()
 const mockReadManualRecoveryCount = vi.fn()
-const mockRemoveManualRecoveryEntryById = vi.fn()
 const mockRemoveManualRecoveryEntryByItemId = vi.fn()
 const mockUpsertManualRecoveryEntry = vi.fn()
 
@@ -17,7 +16,6 @@ beforeEach(() => {
   spyOnExports(manualRecoveryStoreModule, {
     readManualRecoveryEntries: (...args: any[]) => mockReadManualRecoveryEntries(...args),
     readManualRecoveryCount: (...args: any[]) => mockReadManualRecoveryCount(...args),
-    removeManualRecoveryEntryById: (...args: any[]) => mockRemoveManualRecoveryEntryById(...args),
     removeManualRecoveryEntryByItemId: (...args: any[]) => mockRemoveManualRecoveryEntryByItemId(...args),
     upsertManualRecoveryEntry: (...args: any[]) => mockUpsertManualRecoveryEntry(...args),
   })
@@ -38,7 +36,6 @@ describe('ItemOperations', () => {
     vi.clearAllMocks()
     mockReadManualRecoveryEntries.mockResolvedValue([])
     mockReadManualRecoveryCount.mockResolvedValue(0)
-    mockRemoveManualRecoveryEntryById.mockResolvedValue(undefined)
     mockRemoveManualRecoveryEntryByItemId.mockResolvedValue(undefined)
     mockUpsertManualRecoveryEntry.mockResolvedValue({ entry: { id: 'mock-entry' }, changed: true })
     emitMock = vi.fn()

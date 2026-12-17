@@ -1,4 +1,4 @@
-import { RetryStrategy, DEFAULT_POLL_BACKOFF_DELAYS } from '../utils/RetryStrategy'
+import { applyJitter } from '../utils/retry'
 import { SYNC_TIMEOUTS } from '../shared/syncConfig'
 import type { PollOutcome } from './SyncPoller'
 
@@ -107,7 +107,7 @@ export interface PollTransition {
   effects: PollEffect[]
 }
 
-export const POLL_BACKOFF_DELAYS: readonly number[] = DEFAULT_POLL_BACKOFF_DELAYS
+export const POLL_BACKOFF_DELAYS: readonly number[] = [30000, 60000, 120000, 300000]
 const POLL_JITTER = { factor: 0.25, maxJitterMs: 15000 }
 
 export const INITIAL_POLL_STATE: PollState = {
@@ -127,7 +127,7 @@ function randomBetween(min: number, max: number, random: () => number): number {
 }
 
 function jitter(delayMs: number, ctx: PollContext): number {
-  return RetryStrategy.applyJitter(delayMs, { ...POLL_JITTER, randomFn: ctx.random })
+  return applyJitter(delayMs, { ...POLL_JITTER, randomFn: ctx.random })
 }
 
 function dueDelay(dueAt: number | undefined, ctx: PollContext): number | undefined {

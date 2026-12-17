@@ -133,6 +133,8 @@ If any I/O throws and the poll still reports `'success'`, backoff resets while `
 
 **When a manifest sync fails the poll.** A manifest that can't be fetched, or a request that fails as a whole (an outage, a 5xx, a rejected session, an outdated build: `isRequestFailure`), throws. Items that fail on their own (a snapshot that won't decrypt or hydrate, a missing key) only leave the sync incomplete, so one broken item can't block sync.
 
+**A response the server didn't write counts by its HTTP status.** A gateway or proxy in front of the server can answer with its own JSON, which tRPC can't read as an error. `classifySyncError` then takes the status from the response (`meta.response`), so a gateway's 503 is an outage like any other. Nothing tells a gateway's 429 from a quota's, so it defers outbound writes too.
+
 ### Poll cadence
 
 `SyncOrchestrator` picks a rate each time it schedules a poll. Failure backoff overrides all three, and local edits flush at once.
@@ -293,6 +295,7 @@ Items that can't be synced are quarantined in `manualRecoveryStore` and shown to
 - **What clears an entry.** A server-confirmed snapshot upload or an explicit user action clears any kind. `pullDecryption` also clears when an entry from another device applies, `missingChanges` when the item heals, and `snapshotDecryption` or `hydrationFailed` when the server copy merges.
 - **The inbound phases await the quarantines they record and clear,** so one that can't be written fails the poll and is tried again. Nothing that would stop the retry moves first: `ManifestHydrator` clears quarantines before recording base versions.
 - **`SnapshotPusher` takes an item out of the queue only once its quarantine is stored.** If it can't be, the item stays dirty for the next poll, but the poll doesn't fail, so other items still upload. It clears the item by the tick it was built at, so an edit, retry or deletion made during the write stays queued.
+- **Reading the store returns every entry.** The engine takes an item that isn't listed as healthy, so a page of entries would have it sync quarantined items again.
 - A weaker quarantine never overwrites an `oversized` entry. Check `kind`, never reason text.
 
 ## One active tab

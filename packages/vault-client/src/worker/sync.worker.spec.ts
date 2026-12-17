@@ -93,7 +93,7 @@ beforeEach(() => {
           mutateItem: mockItemOperationsMutateItem,
         },
         snapshotPusher: {
-          flushPendingSnapshots: vi.fn().mockResolvedValue({ persisted: 0, total: 0 }),
+          flushPendingSnapshots: vi.fn().mockResolvedValue(undefined),
         },
         orchestrator: {
           flush: mockOrchestratorFlush,
@@ -110,7 +110,6 @@ beforeEach(() => {
           resolveQuarantines: mockRecoveryManagerResolveQuarantines,
           listRecoveryItems: mockRecoveryManagerListRecoveryItems,
           unquarantine: mockRecoveryManagerUnquarantine,
-          dismissEntry: vi.fn().mockResolvedValue(undefined),
         },
         wal: {
           readAll: vi.fn().mockResolvedValue(new Map()),
@@ -378,6 +377,17 @@ function createDeferred<T = void>() {
 }
 
 describe('SyncWorker quota status', () => {
+  it('keeps a status set while the session starts, such as by a full disk', async () => {
+    const worker = new SyncWorker(workerConfig)
+    mockContextInitialize.mockImplementationOnce(async () => {
+      (worker as any).clientEventHub.emit({ type: 'quotaExceeded', message: 'Storage limit reached' })
+    })
+
+    await worker.initRepo('account-1', 'vault-key-1')
+
+    expect((worker as any)._context.statusManager.status).toBe('degraded')
+  })
+
   it('updates quota status once per quotaExceeded / quotaResolved client event', async () => {
     const worker = new SyncWorker(workerConfig)
     await worker.initRepo('account-1', 'vault-key-1')

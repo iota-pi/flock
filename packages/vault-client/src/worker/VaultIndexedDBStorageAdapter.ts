@@ -43,8 +43,8 @@ const META_STORE = 'meta'
 export class VaultIndexedDBStorageAdapter implements StorageAdapterInterface {
   private db: IDBDatabase | null = null
   private dbPromise: Promise<IDBDatabase> | null = null
-  private isExplicitlyClosed = false
-  private isClosing = false
+  /** Set as soon as `close` is called, though transactions in flight still finish */
+  private isClosed = false
   private activeTransactions = 0
   private drained: PromiseWithResolvers<void> | null = null
   private closePromise: Promise<void> | null = null
@@ -122,7 +122,7 @@ export class VaultIndexedDBStorageAdapter implements StorageAdapterInterface {
   }
 
   private handleUnexpectedClose(db: IDBDatabase): void {
-    if (this.isExplicitlyClosed || this.isClosing) {
+    if (this.isClosed) {
       return
     }
 
@@ -137,7 +137,7 @@ export class VaultIndexedDBStorageAdapter implements StorageAdapterInterface {
   }
 
   private async getDB(): Promise<IDBDatabase> {
-    if (this.isExplicitlyClosed || this.isClosing) throw new Error('Database is closed')
+    if (this.isClosed) throw new Error('Database is closed')
     if (this.db) return this.db
     if (this.dbPromise) return this.dbPromise
 
@@ -151,8 +151,7 @@ export class VaultIndexedDBStorageAdapter implements StorageAdapterInterface {
     }
 
     this.closePromise = (async () => {
-      this.isClosing = true
-      this.isExplicitlyClosed = true
+      this.isClosed = true
 
       // If connection is in progress, wait for it to settle
       if (this.dbPromise) {
@@ -203,7 +202,7 @@ export class VaultIndexedDBStorageAdapter implements StorageAdapterInterface {
     mode: IDBTransactionMode,
     callback: (store: IDBObjectStore, transaction: IDBTransaction) => Promise<T> | T | void
   ): Promise<T> {
-    if (this.isExplicitlyClosed || this.isClosing) {
+    if (this.isClosed) {
       throw new Error('Database is closed')
     }
 
@@ -213,7 +212,7 @@ export class VaultIndexedDBStorageAdapter implements StorageAdapterInterface {
     this.activeTransactions += 1
     try {
       while (true) {
-        if (this.isExplicitlyClosed || this.isClosing) {
+        if (this.isClosed) {
           throw new Error('Database is closed')
         }
 
@@ -229,7 +228,7 @@ export class VaultIndexedDBStorageAdapter implements StorageAdapterInterface {
             (err instanceof DOMException && err.name === 'InvalidStateError') ||
             (err instanceof Error && (err.name === 'InvalidStateError' || /closed|closing/i.test(err.message)))
 
-          if (isInvalidState && !this.isExplicitlyClosed && !this.isClosing && attempt < MAX_RETRIES) {
+          if (isInvalidState && !this.isClosed && attempt < MAX_RETRIES) {
             log.warn(
               `Transaction creation failed on closing/closed connection for ${this.databaseName}. Reconnecting... (attempt ${attempt + 1})`,
               err

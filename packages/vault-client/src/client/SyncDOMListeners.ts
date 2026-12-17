@@ -9,7 +9,6 @@ const log = createLogger('SyncDOMListeners')
 
 export interface SyncDOMListenersCallbacks {
   setOnlineState?: (isOnline: boolean) => Promise<void> | void
-  onOnlineChange?: (isOnline: boolean) => Promise<void> | void
   onReconnect?: () => Promise<void> | void
   onVisibilityHidden: () => void
   /**
@@ -126,18 +125,12 @@ export class SyncDOMListeners {
         if (currentCallbacks.setOnlineState) {
           await currentCallbacks.setOnlineState(false)
         }
-        if (currentCallbacks.onOnlineChange) {
-          await currentCallbacks.onOnlineChange(false)
-        }
         return
       }
 
       // Step 1: Update online state in worker and await completion
       if (currentCallbacks.setOnlineState) {
         await currentCallbacks.setOnlineState(true)
-      }
-      if (currentCallbacks.onOnlineChange) {
-        await currentCallbacks.onOnlineChange(true)
       }
 
       // If a newer event arrived while awaiting setOnlineState, or if offline / stopped, abort
