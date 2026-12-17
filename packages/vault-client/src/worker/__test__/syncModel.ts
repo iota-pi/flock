@@ -598,16 +598,23 @@ export class PollWithHiddenHead extends DeviceCommand {
 }
 
 /**
- * The device polls while a row it hasn't read isn't visible yet but a later one is, as when only part
- * of a transaction is visible. The later row may be one this poll pushes. The device must stop before
- * the hidden row.
+ * Another device pushes two new items in one transaction, and the device polls while a row it hasn't
+ * read isn't visible yet but a later one is, as when only part of a transaction is visible. The later
+ * row may be one this poll pushes. The device must stop before the hidden row.
  */
 export class PollWithHiddenRow extends DeviceCommand {
-  constructor(device: number, readonly row: number) {
+  constructor(device: number, readonly author: number, readonly row: number) {
     super(device)
   }
 
+  check(model: Readonly<Model>): boolean {
+    return super.check(model) && this.author < model.deviceCount && this.author !== this.device
+  }
+
   async run(model: Model, world: World): Promise<void> {
+    await new Create(this.author).run(model, world)
+    await new Create(this.author).run(model, world)
+    await new Poll(this.author).run(model, world)
     const device = world.devices[this.device]
     const { puller } = device.services
     // A row a minute old is visible to every read by now
@@ -630,7 +637,7 @@ export class PollWithHiddenRow extends DeviceCommand {
   }
 
   toString(): string {
-    return `pollWithHiddenRow(${deviceName(this.device)}, #${this.row})`
+    return `pollWithHiddenRow(${deviceName(this.device)}, author ${deviceName(this.author)}, #${this.row})`
   }
 }
 
@@ -737,7 +744,7 @@ export function commandArbitrary(deviceCount: number): fc.Arbitrary<SyncCommand>
     { weight: 1, arbitrary: fc.constant(new ExpireLog()) },
     { weight: 1, arbitrary: fc.nat({ max: 63 }).map(row => new LoseRow(row)) },
     { weight: 1, arbitrary: device.map(d => new PollWithHiddenHead(d)) },
-    { weight: 3, arbitrary: fc.tuple(device, item).map(([d, row]) => new PollWithHiddenRow(d, row)) },
+    { weight: 2, arbitrary: fc.tuple(device, device, item).map(([d, author, row]) => new PollWithHiddenRow(d, author, row)) },
     { weight: 1, arbitrary: fc.tuple(device, device).map(([a, b]) => new RaceSnapshots(a, b)) },
     { weight: 2, arbitrary: fc.tuple(device, fc.boolean()).map(([d, clean]) => new SwitchTab(d, clean)) },
     { weight: 1, arbitrary: fc.constant(new LoseResponse()) },
