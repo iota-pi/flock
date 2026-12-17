@@ -1,5 +1,5 @@
 import { isRateLimitedError } from '@vault/shared'
-import { RetryStrategy } from '../utils/RetryStrategy'
+import { executeWithRetry } from '../utils/retry'
 import { classifySyncError } from '../utils/errorClassifier'
 import { createLogger } from '../utils/logger'
 
@@ -23,7 +23,7 @@ export function retryTransientFailures<T>(
   request: () => Promise<T>,
   { stillWanted = () => true }: { stillWanted?: () => boolean } = {},
 ): Promise<T> {
-  return RetryStrategy.executeWithRetry(request, {
+  return executeWithRetry(request, {
     delays: REQUEST_RETRY_DELAYS,
     shouldRetry: error => stillWanted() && isTransientRequestError(error),
     onRetry: (error, attempt) => {

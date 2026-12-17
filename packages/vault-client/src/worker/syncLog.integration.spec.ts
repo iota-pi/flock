@@ -5,7 +5,9 @@ import * as manualRecoveryStoreModule from '../shared/manualRecoveryStore'
 import { SYNC_TIMEOUTS } from '../shared/syncConfig'
 import { SYNC_LOG_STORES } from '../shared/syncLogStorage'
 import { FakeVaultServer } from './__test__/FakeVaultServer'
+import { toDocumentIdFromItemId } from './utils/automerge'
 import { fence } from './__test__/crashFence'
+import { createLinkedClient, gatewayResponse } from '../../test/vaultResponses'
 import { createAccountKeys, Device, installLocalStorage } from './__test__/syncLogHarness'
 
 const DAY = 24 * 60 * 60 * 1000
@@ -207,6 +209,38 @@ describe('sync log', () => {
 
     expect(b.services.puller.cursor).toBe(server.head)
     expect((await b.read(itemId))?.title).toBe('three')
+  })
+
+  it('reports its first status once its state has loaded, degraded if a row is parked', async () => {
+    const a = await startDevice('device-a')
+    const b = await startDevice('device-b')
+    expect(b.context.statusManager['status']).toBe('idle')
+    const itemId = await a.create('item-1', { title: 'one' })
+    await a.poll()
+    await a.edit(itemId, { title: 'two' })
+    await a.poll()
+    // B parks the edit's row, since its parent is in a row B never sees
+    server.loseRow(1)
+    server.items.clear()
+    const later = server.clock() + FRESH_LOG_GAP_MS
+    server.clock = () => later
+    await b.poll()
+    expect(await b.services.syncLogDatabase.getAll(SYNC_LOG_STORES.parked)).toHaveLength(1)
+
+    await b.restart()
+
+    expect(b.context.statusManager['status']).toBe('degraded')
+  })
+
+  it('counts every quarantined item', async () => {
+    const a = await startDevice('device-a')
+    for (let i = 0; i < 150; i += 1) {
+      await manualRecoveryStoreModule.upsertManualRecoveryEntry('device-a', {
+        itemId: `item-${i}` as ItemId, kind: 'snapshotFailure', detail: { code: 'unspecified' },
+      })
+    }
+
+    expect(await a.context.countUnpushedChanges()).toEqual({ pendingItems: 0, quarantinedItems: 150 })
   })
 
   it('keeps a parked row across a reload and applies it once the snapshot arrives', async () => {
@@ -740,6 +774,80 @@ describe('sync log', () => {
     })
   })
 
+  describe('requests a gateway answers itself', () => {
+    const MORE_POLLS_THAN_QUARANTINE_AN_ITEM = 6
+
+    /** Answers a procedure's requests with a gateway's error. Returns a function that lets them through again. */
+    function answerWith(procedure: 'pollLog' | 'putSnapshots', status: number, message: string): () => void {
+      const client = createLinkedClient(async () => gatewayResponse(status, message))
+      // The fake's methods answer at once, but its tRPC client awaits them, so they can return a promise
+      const spy = procedure === 'pollLog'
+        ? vi.spyOn(server, 'pollLog').mockImplementation(input => client.sync.pollLog.mutate(input) as never)
+        : vi.spyOn(server, 'putSnapshots').mockImplementation(input => client.items.putSnapshots.mutate(input) as never)
+      return () => spy.mockRestore()
+    }
+
+    it('fails the poll on a 503 for snapshot uploads, quarantining nothing, and uploads once it has passed', async () => {
+      const a = await startDevice('device-a')
+      const itemId = await a.create('item-1', { title: 'first' })
+      await a.poll()
+      const letThrough = answerWith('putSnapshots', 503, 'Service Unavailable')
+
+      for (let i = 0; i < MORE_POLLS_THAN_QUARANTINE_AN_ITEM; i += 1) {
+        a.services.snapshotSchedule.requestNow()
+        expect(await a.poll()).toBe('failure')
+      }
+      expect(await a.quarantined()).toEqual([])
+      expect(a.services.itemSyncState.isDirty(itemId)).toBe(true)
+
+      letThrough()
+      a.services.snapshotSchedule.requestNow()
+      expect(await a.poll()).toBe('success')
+      expect(server.items.has(itemId)).toBe(true)
+    })
+
+    it('reports a rejected session on a 401 for snapshot uploads, quarantining nothing', async () => {
+      const a = await startDevice('device-a')
+      await a.create('item-1', { title: 'first' })
+      await a.poll()
+      answerWith('putSnapshots', 401, 'Unauthorized')
+
+      for (let i = 0; i < MORE_POLLS_THAN_QUARANTINE_AN_ITEM; i += 1) {
+        a.services.snapshotSchedule.requestNow()
+        expect(await a.poll()).toBe('auth-failure')
+      }
+      expect(await a.quarantined()).toEqual([])
+    })
+
+    it.each(['pollLog', 'putSnapshots'] as const)('defers outbound writes on a 429 for %s, quarantining nothing', async procedure => {
+      const a = await startDevice('device-a')
+      const itemId = await a.create('item-1', { title: 'first' })
+      if (procedure === 'putSnapshots') await a.poll()
+      answerWith(procedure, 429, 'Too Many Requests')
+
+      a.services.snapshotSchedule.requestNow()
+      await a.poll()
+
+      expect(a.context.session.outboundQuota.isDeferred()).toBe(true)
+      expect(await a.quarantined()).toEqual([])
+      expect(a.services.itemSyncState.isDirty(itemId)).toBe(true)
+    })
+
+    it('delivers an item by snapshot when its push gets a 413', async () => {
+      const a = await startDevice('device-a')
+      const itemId = await a.create('item-1', { title: 'first' })
+      const letThrough = answerWith('pollLog', 413, 'Request Entity Too Large')
+
+      await a.poll()
+      expect(a.services.itemSyncState.isSnapshotOnly(itemId)).toBe(true)
+
+      letThrough()
+      await a.sync()
+      expect(server.items.has(itemId)).toBe(true)
+      expect(await a.pending()).toEqual([])
+    })
+  })
+
   describe('rule 4: a poll that threw reports failure', () => {
     // A failed snapshot request is logged and retried later, so these fail reading local storage
 
@@ -823,6 +931,154 @@ describe('sync log', () => {
       await expect(b.services.itemRecoveryService.replaceFromServer(broken)).rejects.toThrow(/could not be downloaded/)
 
       expect(await b.quarantined()).toEqual([broken])
+    })
+
+    /** A's item is "first" in its snapshot and "second" in the log, whose cursor A has saved past both rows */
+    async function editedSinceSnapshot() {
+      const a = await startDevice('device-a')
+      const itemId = await a.create('item-1', { title: 'first' })
+      await a.sync()
+      await a.edit(itemId, { title: 'second' })
+      await a.poll()
+      await a.restart()
+      expect(await a.storedLogCursor()).toBe(server.head)
+      expect(await a.pending()).toEqual([])
+      return { a, itemId }
+    }
+
+    /** What a device that starts once the log has expired reads, which has only snapshots to go on */
+    async function readFromSnapshots(itemId: ItemId) {
+      server.expireLog()
+      const later = await startDevice('device-later')
+      await later.poll()
+      return later.read(itemId)
+    }
+
+    it('keeps an edit that is in the log but in no snapshot yet', async () => {
+      const { a, itemId } = await editedSinceSnapshot()
+
+      await a.replaceFromServer(itemId)
+
+      expect((await a.read(itemId))?.title).toBe('second')
+      await a.uploadSnapshots()
+      expect((await readFromSnapshots(itemId))?.title).toBe('second')
+    })
+
+    /** Damages every stored sealed chunk of the item, so that none opens */
+    async function damageSealedChunks(itemId: ItemId): Promise<void> {
+      const documentId = toDocumentIdFromItemId(itemId)
+      let damaged = 0
+      for (const { name } of await indexedDB.databases()) {
+        const db = await new Promise<IDBDatabase>((resolve, reject) => {
+          const request = indexedDB.open(name!)
+          request.onsuccess = () => resolve(request.result)
+          request.onerror = () => reject(request.error)
+        })
+        for (const storeName of Array.from(db.objectStoreNames)) {
+          await new Promise<void>((resolve, reject) => {
+            const transaction = db.transaction(storeName, 'readwrite')
+            transaction.oncomplete = () => resolve()
+            transaction.onerror = () => reject(transaction.error)
+            transaction.objectStore(storeName).openCursor().onsuccess = event => {
+              const cursor = (event.target as IDBRequest<IDBCursorWithValue | null>).result
+              if (!cursor) return
+              const { key, value } = cursor
+              if (Array.isArray(key) && key[0] === documentId && value.ct) {
+                cursor.update({ ...value, ct: new Uint8Array(value.ct.length) })
+                damaged += 1
+              }
+              cursor.continue()
+            }
+          })
+        }
+        db.close()
+      }
+      expect(damaged).toBeGreaterThan(0)
+    }
+
+    it('restores a copy that can\'t be decrypted, however often it was read first', async () => {
+      const a = await startDevice('device-a', { config: { localKeys: keys } })
+      const itemId = await a.create('item-1', { title: 'first' })
+      await a.sync()
+      await a.edit(itemId, { title: 'second' })
+      await a.poll()
+      await a.stop()
+      await damageSealedChunks(itemId)
+      await a.start()
+      expect(await a.readDoc(itemId)).toBeUndefined()
+      expect(await a.readDoc(itemId)).toBeUndefined()
+      await vi.waitFor(async () => expect(await a.quarantined()).toEqual([itemId]))
+
+      await a.replaceFromServer(itemId)
+
+      expect(await a.quarantined()).toEqual([])
+      expect((await a.read(itemId))?.title).toBe('second')
+      await a.restart()
+      expect((await a.read(itemId))?.title).toBe('second')
+    })
+
+    it('keeps the edit when the rows before it have expired', async () => {
+      const { a, itemId } = await editedSinceSnapshot()
+      server.expireLog(server.head - 1)
+      const later = Date.now() + FRESH_LOG_GAP_MS
+      server.clock = () => later
+
+      await a.replaceFromServer(itemId)
+
+      expect((await a.read(itemId))?.title).toBe('second')
+    })
+
+    it('keeps the edit when the copy is removed offline and the app restarts before syncing', async () => {
+      const { a, itemId } = await editedSinceSnapshot()
+      a.setOnline(false)
+      await expect(a.replaceFromServer(itemId)).rejects.toThrow(/could not be downloaded/)
+      expect(await a.read(itemId)).toBeNull()
+      await a.crash()
+      await a.start()
+
+      await a.replaceFromServer(itemId)
+
+      expect((await a.read(itemId))?.title).toBe('second')
+    })
+
+    it('keeps an item the log restored, though the server has no snapshot of it, through another try', async () => {
+      const a = await startDevice('device-a')
+      const itemId = await a.create('item-1', { title: 'only in the log' })
+      await a.poll()
+      await a.poll()
+      await a.restart()
+
+      // The poll restores it from the log, then uploads the snapshot that the second try finds
+      await expect(a.replaceFromServer(itemId)).rejects.toThrow(/could not be downloaded/)
+      expect((await a.read(itemId))?.title).toBe('only in the log')
+      await a.uploadSnapshots()
+      await a.replaceFromServer(itemId)
+      await a.crash()
+      await a.start()
+
+      expect((await a.read(itemId))?.title).toBe('only in the log')
+    })
+
+    it('keeps the local copy when the log position can\'t be saved', async () => {
+      const { a, itemId } = await editedSinceSnapshot()
+      vi.spyOn(a.services.puller, 'rewind').mockRejectedValueOnce(new Error('disk full'))
+
+      await expect(a.replaceFromServer(itemId)).rejects.toThrow('disk full')
+
+      expect((await a.read(itemId))?.title).toBe('second')
+    })
+
+    it('restores the edit to an indexed item found with no local data, rewinding once', async () => {
+      const { a, itemId } = await editedSinceSnapshot()
+      await a.services.repoManager.storage.removeRange([toDocumentIdFromItemId(itemId)])
+      const rewind = vi.spyOn(a.services.puller, 'rewind')
+
+      await a.services.itemRecoveryService.restoreMissing(itemId)
+      await a.services.itemRecoveryService.restoreMissing(itemId)
+      await a.poll()
+
+      expect((await a.read(itemId))?.title).toBe('second')
+      expect(rewind).toHaveBeenCalledTimes(1)
     })
   })
 

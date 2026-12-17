@@ -588,6 +588,35 @@ describe('SyncLogPuller', () => {
     })
   })
 
+  describe('rewind', () => {
+    it('reads the whole log again after catching up, applying its own rows too', async () => {
+      await puller.process(page([entry(1)]))
+      puller.recordOwnPushes([{ itemId: ITEM, seq: 2 }])
+      incoming.apply.mockClear()
+
+      await puller.rewind()
+
+      expect(stored).toEqual({ cursor: 0, lastPullAt: null })
+      expect(puller.cursor).toBe(0)
+      expect(puller.isCaughtUp).toBe(false)
+      expect(puller.dropPageIfBehind(page([entry(1), entry(2)]))).toBe(true)
+      manifest.fetch()
+      await puller.process(page([entry(1), entry(2)]))
+      expect(incoming.apply).toHaveBeenCalledTimes(2)
+      expect(puller.cursor).toBe(2)
+    })
+
+    it('stays where it was when the position can\'t be saved', async () => {
+      await puller.process(page([entry(1)]))
+      cursorStore.save.mockRejectedValueOnce(new Error('disk full'))
+
+      await expect(puller.rewind()).rejects.toThrow('disk full')
+
+      expect(puller.cursor).toBe(1)
+      expect(puller.isCaughtUp).toBe(true)
+    })
+  })
+
   it('saves nothing on a shutdown that clears local data', async () => {
     await puller.process(page([entry(1)]))
     cursorStore.save.mockClear()

@@ -116,8 +116,13 @@ export class AutomergeDocStore implements ItemLockCoordinator {
     return { url: toAutomergeUrlFromItemId(itemId), documentId: toDocumentIdFromItemId(itemId) }
   }
 
-  /** The repo's in-memory handle for the document, when it's ready */
+  /**
+   * The repo's in-memory handle for the document, when it's ready. The Repo keeps an empty handle for a
+   * document it failed to load and calls it ready, so an unreadable one never counts: an edit or a row
+   * applied to it would start a second history under the item's ID (sync rule 2).
+   */
   private getReadyHandle(documentId: DocumentId): RepoDocHandle {
+    if (this.deps.isLocallyUnreadable(documentId)) return undefined
     const handle: RepoDocHandle = this.deps.repo.handles[documentId]
     return handle?.isReady() ? handle : undefined
   }

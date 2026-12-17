@@ -7,7 +7,6 @@ import type { AutomergeDocStore } from './docStore'
 import type { ItemSyncState } from './ItemSyncState'
 import type { SnapshotPusher } from './SnapshotPusher'
 import type { ScopedMetadataStore } from './stores/syncMetadataStorage'
-import type { SyncOrchestrator } from './SyncOrchestrator'
 import type { RetrySaveResult } from './syncProtocol'
 import { fireAndForget } from '../utils/fireAndForget'
 import { createLogger } from '../utils/logger'
@@ -32,7 +31,6 @@ export interface StorageRecoveryServiceDeps {
   snapshotPusher: Pick<SnapshotPusher, 'flushPendingSnapshots'>
   /** Any store in the sync metadata database, written to probe whether storage has room again */
   metadataStore: Pick<ScopedMetadataStore<unknown>, 'testStorageAvailable'>
-  orchestrator: SyncOrchestrator
 }
 
 export class StorageRecoveryService {
@@ -95,11 +93,11 @@ export class StorageRecoveryService {
         'Storage quota is still exceeded while saving sync records.',
       )
       if (this.deps.session.isOnline) {
+        // Its poll pushes the marks to the log too
         fireAndForget(
           this.deps.snapshotPusher.flushPendingSnapshots(),
           'StorageRecoveryService:flushPendingSnapshots',
         )
-        this.deps.orchestrator.flush()
       }
 
       for (const itemId of edited) {

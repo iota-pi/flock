@@ -2,7 +2,7 @@ import type * as Comlink from 'comlink'
 
 import { hasVaultKey, reloadKeyringFromStorage, syncKeyringFromServer } from '../keys/vault'
 import { handleSessionExpired, getVaultSession, onLateSession } from '../keys/session'
-import type { ManualRecoveryEntry, ReadManualRecoveryOptions } from '../shared/manualRecoveryStore'
+import type { ManualRecoveryEntry } from '../shared/manualRecoveryStore'
 import type { ReencryptCallOptions, ReencryptResult, SyncDiagnostics, VaultDoc, VaultMetadata } from '../shared/types'
 import type { SyncApi } from '../worker/syncProtocol'
 import { WorkerLifecycleManager, type WorkerShutdownOptions } from './WorkerLifecycleManager'
@@ -389,9 +389,9 @@ export class SyncBridgeService<TDoc extends VaultDoc = VaultDoc, TMeta extends V
   readonly dismissRecoveryItem = this.forward('dismissRecoveryItem')
   readonly updateVaultKey = this.forward('updateVaultKey')
 
-  listRecoveryItems(options?: ReadManualRecoveryOptions): Promise<ManualRecoveryEntry[]> {
+  listRecoveryItems(): Promise<ManualRecoveryEntry[]> {
     return this.execute(async api => {
-      const entries = await api.listRecoveryItems(options)
+      const entries = await api.listRecoveryItems()
       this.eventProcessor.setRecoveryEntries(entries)
       return entries
     })

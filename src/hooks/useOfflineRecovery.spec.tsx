@@ -77,7 +77,7 @@ describe('useDataRecovery', () => {
     })
 
     await act(async () => {
-      await result.current.handleDismissRecoveryItem('r1')
+      await result.current.handleDismissRecoveryItem('r1' as ItemId)
     })
 
     expect(mocks.dismissRecoveryItem).toHaveBeenCalledWith('r1')

@@ -25,9 +25,9 @@ export function useDataRecovery() {
     return unsubscribe
   }, [])
 
-  const handleDismissRecoveryItem = useCallback(async (id: string) => {
+  const handleDismissRecoveryItem = useCallback(async (itemId: ItemId) => {
     try {
-      await SyncBridge.dismissRecoveryItem(id)
+      await SyncBridge.dismissRecoveryItem(itemId)
     } catch (error: unknown) {
       setMessage({
         severity: 'error',

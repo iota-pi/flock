@@ -90,7 +90,16 @@ An entry that can't be applied yet (a failed decryption, a missing key, missing 
 - **After a day** (`missingChangesQuarantine`) of missing dependencies or failing to apply, the item is quarantined as `missingChanges`. It stays usable and keeps retrying, and a heal clears the quarantine.
 - **A row that won't decrypt** quarantines its item as `pullDecryption` after `MAX_PULL_RETRIES` (5), and is dropped once the quarantine is recorded. **A row waiting for a key** is never quarantined.
 - **A keyring update** also re-fetches every item quarantined for its server copy (`isServerCopyQuarantine`).
-- **Replace from server** (`replaceFromServer`) removes the local copy, then waits on a ticket that only its own item's fetch settles, so other items failing to sync can't fail it. If the fetch fails, the item stays quarantined.
+- **Replace from server** (`replaceFromServer`) rewinds the log, removes the local copy, then waits on a ticket that only its own item's fetch settles, so other items failing to sync can't fail it. If the fetch fails, the item stays quarantined.
+
+### Rewinding the log
+
+An item whose local copy is gone needs more than its snapshot: the cursor has passed rows whose changes may be in no snapshot yet. So `SyncLogPuller.rewind` takes the device back to a new device's position (cursor 0, no finished pull). Catch-up then runs as usual: a manifest sync, then every row still in the log, with snapshot uploads held until the manifest sync has run. Applying a row twice changes nothing.
+
+- **The rewind is saved before the copy is removed,** so a crash can't leave the copy gone and the cursor past its rows. If it can't be saved, nothing is removed.
+- **Both run between polls** (`SyncOrchestrator.runBetweenPolls`). A poll between them could move the cursor past the rows again, and one reading a page would take the rewound cursor for a gap.
+- **This device's own rows are applied,** not skipped as echoes.
+- **An indexed item with no local data** (`restoreMissing`) does the same, once per item a session. Fetching the item reports it missing again, as does every read of one the server has no copy of.
 
 ### Poll result contract
 
@@ -107,6 +116,8 @@ If any I/O throws and the poll still reports `'success'`, backoff resets while `
 **A refresh that gets no answer is an outage, not an auth failure.** Nothing restarts paused polling, so a device that paused because it couldn't reach the server would stop contacting it for good. So `handleSessionExpired` reports `unreachable` for a network or server error, and the poll returns `'failure'` and keeps retrying. The same goes for a refresh the main thread never answers, which is every refresh during startup.
 
 **When a manifest sync fails the poll.** A manifest that can't be fetched, or a request that fails as a whole (an outage, a 5xx, a rejected session, an outdated build: `isRequestFailure`), throws. Items that fail on their own (a snapshot that won't decrypt or hydrate, a missing key) only leave the sync incomplete, so one broken item can't block sync.
+
+**A response the server didn't write counts by its HTTP status.** A gateway or proxy in front of the server can answer with its own JSON, which tRPC can't read as an error. `classifySyncError` then takes the status from the response (`meta.response`), so a gateway's 503 is an outage like any other. Nothing tells a gateway's 429 from a quota's, so it defers outbound writes too.
 
 ### Poll cadence
 
@@ -268,6 +279,7 @@ Items that can't be synced are quarantined in `manualRecoveryStore` and shown to
 - **What clears an entry.** A server-confirmed snapshot upload or an explicit user action clears any kind. `pullDecryption` also clears when an entry from another device applies, `missingChanges` when the item heals, and `snapshotDecryption` or `hydrationFailed` when the server copy merges.
 - **The inbound phases await the quarantines they record and clear,** so one that can't be written fails the poll and is tried again. Nothing that would stop the retry moves first: `ManifestHydrator` clears quarantines before recording base versions.
 - **`SnapshotPusher` takes an item out of the queue only once its quarantine is stored.** If it can't be, the item stays dirty for the next poll, but the poll doesn't fail, so other items still upload. It clears the item by the tick it was built at, so an edit, retry or deletion made during the write stays queued.
+- **Reading the store returns every entry.** The engine takes an item that isn't listed as healthy, so a page of entries would have it sync quarantined items again.
 - A weaker quarantine never overwrites an `oversized` entry. Check `kind`, never reason text.
 
 ## One active tab
@@ -278,7 +290,7 @@ Items that can't be synced are quarantined in `manualRecoveryStore` and shown to
 - **"Use here"** (`SyncBridge.takeOverHere`) reloads the keyring from storage first, since a displaced tab heard no `KEY_ROTATED` or `PASSWORD_CHANGED`. If the cache no longer opens, the password changed and the vault locks.
 - **The migration app** takes over like any tab.
 - **Without Web Locks** every tab runs its engine, since a single tab is assumed.
-- **A frozen background tab is the only overlap.** It can't handle the stolen lock until it thaws, and may write briefly before it does. So keep what tolerates that: item records save per field, the cursor and base versions only rise, and index writes start from the stored index.
+- **A frozen background tab is the only overlap.** It can't handle the stolen lock until it thaws, and may write briefly before it does. So keep what tolerates that: item records save per field, base versions only rise, the cursor only moves back to read rows again, and index writes start from the stored index.
 
 ## Local storage layout
 

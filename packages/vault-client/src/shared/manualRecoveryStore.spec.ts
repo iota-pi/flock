@@ -11,7 +11,6 @@ let clearAccountStoreInstancesCacheForTesting: any
 let clearManualRecoveryEntries: any
 let readManualRecoveryCount: any
 let readManualRecoveryEntries: any
-let removeManualRecoveryEntryById: any
 let removeManualRecoveryEntryByItemId: any
 let upsertManualRecoveryEntry: any
 let removeManualRecoveryEntryIfMatches: any
@@ -44,7 +43,6 @@ describe('manualRecoveryStore', () => {
     clearManualRecoveryEntries = mod.clearManualRecoveryEntries
     readManualRecoveryCount = mod.readManualRecoveryCount
     readManualRecoveryEntries = mod.readManualRecoveryEntries
-    removeManualRecoveryEntryById = mod.removeManualRecoveryEntryById
     removeManualRecoveryEntryByItemId = mod.removeManualRecoveryEntryByItemId
     upsertManualRecoveryEntry = mod.upsertManualRecoveryEntry
     removeManualRecoveryEntryIfMatches = mod.removeManualRecoveryEntryIfMatches
@@ -283,12 +281,12 @@ describe('manualRecoveryStore', () => {
       await upsertManualRecoveryEntry(accountId, { itemId: 'item-1', detail: { code: 'waitingForChanges' }, kind: 'missingChanges' })
 
       const result = await upsertManualRecoveryEntry(accountId, {
-        itemId: 'item-1', detail: { code: 'changesNeverArrived' }, kind: 'missingChanges',
+        itemId: 'item-1', detail: { code: 'changesWontApply' }, kind: 'missingChanges',
       })
 
       expect(result.changed).toBe(true)
       const entries = await readManualRecoveryEntries(accountId)
-      expect(entries[0].detail).toEqual({ code: 'changesNeverArrived' })
+      expect(entries[0].detail).toEqual({ code: 'changesWontApply' })
     })
   })
 
@@ -341,11 +339,11 @@ describe('manualRecoveryStore', () => {
     })
   })
 
-  it('removes entries by id and by item id', async () => {
-    const first = await upsertManualRecoveryEntry(accountId, { itemId: 'item-1', detail: { code: 'unspecified' }, kind: 'unknown' })
+  it('removes the entry of one item', async () => {
+    await upsertManualRecoveryEntry(accountId, { itemId: 'item-1', detail: { code: 'unspecified' }, kind: 'unknown' })
     await upsertManualRecoveryEntry(accountId, { itemId: 'item-2', detail: { code: 'unspecified' }, kind: 'unknown' })
 
-    await removeManualRecoveryEntryById(accountId, first.entry.id)
+    await removeManualRecoveryEntryByItemId(accountId, 'item-1')
     expect(await readManualRecoveryCount(accountId)).toBe(1)
 
     await removeManualRecoveryEntryByItemId(accountId, 'item-2')
@@ -388,47 +386,34 @@ describe('manualRecoveryStore', () => {
     setItemSpy.mockRestore()
   })
 
-  it('paginates manual recovery entries with limit and offset', async () => {
+  // The engine takes an item missing from the list as healthy, and would sync it again
+  it('reads every entry, however many there are, newest first', async () => {
+    const count = 600
     const baseTime = Date.now()
     const dateSpy = vi.spyOn(Date, 'now')
-
-    for (let i = 1; i <= 5; i++) {
-      dateSpy.mockReturnValueOnce(baseTime + i * 1000)
+    for (let i = 0; i < count; i += 1) {
+      dateSpy.mockReturnValueOnce(baseTime + i)
       await upsertManualRecoveryEntry(accountId, { itemId: `item-${i}`, detail: { code: 'unspecified' }, kind: 'unknown' })
     }
-
-    // Page 1: limit 2, offset 0 -> newest items: item-5, item-4
-    const page1 = await readManualRecoveryEntries(accountId, { limit: 2, offset: 0 })
-    expect(page1).toHaveLength(2)
-    expect(page1[0].itemId).toBe('item-5')
-    expect(page1[1].itemId).toBe('item-4')
-
-    // Page 2: limit 2, offset 2 -> next items: item-3, item-2
-    const page2 = await readManualRecoveryEntries(accountId, { limit: 2, offset: 2 })
-    expect(page2).toHaveLength(2)
-    expect(page2[0].itemId).toBe('item-3')
-    expect(page2[1].itemId).toBe('item-2')
-
-    // Page 3: limit 2, offset 4 -> last item: item-1
-    const page3 = await readManualRecoveryEntries(accountId, { limit: 2, offset: 4 })
-    expect(page3).toHaveLength(1)
-    expect(page3[0].itemId).toBe('item-1')
-
-    // Past end: offset 5 -> empty
-    const page4 = await readManualRecoveryEntries(accountId, { limit: 2, offset: 5 })
-    expect(page4).toEqual([])
-
     dateSpy.mockRestore()
+
+    const entries = await readManualRecoveryEntries(accountId)
+
+    expect(entries.map((entry: any) => entry.itemId))
+      .toEqual(Array.from({ length: count }, (_, i) => `item-${count - 1 - i}`))
   })
 
-  it('caps limit at MAX_MANUAL_RECOVERY_LIMIT', async () => {
-    const mod = await import('./manualRecoveryStore')
-    expect(mod.MAX_MANUAL_RECOVERY_LIMIT).toBe(500)
-    expect(mod.DEFAULT_MANUAL_RECOVERY_LIMIT).toBe(100)
+  it.each([
+    { code: 'reencryptionFailed', stage: 'upload' },
+    { code: 'snapshotNeverStored' },
+    { code: 'keyVersionMissing' },
+    { code: 'changesNeverArrived' },
+  ])('still lists an older entry with the retired code $code, as unspecified', async detail => {
+    const storage = createdInstances.find(i => i.config?.().name === 'test-vault-manual-recovery-test-account-id' && i.config?.().storeName === 'manual-recovery-items')
+    await storage.setItem('item-1', { id: 'item-1', itemId: 'item-1', kind: 'snapshotFailure', detail, createdAt: 1 })
 
-    await upsertManualRecoveryEntry(accountId, { itemId: 'item-1', detail: { code: 'unspecified' }, kind: 'unknown' })
-    const entries = await readManualRecoveryEntries(accountId, { limit: 9999 })
-    expect(entries).toHaveLength(1)
+    expect(await readManualRecoveryEntries(accountId)).toEqual([expect.objectContaining({
+      itemId: 'item-1', kind: 'snapshotFailure', detail: { code: 'unspecified' },
+    })])
   })
 })
-

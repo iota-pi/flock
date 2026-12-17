@@ -434,6 +434,17 @@ describe('AutomergeDocStore Unit Tests', () => {
       expect(findSpy).not.toHaveBeenCalled()
     })
 
+    it('never returns the empty handle the Repo keeps for a document that failed to decrypt', async () => {
+      const customRepo = new Repo()
+      const itemId = 'unreadable-read-twice' as ItemId
+      const customStore = createTestDocStore(customRepo, { isLocallyUnreadable: () => true })
+      customRepo.findWithProgress(toDocumentIdFromItemId(itemId))
+      expect(customRepo.handles[toDocumentIdFromItemId(itemId)]?.isReady()).toBe(true)
+
+      expect(await customStore.findHandle(itemId)).toBeUndefined()
+      expect(customStore.readLoadedDoc(itemId)).toBeUndefined()
+    })
+
     it('skips the extended attempt once a fast-path load has failed to decrypt', async () => {
       const customRepo = new Repo()
       const itemId = 'unreadable-after-load' as ItemId
