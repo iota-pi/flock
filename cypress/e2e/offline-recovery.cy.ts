@@ -22,7 +22,8 @@ function seedManualRecoveryEntry(id: string, label: string) {
 
         const payload = {
           id,
-          itemId: `item-${id}`,
+          // An entry's ID is its item's ID, which is what dismissing it goes by
+          itemId: id,
           reason: `failed-${label}`,
           createdAt: Date.now(),
         }
