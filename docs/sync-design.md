@@ -130,7 +130,7 @@ If any I/O throws and the poll still reports `'success'`, backoff resets while `
 
 **When a manifest sync fails the poll.** A manifest that can't be fetched, or a request that fails as a whole (an outage, a 5xx, a rejected session, an outdated build: `isRequestFailure`), throws. Items that fail on their own (a snapshot that won't decrypt or hydrate, a missing key) only leave the sync incomplete, so one broken item can't block sync.
 
-**A response the server didn't write counts by its HTTP status.** A gateway or proxy in front of the server can answer with its own JSON, which tRPC can't read as an error. `classifySyncError` then takes the status from the response (`meta.response`), so a gateway's 503 is an outage like any other. Nothing tells a gateway's 429 from a quota's, so it defers outbound writes too.
+**A response the server didn't write counts by its HTTP status.** A gateway or proxy in front of the server can answer with its own JSON, which tRPC can't read as an error. `classifySyncError` then takes the status from the response (`meta.response`), so a gateway's 503 is an outage like any other. A body that isn't JSON, such as an HTML page, counts the same way (`withReadableErrors`), but a successful response with one has no status to go by, and isn't an outage. Nothing tells a gateway's 429 from a quota's, so it defers outbound writes too.
 
 ### Poll cadence
 
@@ -205,10 +205,10 @@ The rewriter only follows the pass, and settles after each snapshot phase:
 
 ## Manifest sync
 
-Every manifest sync is asked for through `ManifestSyncManager.ask({ mode, until, beforeRead? })`, and a poll normally runs one, which meets every ask it satisfies.
+Every manifest sync is asked for through `ManifestSyncManager.ask({ mode, beforeRead?, onMet? })`, and a poll normally runs one, at the strongest mode asked for, which meets every ask waiting.
 
 - **Modes.** `due` is skipped within `manifestSyncMinGap` (50 min) of the last clean sync unless the device has no items. `now` (catch-up, gap recovery) ignores the gap. `force` (full resync) also fetches quarantined items and every newer copy.
-- **How long an ask stays.** `until: 'served'` ends when a sync at its mode runs, even one that skipped itself. `until: 'fetched'` stays until one fetches the manifest, and fails the poll if a phase can't.
+- **How long an ask stays.** Until a sync at its mode or stronger runs, or its caller closes it. A `now` or `force` sync always fetches the manifest, or fails the poll and leaves the ask in place. A `due` sync that skips itself still meets `due` asks, or they would keep the poll due.
 - **Periodic.** Otherwise one is due `manifestSyncMinGap` after the last clean sync, or `manifestSyncInterval` (1 h) after the last that fetched the manifest, whichever is later, so a sync with item failures retries hourly rather than at every poll.
 
 ### Monotonic versions (no clock-based reconciliation)

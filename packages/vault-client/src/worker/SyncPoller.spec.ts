@@ -4,6 +4,7 @@ import { createLogExchange, type LogExchange, type LogExchangeDeps } from './Log
 import { SyncPoller, type SyncPollerDeps } from './SyncPoller'
 import { SyncSessionState } from './SyncSessionState'
 import { AuthError } from './SyncApiClient'
+import { AbortError } from '../utils/abort'
 
 type AnyMock = Mock<(...args: any[]) => any>
 
@@ -191,6 +192,19 @@ describe('SyncPoller', () => {
       controller.abort()
 
       expect(await poller.executePoll(controller.signal)).toBe('no-poll')
+    })
+
+    it('stops before it pushes or reads when a shutdown makes the first manifest phase throw', async () => {
+      runManifestPhase.mockImplementation(async () => {
+        session.markShutdown()
+        throw new AbortError()
+      })
+
+      expect(await poller.executePoll()).toBe('no-poll')
+
+      expect(outbox.pushPending).not.toHaveBeenCalled()
+      expect(apiClient.pollLog).not.toHaveBeenCalled()
+      expect(snapshots.pushDue).not.toHaveBeenCalled()
     })
   })
 

@@ -92,28 +92,20 @@ export type ManifestPhaseResult = SyncResult & { fetchedManifest: boolean }
 export type ManifestStage = 'beforeRead' | 'afterRead'
 
 /**
- * A manifest sync a caller asks the poll's manifest phase for, and how long the ask stays.
- *
- * - `until: 'served'` stays until a phase runs a sync at `mode` or stronger, whether or not that sync
- *   fetched the manifest (a `due` one may skip itself), or until the caller closes it.
- * - `until: 'fetched'` stays until such a sync fetches the manifest. A phase that should run one and
- *   can't fails the poll (rule 4). Only `now` and `force` syncs always fetch it, so only they may be
- *   asked this way: a `due` ask that skipped syncs never met would keep the poll due forever.
+ * A manifest sync a caller asks the poll's manifest phase for. The ask stays until a phase runs a sync
+ * at `mode` or stronger, or until the caller closes it. A `now` or `force` sync always fetches the
+ * manifest, or throws and leaves the ask in place. A `due` one may skip itself, which meets `due` asks.
  */
-export type ManifestAskOptions = {
+export interface ManifestAskOptions {
+  mode: ManifestMode
   /**
    * Whether the sync must run before the log is read, rather than after. A sync that runs before
-   * the read meets every ask it can, so it leaves nothing for after.
+   * the read meets every ask, so it leaves nothing for after.
    */
   beforeRead?: boolean
-  /** What the sync is for, which the error names when an ask until `fetched` can't be met */
-  purpose?: string
   /** Called once a sync has met the ask */
   onMet?: (result: ManifestPhaseResult) => void
-} & (
-  | { mode: ManifestMode, until: 'served' }
-  | { mode: Exclude<ManifestMode, 'due'>, until: 'fetched' }
-)
+}
 
 /** An ask waiting on the poll's manifest phase */
 export interface ManifestAsk {
@@ -145,12 +137,6 @@ class OpenAsk implements ManifestAsk {
     return this.result ?? NOT_SYNCED
   }
 
-  /** Whether a sync at `mode` that came to `result` meets this ask */
-  isMetBy(mode: ManifestMode, result: ManifestPhaseResult): boolean {
-    if (MODE_STRENGTH[this.options.mode] > MODE_STRENGTH[mode]) return false
-    return this.options.until === 'served' || result.fetchedManifest
-  }
-
   meet(result: ManifestPhaseResult): void {
     this.asks.delete(this)
     this.result = result
@@ -175,7 +161,7 @@ export class ManifestSyncManager {
 
   constructor(private readonly deps: ManifestSyncManagerDeps) {}
 
-  /** Asks the poll's manifest phase for a sync, which stays asked for as `options.until` says */
+  /** Asks the poll's manifest phase for a sync, which stays asked for until one meets it or the caller closes it */
   ask(options: ManifestAskOptions): ManifestAsk {
     const ask = new OpenAsk(options, this.asks)
     this.asks.add(ask)
@@ -202,22 +188,15 @@ export class ManifestSyncManager {
   /**
    * One of the poll's manifest phases. Before the log is read, it runs a sync only if an ask must
    * run then; after, for any ask, or a `due` one if the periodic sync is due. A sync that runs takes
-   * the strongest mode asked for, and meets the asks placed before it started that it satisfies
-   * (`ManifestAskOptions`). Null means none ran. A manifest that can't be fetched throws, which fails
-   * the poll (rule 4), and every ask stays. Items that fail to hydrate don't throw: they are left
-   * for the next sync.
+   * the strongest mode asked for, and meets every ask placed before it started. Null means none ran.
+   * A manifest that can't be fetched throws, which fails the poll (rule 4), and every ask stays. An
+   * abort or a shutdown throws too, so the poll stops there. Items that fail to hydrate don't throw:
+   * they are left for the next sync.
    */
   async runPhase(stage: ManifestStage, signal: AbortSignal): Promise<ManifestPhaseResult | null> {
+    checkAlive(signal, this.isAlive)
     const asks = Array.from(this.asks)
     const joining = stage === 'afterRead' || asks.some(ask => ask.options.beforeRead) ? asks : []
-    if (!this.isAlive()) {
-      const mustFetch = joining.filter(ask => ask.options.until === 'fetched')
-      if (mustFetch.length > 0) {
-        const purposes = mustFetch.map(ask => ask.options.purpose ?? 'A manifest sync').join(', ')
-        throw new Error(`${purposes} needs the manifest, which this session can't fetch now`)
-      }
-      return null
-    }
     this.lastCleanAt ??= await this.deps.indexManager.getLastManifestSyncTime()
     checkAlive(signal, this.isAlive)
 
@@ -233,7 +212,7 @@ export class ManifestSyncManager {
 
     const result = await this.executeSync(mode, signal)
     for (const ask of joining) {
-      if (ask.isOpen && ask.isMetBy(mode, result)) ask.meet(result)
+      if (ask.isOpen) ask.meet(result)
     }
     return result
   }

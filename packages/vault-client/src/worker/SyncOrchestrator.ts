@@ -196,7 +196,7 @@ export class SyncOrchestrator {
   /** Asks for a `due` manifest sync, which the next poll's phase serves, unless one is already asked for */
   private askDueManifestSync(): void {
     if (this.dueManifestAsk?.isOpen) return
-    this.dueManifestAsk = this.deps.manifestSyncManager.ask({ mode: 'due', until: 'served' })
+    this.dueManifestAsk = this.deps.manifestSyncManager.ask({ mode: 'due' })
   }
 
   /** Cancels scheduled and in-flight polls, and with them any manifest sync */
@@ -274,7 +274,7 @@ export class SyncOrchestrator {
     while (this.pollInFlight) {
       await this.pollInFlight
     }
-    const ask = this.deps.manifestSyncManager.ask({ mode, until: 'served' })
+    const ask = this.deps.manifestSyncManager.ask({ mode })
     let result: ManifestPhaseResult
     try {
       await this.pollNow()
