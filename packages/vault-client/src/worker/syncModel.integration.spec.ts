@@ -1,6 +1,5 @@
 import * as fc from 'fast-check'
-import { SYNC_LOG_TTL_DAYS, type ItemId } from '@vault/shared'
-import { SYNC_TIMEOUTS } from '../shared/syncConfig'
+import { FRESH_LOG_GAP_MS, SYNC_LOG_TTL_DAYS, type ItemId } from '@vault/shared'
 import { fence } from './__test__/crashFence'
 import { Device } from './__test__/syncLogHarness'
 import {
@@ -138,7 +137,7 @@ describe('sync model', () => {
       const itemId = await a.create('item-1')
       await a.sync()
       world.server.expireLog()
-      world.clockOffset += SYNC_TIMEOUTS.gapWait
+      world.clockOffset += FRESH_LOG_GAP_MS
       const b = await new Device('device-b', world.server, world.keys).start()
       world.devices.push(b)
       return { setup, a, b, itemId }
@@ -276,7 +275,7 @@ describe('sync model', () => {
       recordStoredEdit(setup.model, itemId, 'e2')
       w.server.loseRow(w.server.head - 1)
       // The row after the gap is old enough that the missing one can't still be in flight
-      w.clockOffset += SYNC_TIMEOUTS.gapWait
+      w.clockOffset += FRESH_LOG_GAP_MS
 
       const fetchManifest = vi.spyOn(w.server, 'fetchManifest').mockImplementation(() => {
         throw new Error('manifest unavailable')

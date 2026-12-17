@@ -1,4 +1,5 @@
 import {
+  FRESH_LOG_GAP_MS,
   MAX_FETCH_RESPONSE_CHARS,
   MAX_ITEM_SIZE_BYTES,
   MAX_LOG_PUSH_BYTES,
@@ -28,6 +29,8 @@ interface Backend {
   /** Ends the session, or starts it again */
   setSessionEnded(isEnded: boolean): Promise<void>
   setOverQuota(quota: 'log' | 'storage', isOver: boolean): void
+  /** Log rows reads can't see */
+  hiddenSeqs: Set<number>
   stop(): Promise<void>
 }
 
@@ -42,6 +45,7 @@ async function fakeBackend(): Promise<Backend> {
       if (quota === 'log') server.isOverLogQuota = isOver
       else server.isOverStorageQuota = isOver
     },
+    hiddenSeqs: server.hiddenSeqs,
     stop: async () => {},
   }
 }
@@ -57,6 +61,7 @@ async function realBackend(): Promise<Backend> {
       if (quota === 'log') server.isOverLogQuota = isOver
       else server.isOverStorageQuota = isOver
     },
+    hiddenSeqs: server.hiddenSeqs,
     stop: () => server.stop(),
   }
 }
@@ -170,6 +175,88 @@ describe.each([
       expect(first.hasMore).toBe(true)
       expect(rest.entries.map(entry => entry.seq)).toEqual([201])
       expect(rest.hasMore).toBe(false)
+    })
+
+    describe('with a row missing', () => {
+      const seqs = (page: { entries: { seq: number }[] }) => page.entries.map(entry => entry.seq)
+
+      async function pushRows(total: number) {
+        const itemId = newItemId()
+        for (let pushed = 0; pushed < total; pushed += MAX_LOG_PUSH_ROWS) {
+          const count = Math.min(MAX_LOG_PUSH_ROWS, total - pushed)
+          await api.pollLog({ account, push: Array.from({ length: count }, () => message(itemId, 'row')), after: total })
+        }
+      }
+
+      it('ends the page before it while the next row is fresh, and reads on once it is visible', async () => {
+        await pushRows(4)
+        backend.hiddenSeqs.add(3)
+
+        const cut = await api.pollLog({ account, after: 0 })
+        expect(seqs(cut)).toEqual([1, 2])
+        expect(cut).toMatchObject({ hasMore: false, truncated: true })
+
+        const stillCut = await api.pollLog({ account, after: 2 })
+        expect(stillCut).toMatchObject({ entries: [], hasMore: false, truncated: true })
+
+        backend.hiddenSeqs.clear()
+        const rest = await api.pollLog({ account, after: 2 })
+        expect(seqs(rest)).toEqual([3, 4])
+        expect(rest).not.toHaveProperty('truncated')
+      })
+
+      it('passes it once the next row is a minute old', async () => {
+        await pushRows(4)
+        backend.hiddenSeqs.add(1).add(3)
+        const later = Date.now() + FRESH_LOG_GAP_MS
+        vi.spyOn(Date, 'now').mockReturnValue(later)
+
+        const page = await api.pollLog({ account, after: 0 })
+
+        expect(seqs(page)).toEqual([2, 4])
+        expect(page.hasMore).toBe(false)
+        expect(page).not.toHaveProperty('truncated')
+      })
+
+      it('passes an old gap, then stops at a fresh one after it', async () => {
+        await pushRows(2)
+        const later = Date.now() + FRESH_LOG_GAP_MS
+        vi.spyOn(Date, 'now').mockReturnValue(later)
+        await pushRows(2)
+        backend.hiddenSeqs.add(1).add(3)
+
+        const page = await api.pollLog({ account, after: 0 })
+
+        expect(seqs(page)).toEqual([2])
+        expect(page).toMatchObject({ hasMore: false, truncated: true })
+      })
+
+      it('reports nothing when no later row is visible', async () => {
+        await pushRows(3)
+        backend.hiddenSeqs.add(3)
+
+        const page = await api.pollLog({ account, after: 0 })
+
+        expect(seqs(page)).toEqual([1, 2])
+        expect(page).not.toHaveProperty('truncated')
+      })
+
+      it('has no more pages when cut short, but still has them before a gap on the next page', async () => {
+        await pushRows(202)
+
+        backend.hiddenSeqs.add(100)
+        const cut = await api.pollLog({ account, after: 0 })
+        expect(cut.entries).toHaveLength(99)
+        expect(cut).toMatchObject({ hasMore: false, truncated: true })
+
+        backend.hiddenSeqs.clear()
+        backend.hiddenSeqs.add(201)
+        const full = await api.pollLog({ account, after: 0 })
+        expect(full.entries).toHaveLength(200)
+        expect(full.hasMore).toBe(true)
+        expect(full).not.toHaveProperty('truncated')
+        expect(await api.pollLog({ account, after: 200 })).toMatchObject({ entries: [], hasMore: false, truncated: true })
+      })
     })
 
     it('refuses more than one transaction of rows in a push', async () => {
