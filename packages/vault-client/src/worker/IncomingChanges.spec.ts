@@ -118,24 +118,5 @@ describe('IncomingChanges', () => {
       await incoming.indexApplied()
       expect(indexManager.addItemIds).toHaveBeenCalledWith([ITEM])
     })
-
-    it('runs one call at a time, so an older read never lists an item a newer one tombstoned', async () => {
-      const liveRead = Promise.withResolvers<unknown>()
-      docStore.getAutomergeItem.mockReturnValueOnce(liveRead.promise)
-      await incoming.apply(ITEM, new Uint8Array())
-      const first = incoming.indexApplied()
-      await vi.waitFor(() => expect(docStore.getAutomergeItem).toHaveBeenCalledTimes(1))
-
-      docStore.getAutomergeItem.mockResolvedValue({ id: ITEM, deleted: true })
-      await incoming.apply(ITEM, new Uint8Array())
-      const second = incoming.indexApplied()
-      await new Promise(resolve => setTimeout(resolve, 0))
-      liveRead.resolve({ id: ITEM })
-      await Promise.all([first, second])
-
-      expect(indexManager.addItemIds).toHaveBeenCalledTimes(1)
-      expect(indexManager.removeItemIds.mock.invocationCallOrder[0])
-        .toBeGreaterThan(indexManager.addItemIds.mock.invocationCallOrder[0])
-    })
   })
 })

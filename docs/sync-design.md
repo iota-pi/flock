@@ -19,12 +19,12 @@ The local Automerge doc in IndexedDB is always the complete, authoritative state
 
 ### The poll
 
-All of it runs in one loop. `SyncOrchestrator` runs one poll at a time, and `SyncPoller.executePoll` is a fixed pipeline, so every phase shares one online state, abort signal, auth pause and backoff, and no two uploads overlap:
+All of it runs in one loop. `SyncOrchestrator` runs one poll at a time, waiting for an aborted one to settle too, and `SyncPoller.executePoll` is a fixed pipeline, so every phase shares one online state, abort signal, auth pause and backoff, and no two uploads overlap:
 
 1. **Manifest sync, `beforeRead`:** only for an ask that must come before the read (catch-up).
 2. **Push pending changes and read the log.**
 3. **Manifest sync, `afterRead`:** for any other ask, or the periodic one.
-4. **Heal:** `ItemReconciler.runDue`.
+4. **Heal:** `ItemReconciler.runDue`. It comes after both manifest phases, so a manifest sync makes the waiting items due without asking for another poll.
 5. **Upload due snapshots,** then settle a rewrite's items.
 
 ## Sync log
@@ -133,7 +133,7 @@ If any I/O throws and the poll still reports `'success'`, backoff resets while `
 
 **When a manifest sync fails the poll.** A manifest that can't be fetched, or a request that fails as a whole (an outage, a 5xx, a rejected session, an outdated build: `isRequestFailure`), throws. Items that fail on their own (a snapshot that won't decrypt or hydrate, a missing key) only leave the sync incomplete, so one broken item can't block sync.
 
-**A response the server didn't write counts by its HTTP status.** A gateway or proxy in front of the server can answer with its own JSON, which tRPC can't read as an error. `classifySyncError` then takes the status from the response (`meta.response`), so a gateway's 503 is an outage like any other. Nothing tells a gateway's 429 from a quota's, so it defers outbound writes too.
+**A response the server didn't write counts by its HTTP status.** A gateway or proxy in front of the server can answer with its own JSON, which tRPC can't read as an error. `classifySyncError` then takes the status from the response (`meta.response`), so a gateway's 503 is an outage like any other. A body that isn't JSON, such as an HTML page, counts the same way (`withReadableErrors`), but a successful response with one has no status to go by, and isn't an outage. Nothing tells a gateway's 429 from a quota's, so it defers outbound writes too.
 
 ### Poll cadence
 

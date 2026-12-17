@@ -201,7 +201,7 @@ describe('ItemReconciler', () => {
     expect(await parked()).toHaveLength(1)
   })
 
-  it('reads the parked rows twice per run, however many items are due', async () => {
+  it('reads the parked rows once per run, however many items are due', async () => {
     const items = ['item-a', 'item-b', 'item-c'] as ItemId[]
     for (const [index, itemId] of items.entries()) {
       await reconciler.park({ ...entry(index + 1), itemId }, 'missingDeps')
@@ -210,17 +210,22 @@ describe('ItemReconciler', () => {
 
     await reconciler.runDue()
 
-    expect(getAll).toHaveBeenCalledTimes(2)
+    expect(getAll).toHaveBeenCalledTimes(1)
     expect(await parked()).toEqual([])
     expect(recoveryManager.resolveQuarantines).toHaveBeenCalledTimes(items.length)
   })
 
-  it('keeps an item that a pull parks another row for during the run', async () => {
+  it.each([
+    ['still waits for its key', () => keys.hasKey.mockImplementation((kver: string) => kver === '1')],
+    ["still won't decrypt", () => keys.decryptBytes.mockImplementation(async ({ cipher }: { cipher: string }) => {
+      if (cipher === 'row-2') throw new Error('bad tag')
+      return new Uint8Array([1])
+    })],
+    ["still won't apply", () => incoming.apply.mockResolvedValueOnce(true).mockRejectedValueOnce(new Error('refused'))],
+  ])('keeps working on an item while one of its rows %s', async (_case, breakSecondRow) => {
     await reconciler.park(entry(1), 'missingDeps')
-    incoming.apply.mockImplementationOnce(async () => {
-      await reconciler.park(entry(2), 'missingDeps')
-      return true
-    })
+    await reconciler.park(entry(2, '2'), 'missingDeps')
+    breakSecondRow()
 
     await reconciler.runDue()
 
@@ -293,6 +298,14 @@ describe('ItemReconciler', () => {
     reconciler.onManifestSynced()
     await reconciler.runDue()
     expect(incoming.apply).toHaveBeenCalledTimes(3)
+  })
+
+  it('asks for no poll after a manifest sync, since the poll that ran it works on the items', async () => {
+    await reconciler.park(entry(1), 'missingDeps')
+
+    reconciler.onManifestSynced()
+
+    expect(onWorkDue).not.toHaveBeenCalled()
   })
 
   it('re-applies rows without fetching the snapshot again after later rows and a manifest sync', async () => {
@@ -446,6 +459,7 @@ describe('ItemReconciler', () => {
 
     expect(recoveryManager.reportDecryptionFailure).toHaveBeenCalledWith(ITEM, 'pullDecryption', expect.any(Error))
     expect(await parked()).toEqual([])
+    expect(onHealingChange).toHaveBeenLastCalledWith(false)
   })
 
   it('keeps a row that never decrypts parked until its quarantine is recorded', async () => {

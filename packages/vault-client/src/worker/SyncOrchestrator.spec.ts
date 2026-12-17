@@ -833,6 +833,47 @@ describe('SyncOrchestrator', () => {
       expect(mockPoller.executePoll).toHaveBeenCalledTimes(3)
     })
 
+    // Everything that runs inside a poll relies on this rather than on locks of its own
+    it('never runs two polls at once, even when an aborted poll ignores its signal', async () => {
+      const resolvers: ((outcome: PollOutcome) => void)[] = []
+      const signals: AbortSignal[] = []
+      let running = 0
+      let mostRunning = 0
+      mockPoller.executePoll.mockImplementation(async (signal: AbortSignal) => {
+        signals.push(signal)
+        running += 1
+        mostRunning = Math.max(mostRunning, running)
+        const outcome = await new Promise<PollOutcome>(resolve => { resolvers.push(resolve) })
+        running -= 1
+        return outcome
+      })
+      orchestrator.start()
+      await vi.advanceTimersByTimeAsync(0)
+
+      // Each return online asks for a poll, and so do the rest
+      for (let drops = 0; drops < 2; drops += 1) {
+        setOnline(orchestrator, false)
+        setOnline(orchestrator, true)
+        await vi.advanceTimersByTimeAsync(0)
+      }
+      const polled = orchestrator.pollNow()
+      orchestrator.flush()
+      await vi.advanceTimersByTimeAsync(60_000)
+      expect(signals[0].aborted).toBe(true)
+      expect(mockPoller.executePoll).toHaveBeenCalledTimes(1)
+
+      resolvers[0]('success')
+      await vi.advanceTimersByTimeAsync(0)
+      expect(mockPoller.executePoll).toHaveBeenCalledTimes(2)
+      expect(signals[1].aborted).toBe(false)
+
+      resolvers[1]('success')
+      await vi.advanceTimersByTimeAsync(0)
+      resolvers[2]('success')
+      await polled
+      expect(mostRunning).toBe(1)
+    })
+
     it('aborts in-flight poll when going offline', async () => {
       let capturedSignal: AbortSignal | undefined
       let resolvePoll: (val: any) => void = () => {}

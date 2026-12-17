@@ -42,6 +42,8 @@ export interface ParkedEntry extends Pick<SyncLogEntry, 'seq' | 'itemId' | 'encr
 interface HealOutcome {
   isMissingDeps: boolean
   applyFailed: boolean
+  /** Whether any row still can't be decrypted or applied, so it stays parked */
+  hasRowsLeft: boolean
   /** The seqs of the rows that can be deleted once the item's doc is stored */
   done: number[]
 }
@@ -180,10 +182,11 @@ export class ItemReconciler {
 
   /**
    * A manifest sync may have merged what any item was waiting for. It fetched every snapshot newer
-   * than this device's itself, so the items apply their rows again without fetching.
+   * than this device's itself, so the items apply their rows again without fetching. It asks for no
+   * poll, since the one that ran the sync goes on to `runDue`, or if it fails, the next one does.
    */
   onManifestSynced(): void {
-    this.retryAll(false)
+    this.markAllDue(false)
   }
 
   /**
@@ -194,12 +197,6 @@ export class ItemReconciler {
   onKeyringUpdated(): void {
     this.isQuarantineRetryDue = true
     this.markAllDue(true)
-    this.deps.onWorkDue()
-  }
-
-  private retryAll(refetchSnapshots: boolean): void {
-    if (this.items.size === 0) return
-    this.markAllDue(refetchSnapshots)
     this.deps.onWorkDue()
   }
 
@@ -258,10 +255,8 @@ export class ItemReconciler {
     // An item whose first rows were parked reaches the index here
     await this.deps.incoming.indexApplied()
 
-    // Read again rather than counted from the first read, since a pull may have parked more meanwhile
-    const remaining = healed.some(([, , outcome]) => !outcome.isMissingDeps) ? await this.readParkedByItem() : parked
     for (const [itemId, item, outcome] of healed) {
-      await this.finishItem(itemId, item, outcome, remaining.has(itemId))
+      await this.finishItem(itemId, item, outcome)
     }
     this.reportHealing()
   }
@@ -315,10 +310,15 @@ export class ItemReconciler {
     const applied: number[] = []
     let isMissingDeps = false
     let applyFailed = false
+    let hasRowsLeft = false
 
     for (const entry of entries) {
       const bytes = await this.decrypt(entry)
-      if (!bytes) continue
+      if (bytes === 'dropped') continue
+      if (bytes === 'parked') {
+        hasRowsLeft = true
+        continue
+      }
       try {
         if (await this.deps.incoming.apply(itemId, bytes)) {
           applied.push(entry.seq)
@@ -328,6 +328,7 @@ export class ItemReconciler {
       } catch (error) {
         log.warn(`Couldn't apply parked row ${entry.seq} to ${itemId}`, error)
         applyFailed = true
+        hasRowsLeft = true
       }
     }
 
@@ -337,17 +338,16 @@ export class ItemReconciler {
 
     // Kept until nothing is missing: applying a row again changes nothing, and the doc's own queue of
     // changes with missing dependencies may not reach storage
-    return { isMissingDeps, applyFailed, done: isMissingDeps ? [] : applied }
+    return { isMissingDeps, applyFailed, hasRowsLeft, done: isMissingDeps ? [] : applied }
   }
 
   /** Stops tracking a healed item, or schedules its next attempt and tells the user after a day */
   private async finishItem(
     itemId: ItemId,
     item: HealingItem,
-    { isMissingDeps, applyFailed }: HealOutcome,
-    hasParkedRows: boolean,
+    { isMissingDeps, applyFailed, hasRowsLeft }: HealOutcome,
   ): Promise<void> {
-    if (!isMissingDeps && !hasParkedRows) {
+    if (!isMissingDeps && !hasRowsLeft) {
       this.items.delete(itemId)
       await this.deps.recoveryManager.resolveQuarantines([itemId], MISSING_CHANGES_KINDS)
       return
@@ -363,8 +363,8 @@ export class ItemReconciler {
     }
   }
 
-  /** Decrypts a parked row. Returns null when it can't be yet, and drops it once it never will be. */
-  private async decrypt(entry: ParkedEntry): Promise<Uint8Array | null> {
+  /** Decrypts a parked row, which stays parked when it can't be yet, and is dropped once it never will be */
+  private async decrypt(entry: ParkedEntry): Promise<Uint8Array | 'parked' | 'dropped'> {
     try {
       return await decryptWithKeyResolution(this.deps.keys, entry.encryptedMessage, {
         docId: entry.itemId,
@@ -374,21 +374,21 @@ export class ItemReconciler {
       const classified = classifySyncError(error)
       if (classified.isMissingKey || classified.isTransientVault) {
         if (classified.isMissingKey && classified.kver) this.deps.onKeyVersionMissing?.(classified.kver)
-        return null
+        return 'parked'
       }
-      await this.recordDecryptionFailure(entry, error)
-      return null
+      return await this.recordDecryptionFailure(entry, error)
     }
   }
 
-  private async recordDecryptionFailure(entry: ParkedEntry, error: unknown): Promise<void> {
+  private async recordDecryptionFailure(entry: ParkedEntry, error: unknown): Promise<'parked' | 'dropped'> {
     const decryptionFailures = entry.decryptionFailures + 1
     if (decryptionFailures < MAX_PULL_RETRIES) {
       await this.deps.db.put(SYNC_LOG_STORES.parked, { ...entry, decryptionFailures })
-      return
+      return 'parked'
     }
     // Recorded first: if that fails, the row stays parked and the next run reports it again
     await this.deps.recoveryManager.reportDecryptionFailure(entry.itemId, 'pullDecryption', error)
     await this.deps.db.delete(SYNC_LOG_STORES.parked, entry.seq)
+    return 'dropped'
   }
 }

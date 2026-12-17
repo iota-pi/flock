@@ -16,9 +16,9 @@ export interface ClassifiedError {
 
 /*
  * An error is classified by its HTTP status, its name or its tRPC code. Our own errors are matched by
- * name, which each class sets in its constructor. Messages are matched only for errors from the browser,
- * whose wording is all they have, so an engine error that happens to say "timed out" isn't mistaken for
- * an outage.
+ * name, which each class sets in its constructor. Messages are matched only for a `fetch` that got no
+ * response, where the browser's wording is all there is, so an engine error that
+ * happens to say "timed out" isn't mistaken for an outage.
  */
 
 const NETWORK_ERROR_NAMES = new Set([
@@ -30,13 +30,6 @@ const NETWORK_ERROR_NAMES = new Set([
 ])
 
 const NETWORK_HTTP_STATUSES = new Set([502, 503, 504, 408, 429])
-
-/**
- * What a response that isn't JSON fails with, when its body is one of these phrases and the browser
- * quotes it (Chrome does: `Unexpected token 'B', "Bad Gateway" is not valid JSON`). The tRPC client
- * keeps no status for such a response.
- */
-const GATEWAY_ERROR_SUBSTRINGS = ['bad gateway', 'gateway timeout'] as const
 
 /** What `fetch` rejects with when the request never got an answer, in each browser */
 const NETWORK_ERROR_SUBSTRINGS = [
@@ -54,11 +47,7 @@ const NETWORK_ERROR_SUBSTRINGS = [
   'connection refused',
   'connection reset',
   'connection timed out',
-  ...GATEWAY_ERROR_SUBSTRINGS,
 ] as const
-
-/** As `GATEWAY_ERROR_SUBSTRINGS`, for bodies that say only that the server failed */
-const SERVER_ERROR_SUBSTRINGS = ['server error', 'service unavailable', ...GATEWAY_ERROR_SUBSTRINGS] as const
 
 /** The status and tRPC code the server sends when it rejects a request's credentials */
 export const SESSION_REJECTED_STATUS = 401
@@ -226,10 +215,7 @@ export function classifySyncError(error: unknown): ClassifiedError {
 
     // 4. Server
     if (!isServerError) {
-      if (
-        (currentStatus !== undefined && currentStatus >= 500 && currentStatus <= 599) ||
-        (currentMessage && SERVER_ERROR_SUBSTRINGS.some(sub => currentMessage.includes(sub)))
-      ) {
+      if (currentStatus !== undefined && currentStatus >= 500 && currentStatus <= 599) {
         isServerError = true
       }
     }

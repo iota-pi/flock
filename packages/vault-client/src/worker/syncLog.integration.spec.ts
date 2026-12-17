@@ -334,6 +334,40 @@ describe('sync log', () => {
     expect((await b.read(itemId))?.title).toBe('three')
   })
 
+  it.each([
+    ['after reading the log', (device: Device) => device.manifestSync()],
+    // Catching up syncs the manifest before it reads the log
+    ['before reading the log', async (device: Device) => {
+      await device.services.puller.rewind()
+      await device.poll()
+    }],
+  ])('applies a parked row in the poll that syncs the manifest %s, without asking for another', async (_when, sync) => {
+    const a = await startDevice('device-a')
+    const b = await startDevice('device-b')
+    const itemId = await a.create('item-1', { title: 'one' })
+    await a.sync()
+    const snapshot = server.items.get(itemId)!
+    await a.edit(itemId, { title: 'two' })
+    await a.poll()
+    // B parks the edit's row, since its parent is in a row B never sees, and tries it again a minute later
+    server.loseRow(1)
+    server.items.clear()
+    const later = server.clock() + FRESH_LOG_GAP_MS
+    server.clock = () => later
+    await b.poll()
+    await b.poll()
+    expect(await b.services.syncLogDatabase.getAll(SYNC_LOG_STORES.parked)).toHaveLength(1)
+
+    server.items.set(itemId, snapshot)
+    const flush = vi.mocked(b.services.orchestrator.flush)
+    flush.mockClear()
+    await sync(b)
+
+    expect((await b.read(itemId))?.title).toBe('two')
+    expect(await b.services.syncLogDatabase.getAll(SYNC_LOG_STORES.parked)).toEqual([])
+    expect(flush).not.toHaveBeenCalled()
+  })
+
   it('stores the doc a parked row heals before deleting the row, so a crash keeps its change', async () => {
     const a = await startDevice('device-a')
     // Docs reach storage only when something flushes them
@@ -846,8 +880,8 @@ describe('sync log', () => {
     const MORE_POLLS_THAN_QUARANTINE_AN_ITEM = 6
 
     /** Answers a procedure's requests with a gateway's error. Returns a function that lets them through again. */
-    function answerWith(procedure: 'pollLog' | 'putSnapshots', status: number, message: string): () => void {
-      const client = createLinkedClient(async () => gatewayResponse(status, message))
+    function answerWith(procedure: 'pollLog' | 'putSnapshots', respond: () => Response): () => void {
+      const client = createLinkedClient(async () => respond())
       // The fake's methods answer at once, but its tRPC client awaits them, so they can return a promise
       const spy = procedure === 'pollLog'
         ? vi.spyOn(server, 'pollLog').mockImplementation(input => client.sync.pollLog.mutate(input) as never)
@@ -855,11 +889,14 @@ describe('sync log', () => {
       return () => spy.mockRestore()
     }
 
-    it('fails the poll on a 503 for snapshot uploads, quarantining nothing, and uploads once it has passed', async () => {
+    it.each([
+      ['JSON', () => gatewayResponse(503, 'Service Unavailable')],
+      ['an HTML page', () => new Response('<html><head><title>Service Unavailable</title></head></html>', { status: 503 })],
+    ])('fails the poll on a 503 with %s for snapshot uploads, quarantining nothing, and uploads once it has passed', async (_, respond) => {
       const a = await startDevice('device-a')
       const itemId = await a.create('item-1', { title: 'first' })
       await a.poll()
-      const letThrough = answerWith('putSnapshots', 503, 'Service Unavailable')
+      const letThrough = answerWith('putSnapshots', respond)
 
       for (let i = 0; i < MORE_POLLS_THAN_QUARANTINE_AN_ITEM; i += 1) {
         a.services.snapshotSchedule.requestNow()
@@ -878,7 +915,7 @@ describe('sync log', () => {
       const a = await startDevice('device-a')
       await a.create('item-1', { title: 'first' })
       await a.poll()
-      answerWith('putSnapshots', 401, 'Unauthorized')
+      answerWith('putSnapshots', () => gatewayResponse(401, 'Unauthorized'))
 
       for (let i = 0; i < MORE_POLLS_THAN_QUARANTINE_AN_ITEM; i += 1) {
         a.services.snapshotSchedule.requestNow()
@@ -891,7 +928,7 @@ describe('sync log', () => {
       const a = await startDevice('device-a')
       const itemId = await a.create('item-1', { title: 'first' })
       if (procedure === 'putSnapshots') await a.poll()
-      answerWith(procedure, 429, 'Too Many Requests')
+      answerWith(procedure, () => gatewayResponse(429, 'Too Many Requests'))
 
       a.services.snapshotSchedule.requestNow()
       await a.poll()
@@ -904,7 +941,7 @@ describe('sync log', () => {
     it('delivers an item by snapshot when its push gets a 413', async () => {
       const a = await startDevice('device-a')
       const itemId = await a.create('item-1', { title: 'first' })
-      const letThrough = answerWith('pollLog', 413, 'Request Entity Too Large')
+      const letThrough = answerWith('pollLog', () => gatewayResponse(413, 'Request Entity Too Large'))
 
       await a.poll()
       expect(a.services.itemSyncState.isSnapshotOnly(itemId)).toBe(true)

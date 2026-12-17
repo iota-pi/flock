@@ -2,7 +2,8 @@ import { createTRPCProxyClient } from '@trpc/client'
 import type { VaultRouter } from '@vault/server'
 import { configureVaultStorageNames, createVaultStorageNames } from '../shared/storageNames'
 import { PROTOCOL_VERSION_HEADER, VAULT_PROTOCOL_VERSION } from '@vault/shared'
-import { createVaultLinks } from './vaultTrpcClient'
+import { classifySyncError } from '../utils/errorClassifier'
+import { configureVaultEndpoint, createVaultLinks, getUntrackedVaultTrpcClient } from './vaultTrpcClient'
 import { getTrackedFetch } from './trackedFetch'
 import { setApiAuthToken } from './runtime'
 
@@ -85,6 +86,68 @@ describe('createVaultLinks', () => {
     await expect(createClient(customFetch).accounts.raiseDataVersion.mutate({ account: 'acct' })).rejects.toThrow()
 
     expect(postMessage).not.toHaveBeenCalled()
+  })
+
+  describe('a failed response whose body is not JSON', () => {
+    const htmlResponse = (status: number, headers?: HeadersInit) => new Response('<html></html>', { status, headers })
+
+    it('keeps its status for a request on its own', async () => {
+      const client = createClient(async () => htmlResponse(503))
+
+      const error = await client.accounts.raiseDataVersion.mutate({ account: 'acct' }).catch((err: unknown) => err)
+
+      expect(classifySyncError(error)).toMatchObject({ status: 503, isNetwork: true })
+    })
+
+    it('keeps its status for every request of a batch', async () => {
+      const customFetch = vi.fn<typeof fetch>(async () => htmlResponse(503))
+      const client = createClient(customFetch)
+
+      const results = await Promise.allSettled([
+        client.accounts.raiseDataVersion.mutate({ account: 'acct-1' }),
+        client.accounts.raiseDataVersion.mutate({ account: 'acct-2' }),
+      ])
+
+      expect(customFetch).toHaveBeenCalledTimes(1)
+      expect(results.map(result => result.status === 'rejected' && classifySyncError(result.reason).status)).toEqual([503, 503])
+    })
+
+    it("keeps its status for the worker's background requests", async () => {
+      vi.stubGlobal('fetch', async () => htmlResponse(503))
+      configureVaultEndpoint('http://vault.test')
+      try {
+        const error = await getUntrackedVaultTrpcClient().accounts.raiseDataVersion.mutate({ account: 'acct' })
+          .catch((err: unknown) => err)
+        expect(classifySyncError(error).status).toBe(503)
+      } finally {
+        configureVaultEndpoint('')
+      }
+    })
+
+    // The tracked fetch throws its own error for a body it can tell isn't JSON, and returns this one
+    it('keeps its status through the tracked fetch when it claims to be JSON', async () => {
+      vi.stubGlobal('fetch', async () => htmlResponse(503, { 'content-type': 'application/json' }))
+      const client = createClient(getTrackedFetch(() => {}, () => {}))
+
+      const error = await client.accounts.raiseDataVersion.mutate({ account: 'acct' }).catch((err: unknown) => err)
+
+      expect(classifySyncError(error).status).toBe(503)
+    })
+
+    it('reports an abort while its body is arriving as an abort', async () => {
+      const controller = new AbortController()
+      const client = createClient(async (_input, init) => new Response(new ReadableStream({
+        start(stream) {
+          init?.signal?.addEventListener('abort', () => stream.error(init.signal?.reason))
+          setTimeout(() => controller.abort(), 0)
+        },
+      }), { status: 503 }))
+
+      const error = await client.accounts.raiseDataVersion.mutate({ account: 'acct' }, { signal: controller.signal })
+        .catch((err: unknown) => err)
+
+      expect(classifySyncError(error)).toMatchObject({ isAbort: true, status: undefined })
+    })
   })
 
   describe('through trackedFetch', () => {
