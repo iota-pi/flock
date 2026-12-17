@@ -50,7 +50,8 @@ export interface ItemSyncStateDeps {
  * still save after the new session loaded, before it learns it was displaced (see "One active tab" in
  * docs/sync-design.md). So this session's changes are tracked per item and per field, and a save
  * writes only the fields this session changed, in one transaction, keeping the stored values of the
- * rest. Base versions only rise (sync rule 8), in memory and against the stored value on save.
+ * rest. Base versions only rise (sync rule 8), in memory and against the stored value on save, until
+ * `resetBaseVersion` forgets one.
  *
  * Pending marks are written through rather than saved: an edit resolves only once its mark is stored,
  * and a mark clears only if the stored one still has the tick the push read. Either compares against
@@ -195,7 +196,7 @@ export class ItemSyncState {
     return this.items.get(itemId)?.baseVersion ?? 0
   }
 
-  /** Raises the item's base version, which never goes down (sync rule 8) */
+  /** Raises the item's base version, which goes down only in `resetBaseVersion` (sync rule 8) */
   raiseBaseVersion(itemId: ItemId, version: number): void {
     if (this.stopped || version <= this.getBaseVersion(itemId)) return
     this.entry(itemId).baseVersion = version

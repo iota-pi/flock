@@ -349,15 +349,17 @@ export class ResetSync extends DeviceCommand {
 }
 
 /**
- * Whether the server's snapshot of the item and the rows still in the log hold everything `device` has
+ * Whether the server's snapshot of the item, if it has one, and the rows still in the log hold everything `device` has
  * of it. If not, replacing the device's copy may lose what only it held: an edit it hadn't pushed, or
  * one whose row was lost or expired before a snapshot had it.
  */
 async function isHeldByServer(world: World, device: Device, itemId: ItemId): Promise<boolean> {
   const heads = await device.heads(itemId)
   const snapshot = world.server.items.get(itemId)?.snapshot
-  if (!heads || !snapshot) return false
-  let doc = Automerge.load<Record<string, unknown>>(await world.keys.decryptBytes(snapshot, itemId))
+  if (!heads) return false
+  let doc = snapshot
+    ? Automerge.load<Record<string, unknown>>(await world.keys.decryptBytes(snapshot, itemId))
+    : Automerge.init<Record<string, unknown>>()
   for (const row of world.server.rows.filter(({ itemId: id }) => id === itemId)) {
     doc = Automerge.loadIncremental(doc, await world.keys.decryptBytes(row.encryptedMessage, itemId))
   }

@@ -613,9 +613,35 @@ describe('SyncOrchestrator', () => {
 
     it('does nothing once shut down', async () => {
       await shutDown(orchestrator)
-      await orchestrator.pollNow()
+      await expect(orchestrator.pollNow()).resolves.toBe(false)
 
       expect(mockPoller.executePoll).not.toHaveBeenCalled()
+    })
+
+    it('returns whether its own poll ran and succeeded', async () => {
+      orchestrator.start()
+      await vi.advanceTimersByTimeAsync(0)
+
+      await expect(orchestrator.pollNow()).resolves.toBe(true)
+      mockPoller.executePoll.mockResolvedValueOnce('failure')
+      await expect(orchestrator.pollNow()).resolves.toBe(false)
+
+      setOnline(orchestrator, false)
+      await expect(orchestrator.pollNow()).resolves.toBe(false)
+    })
+
+    it('counts a poll that going offline aborted as one that didn\'t succeed, whatever it returns', async () => {
+      let resolvePoll!: (outcome: PollOutcome) => void
+      orchestrator.start()
+      await vi.advanceTimersByTimeAsync(0)
+      mockPoller.executePoll.mockImplementationOnce(() => new Promise(resolve => { resolvePoll = resolve }))
+
+      const polled = orchestrator.pollNow()
+      await vi.advanceTimersByTimeAsync(0)
+      setOnline(orchestrator, false)
+      resolvePoll('success')
+
+      await expect(polled).resolves.toBe(false)
     })
   })
 
@@ -722,7 +748,7 @@ describe('SyncOrchestrator', () => {
     describe('syncManifest', () => {
       const SERVED = { added: [], success: true, fetchedManifest: true }
 
-      it('returns the result of the sync the poll ran for its ticket', async () => {
+      it('returns the result of the sync the poll ran for its ask', async () => {
         orchestrator.start()
         await vi.advanceTimersByTimeAsync(0)
         mockPoller.executePoll.mockImplementation(async () => {
@@ -736,7 +762,7 @@ describe('SyncOrchestrator', () => {
         expect(mockManifestSyncManager.ask.mock.results.at(-1).value.close).toHaveBeenCalledTimes(1)
       })
 
-      it('opens its ticket only after the poll in flight, so that poll can\'t fail it', async () => {
+      it('asks only after the poll in flight, so that poll can\'t fail it', async () => {
         let resolveFirst!: (outcome: PollOutcome) => void
         mockPoller.executePoll.mockImplementationOnce(() => new Promise(resolve => { resolveFirst = resolve }))
         orchestrator.start()

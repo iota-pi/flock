@@ -132,34 +132,29 @@ export class ManifestHydrator {
     return !this.deps.session.isShutdown
   }
 
-  /**
-   * Fetches items' snapshots and merges them into their docs, away from any manifest sync. Returns the
-   * items whose server copy settled: merged and stored, or deleted.
-   */
-  async fetchSnapshots(itemIds: ItemId[], signal?: AbortSignal): Promise<ItemId[]> {
-    if (!this.isAlive() || itemIds.length === 0) return []
+  /** Fetches items' snapshots and merges them into their docs, away from any manifest sync */
+  async fetchSnapshots(itemIds: ItemId[], signal?: AbortSignal): Promise<void> {
+    if (!this.isAlive() || itemIds.length === 0) return
     const [knownItemIds, tombstoneItemIds] = await Promise.all([
       this.deps.indexManager.listItemIds(),
       this.deps.indexManager.listTombstoneIds(),
     ])
-    const { settled } = await this.fetchAndHydrateRemoteItems({
+    await this.fetchAndHydrateRemoteItems({
       missingIds: itemIds,
       knownSet: new Set(knownItemIds),
       tombstoneSet: new Set(tombstoneItemIds),
     }, signal)
-    return settled
   }
 
   /**
    * Fetches the items' snapshots and merges them in. Throws if a request fails as a whole (see
    * `isRequestFailure`) or a quarantine can't be recorded or cleared; items that can't be fetched or
-   * hydrated only set `hasFailures`. `settled` lists the items whose server copy merged and is stored,
-   * or is deleted.
+   * hydrated only set `hasFailures`.
    */
   async fetchAndHydrateRemoteItems(
     params: FetchAndHydrateParams,
     signal?: AbortSignal,
-  ): Promise<{ added: ItemId[]; hasFailures: boolean; settled: ItemId[] }> {
+  ): Promise<{ added: ItemId[]; hasFailures: boolean }> {
     const queue = [...params.missingIds]
     const fetchedItems: FetchedItem[] = []
     let hasBatchFailures = false
@@ -209,6 +204,7 @@ export class ManifestHydrator {
     const hydratedIds: ItemId[] = []
     const versionUpdates: [ItemId, number][] = []
     const serverHeads: Array<[ItemId, string[]]> = []
+    /** The items whose server copy merged, or is deleted */
     const settled: ItemId[] = []
     // Run last, so a recovery store that can't be written doesn't keep the other items from being stored
     const failureReports: Array<() => Promise<void>> = []
@@ -316,7 +312,7 @@ export class ManifestHydrator {
     } catch (error) {
       log.error('Failed to store hydrated docs; will fetch them again at the next sync', { error })
       await runInOrder(failureReports)
-      return { added: [], hasFailures: true, settled: [] }
+      return { added: [], hasFailures: true }
     }
 
     for (const [itemId, heads] of serverHeads) {
@@ -346,7 +342,6 @@ export class ManifestHydrator {
     return {
       added: hydratedIds,
       hasFailures: hasBatchFailures || hasHydrationFailures,
-      settled,
     }
   }
 

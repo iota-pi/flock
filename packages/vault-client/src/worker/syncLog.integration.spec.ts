@@ -1085,22 +1085,94 @@ describe('sync log', () => {
       expect((await a.read(itemId))?.title).toBe('second')
     })
 
-    it('keeps an item the log restored, though the server has no snapshot of it, through another try', async () => {
+    it('restores an item from the log when the server has no snapshot of it, and again on another try', async () => {
       const a = await startDevice('device-a')
+      const b = await startDevice('device-b')
       const itemId = await a.create('item-1', { title: 'only in the log' })
+      await a.poll()
+      await b.poll()
+      await b.restart()
+      await b.services.recoveryManager.quarantine(itemId, 'localDecryption', { code: 'decryptionFailed' })
+
+      // The log's rows are all the server has, so restoring them is all there is to do
+      await b.replaceFromServer(itemId)
+      expect(await b.quarantined()).toEqual([])
+      expect((await b.read(itemId))?.title).toBe('only in the log')
+      await b.replaceFromServer(itemId)
+      expect(server.items.has(itemId)).toBe(false)
+      await b.crash()
+      await b.start()
+
+      expect((await b.read(itemId))?.title).toBe('only in the log')
+    })
+
+    it('reads past the first page of the log for an item the server has no snapshot of', async () => {
+      const a = await startDevice('device-a')
+      const other = await a.create('item-0', { title: 'other' })
+      await a.sync()
+      // A page holds 200 rows
+      const [row] = server.rows
+      for (let i = 0; i < 200; i += 1) {
+        server.head += 1
+        server.rows.push({ ...row, seq: server.head, itemId: other })
+      }
+      const itemId = await a.create('item-1', { title: 'on the second page' })
       await a.poll()
       await a.poll()
       await a.restart()
 
-      // The poll restores it from the log, then uploads the snapshot that the second try finds
-      await expect(a.replaceFromServer(itemId)).rejects.toThrow(/could not be downloaded/)
-      expect((await a.read(itemId))?.title).toBe('only in the log')
-      await a.uploadSnapshots()
       await a.replaceFromServer(itemId)
-      await a.crash()
-      await a.start()
 
-      expect((await a.read(itemId))?.title).toBe('only in the log')
+      expect((await a.read(itemId))?.title).toBe('on the second page')
+    })
+
+    it('fetches the snapshot after a restart when the log restored the item but the fetch failed', async () => {
+      const { a, itemId } = await editedSinceSnapshot()
+      await a.uploadSnapshots()
+      // Only a snapshot delivers this change, so the log restores the item without it and nothing shows it's missing
+      const b = await startDevice('device-b')
+      await b.poll()
+      const blob = randomBytes(MAX_INCREMENTAL_MESSAGE_BYTES + 1024)
+      await b.services.docStore.changeDocument(itemId, draft => { draft.blob = blob })
+      await b.services.changeOutbox.mark(itemId)
+      await b.sync()
+      await a.manifestSync()
+      expect((await a.read(itemId))?.blob).toEqual(blob)
+      await a.restart()
+      await a.services.recoveryManager.quarantine(itemId, 'localDecryption', { code: 'decryptionFailed' })
+
+      // Refused on its own, which fails neither the manifest sync nor the poll
+      const fetchSnapshots = vi.spyOn(server, 'fetchSnapshotsByIds').mockImplementation(() => {
+        throw Object.assign(new Error('BAD_REQUEST'), { data: { code: 'BAD_REQUEST', httpStatus: 400 } })
+      })
+      await expect(a.replaceFromServer(itemId)).rejects.toThrow(/could not be downloaded/)
+      // The restored copy is loaded now, and trying again doesn't take it for the server's
+      await expect(a.replaceFromServer(itemId)).rejects.toThrow(/could not be downloaded/)
+
+      expect(fetchSnapshots).toHaveBeenCalled()
+      expect(await a.read(itemId)).toMatchObject({ title: 'second' })
+      expect((await a.read(itemId))?.blob).toBeUndefined()
+      expect(await a.quarantined()).toEqual([itemId])
+
+      await a.crash()
+      fetchSnapshots.mockRestore()
+      await a.start()
+      await a.manifestSync()
+
+      expect(await a.read(itemId)).toMatchObject({ title: 'second', blob })
+      await a.replaceFromServer(itemId)
+      expect(await a.quarantined()).toEqual([])
+    })
+
+    it('keeps the item quarantined when the server goes down after the log restored it', async () => {
+      const { a, itemId } = await editedSinceSnapshot()
+      await a.services.recoveryManager.quarantine(itemId, 'localDecryption', { code: 'decryptionFailed' })
+      vi.spyOn(a.services.itemReconciler, 'runDue').mockRejectedValueOnce(new TypeError('Failed to fetch'))
+
+      await expect(a.replaceFromServer(itemId)).rejects.toThrow(/could not be downloaded/)
+
+      expect((await a.read(itemId))?.title).toBe('second')
+      expect(await a.quarantined()).toEqual([itemId])
     })
 
     it('keeps the edit when it\'s replaced while a page is being stored', async () => {

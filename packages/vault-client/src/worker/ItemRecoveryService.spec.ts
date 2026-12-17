@@ -10,11 +10,12 @@ describe('ItemRecoveryService', () => {
   let mockRecoveryManager: any
   let mockSnapshotSchedule: any
   let mockSnapshotPusher: any
-  let reconcileItem: any
   let mockReconciler: any
   let mockItemOperations: any
   let mockPuller: any
+  let mockOrchestrator: any
   let mockItemSyncState: any
+  let mockManifestSyncManager: any
   let onLocalCopyDiscarded: Mock<(documentId: DocumentId) => void>
   let service: ItemRecoveryService
 
@@ -36,16 +37,24 @@ describe('ItemRecoveryService', () => {
     mockSnapshotPusher = {
       clearOversized: vi.fn(),
     }
-    reconcileItem = vi.fn().mockResolvedValue(true)
     mockReconciler = { reconcile: vi.fn() }
     mockItemOperations = {
       recreateOversizedItem: vi.fn().mockResolvedValue('item-new'),
     }
-    mockPuller = { rewind: vi.fn().mockResolvedValue(undefined) }
+    mockPuller = {
+      rewind: vi.fn().mockResolvedValue(undefined),
+      hasImmediatePendingPulls: vi.fn().mockReturnValue(false),
+    }
+    mockOrchestrator = {
+      pollNow: vi.fn().mockResolvedValue(true),
+      runBetweenPolls: vi.fn((task: () => Promise<void>) => task()),
+    }
+    // The server's snapshot merges in the poll, unless a test says otherwise
     mockItemSyncState = {
       resetBaseVersion: vi.fn().mockResolvedValue(undefined),
       isAwaitingSnapshot: vi.fn().mockReturnValue(false),
     }
+    mockManifestSyncManager = { ask: vi.fn() }
     onLocalCopyDiscarded = vi.fn()
     service = new ItemRecoveryService({
       repoManager: mockRepoManager,
@@ -54,10 +63,10 @@ describe('ItemRecoveryService', () => {
       snapshotSchedule: mockSnapshotSchedule,
       snapshotPusher: mockSnapshotPusher,
       reconciler: mockReconciler,
-      reconcileItem,
-      runBetweenPolls: task => task(),
+      orchestrator: mockOrchestrator,
       puller: mockPuller,
       itemSyncState: mockItemSyncState,
+      manifestSyncManager: mockManifestSyncManager,
       itemOperations: mockItemOperations,
       onLocalCopyDiscarded,
     })
@@ -73,9 +82,10 @@ describe('ItemRecoveryService', () => {
       expect(mockRepoManager.repo.delete).toHaveBeenCalledWith(documentId)
       expect(mockRepoManager.storage.removeRange).toHaveBeenCalledWith([documentId])
       expect(onLocalCopyDiscarded).toHaveBeenCalledWith(documentId)
-      expect(reconcileItem).toHaveBeenCalledWith(itemId)
+      expect(mockReconciler.reconcile).toHaveBeenCalledWith(itemId, { fetch: true })
+      expect(mockManifestSyncManager.ask).toHaveBeenCalledWith(expect.objectContaining({ mode: 'now', until: 'fetched' }))
       expect(mockRepoManager.storage.removeRange.mock.invocationCallOrder[0])
-        .toBeLessThan(reconcileItem.mock.invocationCallOrder[0])
+        .toBeLessThan(mockOrchestrator.pollNow.mock.invocationCallOrder[0])
       expect(mockRecoveryManager.unquarantine).toHaveBeenCalledWith(itemId)
     })
 
@@ -94,33 +104,6 @@ describe('ItemRecoveryService', () => {
       expect(mockRepoManager.storage.removeRange).not.toHaveBeenCalled()
     })
 
-    it('only fetches the item again when its copy has loaded, such as after an earlier try restored it', async () => {
-      mockDocStore.readLoadedDoc.mockReturnValue({ title: 'restored' })
-
-      await service.replaceFromServer('item-1' as ItemId)
-
-      expect(mockPuller.rewind).not.toHaveBeenCalled()
-      expect(mockRepoManager.storage.removeRange).not.toHaveBeenCalled()
-      expect(reconcileItem).toHaveBeenCalledWith('item-1')
-      expect(mockRecoveryManager.unquarantine).toHaveBeenCalledWith('item-1')
-    })
-
-    it('keeps the item quarantined when the server has no copy to replace it with', async () => {
-      mockDocStore.hasDataInStorage.mockResolvedValueOnce(false)
-
-      await expect(service.replaceFromServer('item-gone' as ItemId)).rejects.toThrow(/could not be downloaded/)
-
-      expect(mockRecoveryManager.unquarantine).not.toHaveBeenCalled()
-    })
-
-    it('keeps the item quarantined when its fetch fails', async () => {
-      reconcileItem.mockResolvedValueOnce(false)
-
-      await expect(service.replaceFromServer('item-1' as ItemId)).rejects.toThrow(/could not be downloaded/)
-
-      expect(mockRecoveryManager.unquarantine).not.toHaveBeenCalled()
-    })
-
     it('resets the base version before it removes the local copy, and removes nothing if that fails', async () => {
       await service.replaceFromServer('item-1' as ItemId)
 
@@ -135,12 +118,54 @@ describe('ItemRecoveryService', () => {
       expect(mockRepoManager.repo.delete).not.toHaveBeenCalled()
     })
 
-    it('keeps the item quarantined while it still waits for the server\'s snapshot', async () => {
+    it('only fetches the item again when its copy has loaded, such as after an earlier try restored it', async () => {
+      mockDocStore.readLoadedDoc.mockReturnValue({ title: 'restored' })
+
+      await service.replaceFromServer('item-1' as ItemId)
+
+      expect(mockPuller.rewind).not.toHaveBeenCalled()
+      expect(mockRepoManager.storage.removeRange).not.toHaveBeenCalled()
+      expect(mockItemSyncState.resetBaseVersion).toHaveBeenCalledWith('item-1')
+      expect(mockReconciler.reconcile).toHaveBeenCalledWith('item-1', { fetch: true })
+      expect(mockRecoveryManager.unquarantine).toHaveBeenCalledWith('item-1')
+    })
+
+    it('keeps the item quarantined when the server has no copy to replace it with', async () => {
+      mockDocStore.hasDataInStorage.mockResolvedValueOnce(false)
+
+      await expect(service.replaceFromServer('item-gone' as ItemId)).rejects.toThrow(/could not be downloaded/)
+
+      expect(mockRecoveryManager.unquarantine).not.toHaveBeenCalled()
+    })
+
+    it('keeps the item quarantined when the poll fails or can\'t run, though a copy is in storage', async () => {
+      mockOrchestrator.pollNow.mockResolvedValueOnce(false)
+
+      await expect(service.replaceFromServer('item-1' as ItemId)).rejects.toThrow(/could not be downloaded/)
+
+      expect(mockRecoveryManager.unquarantine).not.toHaveBeenCalled()
+    })
+
+    it.each([
+      { copy: 'the log restored', loaded: undefined },
+      { copy: 'was left from before', loaded: { title: 'leftover' } },
+    ])('keeps the item quarantined when its copy $copy but the server\'s snapshot didn\'t merge', async ({ loaded }) => {
+      mockDocStore.readLoadedDoc.mockReturnValue(loaded)
       mockItemSyncState.isAwaitingSnapshot.mockReturnValue(true)
 
       await expect(service.replaceFromServer('item-1' as ItemId)).rejects.toThrow(/could not be downloaded/)
 
       expect(mockRecoveryManager.unquarantine).not.toHaveBeenCalled()
+    })
+
+    it('reads every page of the log before it looks for the item', async () => {
+      mockPuller.hasImmediatePendingPulls.mockReturnValueOnce(true)
+
+      await service.replaceFromServer('item-1' as ItemId)
+
+      expect(mockOrchestrator.pollNow).toHaveBeenCalledTimes(2)
+      expect(mockOrchestrator.pollNow.mock.invocationCallOrder[1])
+        .toBeLessThan(mockDocStore.hasDataInStorage.mock.invocationCallOrder[0])
     })
   })
 
@@ -152,6 +177,7 @@ describe('ItemRecoveryService', () => {
       await service.restoreMissing(itemId)
 
       expect(mockPuller.rewind).toHaveBeenCalledTimes(1)
+      expect(mockItemSyncState.resetBaseVersion).toHaveBeenCalledTimes(1)
       expect(mockReconciler.reconcile).toHaveBeenCalledTimes(2)
       expect(mockReconciler.reconcile).toHaveBeenCalledWith(itemId, { fetch: true })
       expect(mockPuller.rewind.mock.invocationCallOrder[0])

@@ -93,7 +93,7 @@ An entry that can't be applied yet (a failed decryption, a missing key, missing 
 - **After a day** (`missingChangesQuarantine`) of missing dependencies or failing to apply, the item is quarantined as `missingChanges`. It stays usable and keeps retrying, and a heal clears the quarantine.
 - **A row that won't decrypt** quarantines its item as `pullDecryption` after `MAX_PULL_RETRIES` (5), and is dropped once the quarantine is recorded. **A row waiting for a key** is never quarantined.
 - **A keyring update** also re-fetches every item quarantined for its server copy (`isServerCopyQuarantine`).
-- **Replace from server** (`replaceFromServer`) rewinds the log, removes the local copy, then waits on a ticket that only its own item's fetch settles, so other items failing to sync can't fail it. If the fetch fails, the item stays quarantined, and this device uploads no snapshot of it until one has merged (see "Held snapshots").
+- **Replace from server** (`replaceFromServer`) rewinds the log, removes the local copy, makes the item's fetch due and polls. See "Replacing an item" below.
 
 ### Rewinding the log
 
@@ -103,6 +103,16 @@ An item whose local copy is gone needs more than its snapshot: the cursor has pa
 - **Both run between polls** (`SyncOrchestrator.runBetweenPolls`). A poll between them could move the cursor past the rows again, and one reading a page would take the rewound cursor for a gap.
 - **This device's own rows are applied,** not skipped as echoes.
 - **An indexed item with no local data** (`restoreMissing`) does the same, once per item a session. Fetching the item reports it missing again, as does every read of one the server has no copy of.
+
+### Replacing an item
+
+Nothing reports back how the item's own fetch went, so `replaceFromServer` works it out from what the polls leave behind. It releases the quarantine only if all of these hold, and otherwise the user can try again:
+
+- **The polls succeeded, up to the end of the log.** One that failed, or never ran because the device is offline, may have restored only part of the item. The item may be on a later page than the first.
+- **The item is in storage.** This alone proves little: the log may have restored the item though its snapshot failed to download, and an earlier try may have left a copy. A fetch that fails for one item doesn't fail the poll.
+- **The server's snapshot has merged, or the server has none.** Before the copy is removed, the item's base version is reset and it's marked as awaiting the server's snapshot. The mark goes only once a snapshot merges or the manifest these polls fetch lacks the item. In the latter case the log's rows are all the server has, and restoring them is a complete replacement.
+
+Other items failing to sync changes none of these. The reset and the mark are stored, so if the snapshot couldn't be fetched, later manifest syncs try again, after a restart too. One that failed to decrypt waits for a newer version, as any quarantined item does. Otherwise the old base version would say the device has a snapshot whose changes went with the copy. `restoreMissing` does the same for the same reason.
 
 ### Poll result contract
 
