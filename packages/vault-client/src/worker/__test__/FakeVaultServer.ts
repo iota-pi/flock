@@ -4,6 +4,7 @@ import type { VaultRouter } from '@vault/server'
 import {
   FetchItemsInputSchema,
   FetchSnapshotsByIdsInputSchema,
+  FRESH_LOG_GAP_MS,
   MAX_ITEM_SIZE_BYTES,
   MAX_LOG_PUSH_BYTES,
   PollLogSchema,
@@ -112,12 +113,16 @@ export class FakeVaultServer implements VaultServerBackend {
       throw TRPCClientError.from(new TypeError('Failed to fetch'))
     }
     const visible = this.rows.filter(row => row.seq > input.after && !this.hiddenSeqs.has(row.seq))
-    return {
-      pushResults,
-      entries: visible.slice(0, PAGE_SIZE),
-      hasMore: visible.length > PAGE_SIZE,
-      serverNow: this.clock(),
+    const entries = visible.slice(0, PAGE_SIZE)
+    const serverNow = this.clock()
+    // A page stops before a missing row that may only not be visible yet
+    const gapIndex = entries.findIndex(({ seq, createdAt }, index) => (
+      seq !== (index === 0 ? input.after : entries[index - 1].seq) + 1 && serverNow - createdAt < FRESH_LOG_GAP_MS
+    ))
+    if (gapIndex !== -1) {
+      return { pushResults, entries: entries.slice(0, gapIndex), hasMore: false, truncated: true, serverNow }
     }
+    return { pushResults, entries, hasMore: visible.length > PAGE_SIZE, serverNow }
   }
 
   putSnapshots(rawInput: Inputs['items']['putSnapshots']): Outputs['items']['putSnapshots'] {

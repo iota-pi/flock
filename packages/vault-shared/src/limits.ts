@@ -9,11 +9,6 @@ export const MAX_ITEM_SIZE_KB = 350
 export const MAX_ITEM_SIZE_BYTES = MAX_ITEM_SIZE_KB * 1024
 
 /**
- * Alias for MAX_ITEM_SIZE_BYTES.
- */
-export const MAX_ITEM_SIZE = MAX_ITEM_SIZE_BYTES
-
-/**
  * Maximum content size in kilobytes before recreation is rejected.
  */
 export const MAX_ITEM_CONTENT_KB = 300
@@ -62,6 +57,13 @@ export const MAX_FETCH_RESPONSE_CHARS = 4 * 1024 * 1024
  * How many days a row stays in an account's sync log.
  */
 export const SYNC_LOG_TTL_DAYS = 30
+
+/**
+ * How old the row after a gap in the log must be before its missing rows count as gone. While it's
+ * younger, they may belong to a transaction that isn't fully visible yet, so the server ends the page
+ * before them.
+ */
+export const FRESH_LOG_GAP_MS = 60_000
 
 /**
  * Longest account ID the server accepts. The longest real ones are the first accounts' UUIDs, at

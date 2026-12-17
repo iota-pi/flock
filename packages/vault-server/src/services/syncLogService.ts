@@ -1,6 +1,6 @@
 import type { z } from 'zod'
-import type { PollLogSchema, SyncLogEntry } from '@vault/shared'
-import type { LogPushResult, VaultDriver } from '../drivers/vaultDriver'
+import type { PollLogSchema } from '@vault/shared'
+import type { LogPushResult, SyncLogPage, VaultDriver } from '../drivers/vaultDriver'
 import type { AccountQuotas } from '../quotas'
 
 export type PollLogInput = z.infer<typeof PollLogSchema>
@@ -8,10 +8,8 @@ export type PollLogInput = z.infer<typeof PollLogSchema>
 /** The driver methods the sync service uses */
 export type SyncRepository = Pick<VaultDriver, 'appendLog' | 'readLog'>
 
-export interface PollLogResult {
+export interface PollLogResult extends SyncLogPage {
   pushResults: LogPushResult[]
-  entries: SyncLogEntry[]
-  hasMore: boolean
   /** The server's clock, read after the log, so a client can tell how old a row is */
   serverNow: number
 }
@@ -30,6 +28,6 @@ export async function pollLog(
   const pushResults = input.push.length > 0
     ? await vault.appendLog({ account: input.account, messages: input.push, maxBytesPerDay: logBytesPerDay })
     : []
-  const { entries, hasMore } = await vault.readLog({ account: input.account, after: input.after })
-  return { pushResults, entries, hasMore, serverNow: Date.now() }
+  const page = await vault.readLog({ account: input.account, after: input.after })
+  return { pushResults, ...page, serverNow: Date.now() }
 }

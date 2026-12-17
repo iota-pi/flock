@@ -1,6 +1,7 @@
 import { GetCommand, QueryCommand, TransactWriteCommand } from '@aws-sdk/lib-dynamodb'
 import {
   backOff,
+  FRESH_LOG_GAP_MS,
   MAX_LOG_PUSH_BYTES,
   MAX_LOG_PUSH_ROWS,
   SYNC_LOG_TTL_DAYS,
@@ -21,6 +22,9 @@ const SYNC_LOG_TTL_SECONDS = SYNC_LOG_TTL_DAYS * 24 * 60 * 60
 
 export const MAX_APPEND_ATTEMPTS = 8
 const APPEND_BACKOFF: BackoffOptions = { baseMs: 25, maxMs: 1000, jitterMs: 50 }
+
+/** How long to let a transaction finish becoming visible before reading a gap again */
+const GAP_REREAD_BACKOFF: BackoffOptions = { baseMs: 50, maxMs: 50, jitterMs: 25 }
 
 const DAY_MS = 24 * 60 * 60 * 1000
 
@@ -116,7 +120,31 @@ export async function appendLog(context: DynamoContext, input: AppendLogInput): 
   }
 }
 
-export async function readLog(
+/**
+ * Reads a page of the log. A `Query` can show some rows of a transaction before the others, so a page
+ * with a fresh gap is read again, and ends before the gap if it's still there.
+ */
+export async function readLog(context: DynamoContext, input: ReadLogInput): Promise<SyncLogPage> {
+  const page = await queryLog(context, input)
+  if (findFreshGap(page.entries, input.after) === -1) return page
+
+  await backOff(0, GAP_REREAD_BACKOFF)
+  const reread = await queryLog(context, input)
+  const gapIndex = findFreshGap(reread.entries, input.after)
+  if (gapIndex === -1) return reread
+  return { entries: reread.entries.slice(0, gapIndex), hasMore: false, truncated: true }
+}
+
+/** The index of the first row that follows a missing seq and is under `FRESH_LOG_GAP_MS` old, or -1 */
+function findFreshGap(entries: SyncLogEntry[], after: number): number {
+  const now = Date.now()
+  return entries.findIndex(({ seq, createdAt }, index) => {
+    const previousSeq = index === 0 ? after : entries[index - 1].seq
+    return seq !== previousSeq + 1 && now - createdAt < FRESH_LOG_GAP_MS
+  })
+}
+
+async function queryLog(
   { client, tables, syncLogPageSize }: DynamoContext,
   input: ReadLogInput,
 ): Promise<SyncLogPage> {
