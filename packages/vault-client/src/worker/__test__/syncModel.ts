@@ -433,7 +433,7 @@ export class ReplaceWithFailedFetch extends DeviceCommand {
     if (!snapshot || !await isHeldByServer(world, device, itemId)) return
     const before = Automerge.getHeads(snapshot)
     const heads = (await device.heads(itemId))!
-    world.clockOffset += SYNC_TIMEOUTS.gapWait
+    world.clockOffset += FRESH_LOG_GAP_MS
     world.server.loseNextResponse = false
     await device.restart()
     markStored(model, this.device)
