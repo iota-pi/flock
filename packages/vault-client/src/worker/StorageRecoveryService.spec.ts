@@ -11,7 +11,6 @@ describe('StorageRecoveryService', () => {
   let mockSnapshotPusher: any
   let mockItemSyncState: any
   let mockMetadataStore: any
-  let mockOrchestrator: any
   let session: SyncSessionState
   let service: StorageRecoveryService
 
@@ -28,15 +27,12 @@ describe('StorageRecoveryService', () => {
       listDirty: vi.fn().mockReturnValue(['item-1' as ItemId, 'item-2' as ItemId]),
     }
     mockSnapshotPusher = {
-      flushPendingSnapshots: vi.fn().mockResolvedValue({ persisted: 1, total: 1 }),
+      flushPendingSnapshots: vi.fn().mockResolvedValue(undefined),
     }
     mockMetadataStore = {
       testStorageAvailable: vi.fn().mockResolvedValue(undefined),
     }
     session = new SyncSessionState()
-    mockOrchestrator = {
-      flush: vi.fn(),
-    }
 
     service = new StorageRecoveryService({
       session,
@@ -46,7 +42,6 @@ describe('StorageRecoveryService', () => {
       itemSyncState: mockItemSyncState,
       snapshotPusher: mockSnapshotPusher,
       metadataStore: mockMetadataStore,
-      orchestrator: mockOrchestrator,
     })
   })
 
@@ -98,7 +93,6 @@ describe('StorageRecoveryService', () => {
 
       expect(mockItemSyncState.save).toHaveBeenCalled()
       expect(mockSnapshotPusher.flushPendingSnapshots).toHaveBeenCalled()
-      expect(mockOrchestrator.flush).toHaveBeenCalled()
 
       expect(resetSpy).toHaveBeenCalledTimes(1)
       expect(emitSpy).toHaveBeenCalledWith({ type: 'quotaResolved' })
@@ -188,14 +182,13 @@ describe('StorageRecoveryService', () => {
       expect(result.error).toBe('Database corrupted')
     })
 
-    it('does not flush snapshots if orchestrator is offline', async () => {
+    it('does not flush snapshots while offline', async () => {
       session.setOnline(false)
 
       const result = await service.retrySave()
 
       expect(result.success).toBe(true)
       expect(mockSnapshotPusher.flushPendingSnapshots).not.toHaveBeenCalled()
-      expect(mockOrchestrator.flush).not.toHaveBeenCalled()
     })
   })
 })

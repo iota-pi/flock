@@ -11,7 +11,6 @@ import { SYNC_LOG_STORES } from '../shared/syncLogStorage'
 import { GAP_HEAL_DELAYS, SYNC_TIMEOUTS } from '../shared/syncConfig'
 import {
   isServerCopyQuarantine,
-  MAX_MANUAL_RECOVERY_LIMIT,
   type ManualRecoveryKind,
 } from '../shared/manualRecoveryStore'
 import { classifySyncError } from '../utils/errorClassifier'
@@ -107,7 +106,10 @@ export class ItemReconciler {
 
   constructor(private readonly deps: ItemReconcilerDeps) {}
 
-  /** Picks up the items that parked entries were left for */
+  /**
+   * Picks up the items that parked entries were left for. It reports whether there are any either way,
+   * which gives a starting session its first status (`SyncStatusManager`).
+   */
   async load(): Promise<void> {
     const parked = await this.deps.db.getAll<ParkedEntry>(SYNC_LOG_STORES.parked)
     for (const entry of parked) {
@@ -211,7 +213,7 @@ export class ItemReconciler {
   /** Makes the items quarantined for their server copy due for a fetch, once a keyring update asked */
   private async scheduleQuarantineRetry(): Promise<void> {
     if (!this.isQuarantineRetryDue) return
-    const entries = await this.deps.recoveryManager.listRecoveryItems({ limit: MAX_MANUAL_RECOVERY_LIMIT })
+    const entries = await this.deps.recoveryManager.listRecoveryItems()
     this.isQuarantineRetryDue = false
     for (const entry of entries) {
       if (isServerCopyQuarantine(entry)) this.schedule(entry.itemId, true)

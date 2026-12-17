@@ -148,7 +148,7 @@ function DataRecoveryDialog({ onClose, open }: Props) {
                     disabled={busy}
                     sx={{ ml: 'auto' }}
                     onClick={() => {
-                      void handleDismissRecoveryItem(item.id)
+                      void handleDismissRecoveryItem(item.itemId)
                     }}
                   >
                     Dismiss

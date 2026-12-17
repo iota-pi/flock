@@ -1,5 +1,4 @@
 import { deleteStoredSessionToken } from '../shared/workerAuthStore'
-import { clearManualRecoveryEntries } from '../shared/manualRecoveryStore'
 import {
   createAccount,
   getSecurityParams,
@@ -17,8 +16,6 @@ import {
 import type { KdfParams } from './kdf'
 import { broadcastVaultEvent } from './vaultEvents'
 import { retryTransientFailures } from './requestRetry'
-import { clearSyncLogStorage } from '../shared/syncLogStorage'
-import { clearWriteAheadLog } from '../shared/writeAheadLogStorage'
 import { clearBiometricData, hasBiometricData } from './biometricStore'
 import { CURRENT_SALT_VERSION, getDefaultKdf, isRateLimitedError } from '@vault/shared'
 import { Keyring } from './Keyring'
@@ -325,14 +322,11 @@ export async function storeVault(account: string, activeVersionOverride?: string
 }
 
 /**
- * Removes every trace of the vault from this device: keys, the session, cached keyring, device
- * token, biometric unlock data and stored metadata, plus the account's sync log stores, any WAL an
- * older build left, manual recovery entries and any interrupted re-encryption marker. Shut the sync
- * worker down (clearing its local data) before calling this.
- */
-/**
- * Forgets the account's keys, session and local stores on this device. Tries every step even when
- * one fails (so the keyring cache is always cleared), then rethrows the first failure.
+ * Forgets the account's keys on this device: the keys in memory, the session, cached keyring, device
+ * token, biometric unlock data, stored metadata and any interrupted re-encryption marker. The synced
+ * data isn't included: shut the sync worker down with `clearLocalData` first, which clears it (rule 5).
+ * Tries every step even when one fails (so the keyring cache is always cleared), then rethrows the
+ * first failure.
  */
 export async function clearVaultDeviceData(account?: string) {
   let firstError: unknown = null
@@ -344,9 +338,6 @@ export async function clearVaultDeviceData(account?: string) {
     }
   }
   if (account) {
-    await attempt(() => clearSyncLogStorage(account))
-    await attempt(() => clearWriteAheadLog(account))
-    await attempt(() => clearManualRecoveryEntries(account))
     await attempt(() => clearPendingReencryption(account))
   }
   await attempt(clearKeyData)

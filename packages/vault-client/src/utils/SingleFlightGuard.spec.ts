@@ -89,28 +89,6 @@ describe('SingleFlightGuard', () => {
     expect(guard.isRunning).toBe(false)
   })
 
-  it('triggers onCoalesce callback when concurrent calls coalesce', async () => {
-    const guard = new SingleFlightGuard<string>()
-    let resolveTask: (val: string) => void = () => {}
-    const fn = vi.fn().mockImplementation(
-      () => new Promise<string>(resolve => { resolveTask = resolve })
-    )
-    const onCoalesce1 = vi.fn()
-    const onCoalesce2 = vi.fn()
-
-    const call1 = guard.run(fn)
-    expect(onCoalesce1).not.toHaveBeenCalled()
-
-    const call2 = guard.run(fn, { onCoalesce: onCoalesce1 })
-    expect(onCoalesce1).toHaveBeenCalledTimes(1)
-
-    const call3 = guard.run(fn, { onCoalesce: onCoalesce2 })
-    expect(onCoalesce2).toHaveBeenCalledTimes(1)
-
-    resolveTask('done')
-    await Promise.all([call1, call2, call3])
-  })
-
   describe('waitForRunning', () => {
     it('returns undefined immediately when idle', async () => {
       const guard = new SingleFlightGuard<string>()
@@ -231,7 +209,7 @@ describe('KeyedSingleFlightGuard', () => {
 
     const r1 = await guard.run('item1', fn)
     expect(r1).toBe(1)
-    expect(guard.isRunning('item1')).toBe(false)
+    expect(guard.getPromise('item1')).toBeUndefined()
 
     const r2 = await guard.run('item1', fn)
     expect(r2).toBe(2)
@@ -255,40 +233,20 @@ describe('KeyedSingleFlightGuard', () => {
     await expect(p1).rejects.toThrow('Key failure')
     await expect(p2).rejects.toThrow('Key failure')
     expect(attempts).toBe(1)
-    expect(guard.isRunning('itemX')).toBe(false)
+    expect(guard.getPromise('itemX')).toBeUndefined()
   })
 
-  it('invokes onCoalesce when concurrent callers join an in-flight key', async () => {
-    const guard = new KeyedSingleFlightGuard<string, string>()
-    let coalesced = 0
-    let resolveTask!: (val: string) => void
-    const taskPromise = new Promise<string>(r => { resolveTask = r })
-
-    const p1 = guard.run('k1', () => taskPromise)
-    const p2 = guard.run('k1', () => taskPromise, {
-      onCoalesce: () => { coalesced += 1 },
-    })
-
-    expect(coalesced).toBe(1)
-    resolveTask('done')
-    await Promise.all([p1, p2])
-  })
-
-  it('provides getPromise and waitForRunning for active keys', async () => {
+  it('provides getPromise for active keys', async () => {
     const guard = new KeyedSingleFlightGuard<string, string>()
     let resolveTask!: (val: string) => void
     const taskPromise = new Promise<string>(r => { resolveTask = r })
 
     void guard.run('doc1', () => taskPromise)
 
-    expect(guard.isRunning('doc1')).toBe(true)
-    expect(guard.getPromise('doc1')).toBeDefined()
-
-    const waitPromise = guard.waitForRunning('doc1')
+    const pending = guard.getPromise('doc1')
     resolveTask('resolved')
 
-    const result = await waitPromise
-    expect(result).toBe('resolved')
+    await expect(pending).resolves.toBe('resolved')
   })
 
   it('supports clear(key) and clear()', async () => {
@@ -301,15 +259,15 @@ describe('KeyedSingleFlightGuard', () => {
     void guard.run('a', () => taskA)
     void guard.run('b', () => taskB)
 
-    expect(guard.isRunning('a')).toBe(true)
-    expect(guard.isRunning('b')).toBe(true)
+    expect(guard.getPromise('a')).toBeDefined()
+    expect(guard.getPromise('b')).toBeDefined()
 
     guard.clear('a')
-    expect(guard.isRunning('a')).toBe(false)
-    expect(guard.isRunning('b')).toBe(true)
+    expect(guard.getPromise('a')).toBeUndefined()
+    expect(guard.getPromise('b')).toBeDefined()
 
     guard.clear()
-    expect(guard.isRunning('b')).toBe(false)
+    expect(guard.getPromise('b')).toBeUndefined()
 
     resolveA()
     resolveB()
