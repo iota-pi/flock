@@ -25,8 +25,8 @@ export interface ItemRecoveryServiceDeps {
   reconciler: Pick<ItemReconciler, 'reconcile'>
   orchestrator: Pick<SyncOrchestrator, 'pollNow' | 'runBetweenPolls'>
   puller: Pick<SyncLogPuller, 'rewind' | 'hasImmediatePendingPulls'>
-  itemSyncState: Pick<ItemSyncState, 'getBaseVersion' | 'resetBaseVersion'>
-  manifestSyncManager: Pick<ManifestSyncManager, 'ask' | 'isMissingFromServer'>
+  itemSyncState: Pick<ItemSyncState, 'isAwaitingSnapshot' | 'resetBaseVersion'>
+  manifestSyncManager: Pick<ManifestSyncManager, 'ask'>
   itemOperations: ItemOperations
   /** Called once an unreadable document's local copy has been removed, so it's no longer reported unreadable */
   onLocalCopyDiscarded: (documentId: DocumentId) => void
@@ -56,9 +56,10 @@ export class ItemRecoveryService {
       // only fetched again: the Repo skips storing a deleted doc that comes back with the same heads.
       const loaded = docStore.readLoadedDoc(itemId)
       const isReadable = loaded !== undefined && Object.keys(loaded).length > 0
-      // Saved first, so a crash can't leave the copy gone and the cursor past the rows that restore it
+      // Both saved first. A crash then can't leave the copy gone and the cursor past the rows that restore
+      // it, nor let what those rows restore replace a server snapshot that holds more.
       if (!isReadable) await puller.rewind()
-      // Even for a copy that stays, so that a base version afterwards shows a snapshot merged since
+      // Even for a copy that stays, so that the mark shows whether a snapshot has merged since
       await itemSyncState.resetBaseVersion(itemId)
       if (!isReadable) {
         this.rewoundFor.add(itemId)
@@ -71,7 +72,7 @@ export class ItemRecoveryService {
       // Fetched on its own too, as manifest sync may skip a quarantined item. The hydrator merges into
       // whatever has arrived by then rather than replace it (rule 2).
       reconciler.reconcile(itemId, { fetch: true })
-      // So that `isMissingFromServer` knows of every snapshot the server has by now
+      // Its manifest shows whether the server has a snapshot to wait for at all
       manifestSyncManager.ask({ mode: 'now', until: 'fetched', purpose: 'Replacing an item' })
     })
 
@@ -90,15 +91,14 @@ export class ItemRecoveryService {
   }
 
   /**
-   * Whether this device stores the item with all the server has of it, once its base version was reset
-   * and the log read. Being in storage isn't enough: the log may have restored the item, or an earlier
-   * try left it there, while its snapshot failed to download. So a snapshot must have merged since,
-   * or the server have none, and then the log's rows are all it has.
+   * Whether this device stores the item with all the server has of it, once it was marked as awaiting
+   * the server's snapshot and the log read. Being in storage isn't enough: the log may have restored
+   * the item, or an earlier try left it there, while its snapshot failed to download. So a snapshot
+   * must have merged since, or the server have none, and then the log's rows are all it has.
    */
   private async hasServerCopy(itemId: ItemId): Promise<boolean> {
-    const { docStore, itemSyncState, manifestSyncManager } = this.deps
-    if (!await docStore.hasDataInStorage(itemId)) return false
-    return itemSyncState.getBaseVersion(itemId) > 0 || manifestSyncManager.isMissingFromServer(itemId)
+    const { docStore, itemSyncState } = this.deps
+    return !itemSyncState.isAwaitingSnapshot(itemId) && await docStore.hasDataInStorage(itemId)
   }
 
   /**
@@ -128,7 +128,8 @@ export class ItemRecoveryService {
    * Releases a quarantined item, pushes its snapshot again and fetches the server's. The fetch is a
    * merge, so it's harmless where the server's copy was never the problem; where it was (a snapshot
    * that didn't decrypt or hydrate), a fetch that fails again quarantines the item again. The push is
-   * due now and the reconciler asks for the poll that runs both.
+   * due now and the reconciler asks for the poll that runs both. An item awaiting the server's snapshot
+   * still waits: a retry never lets its upload replace one that won't merge.
    */
   async retryRecoveryItem(itemId: ItemId): Promise<void> {
     const { recoveryManager, snapshotSchedule, snapshotPusher, reconciler } = this.deps

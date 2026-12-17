@@ -81,8 +81,9 @@ export interface SnapshotPusherOptions {
 }
 
 /**
- * Whether an item goes in the push. `skip` leaves it out (it's no longer dirty, or it's oversized and
- * quarantined); `fail` also marks the push failed, so whatever it left dirty is retried.
+ * Whether an item goes in the push. `skip` leaves it out (it's no longer dirty, it's oversized and
+ * quarantined, or it waits for the server's snapshot and stays dirty); `fail` also marks the push
+ * failed, so whatever it left dirty is retried.
  */
 type ItemPreparationResult =
   | { type: 'ready'; item: UploadableSnapshot; size: number }
@@ -329,6 +330,12 @@ export class SnapshotPusher {
 
     // The build bounds its document lookup, so an unreadable document fails here rather than wedging the push
     const buildResult = await buildAfterPush(this.deps.builder, this.deps.pushToLog, itemId, signal)
+
+    // Not a failure, which would make every dirty item due at each poll while this one waits. It stays
+    // dirty, so it goes up once the server's snapshot has merged (`ItemSyncState.stopAwaitingSnapshots`).
+    if (buildResult.type === 'held') {
+      return { type: 'skip' }
+    }
 
     if (buildResult.type === 'not-ready' || buildResult.type === 'deferred') {
       return { type: 'fail' }

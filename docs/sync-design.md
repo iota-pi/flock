@@ -85,7 +85,7 @@ An entry that can't be applied yet (a failed decryption, a missing key, missing 
 
 ### Rewinding the log
 
-An item whose local copy is gone needs more than its snapshot: the cursor has passed rows whose changes may be in no snapshot yet. So `SyncLogPuller.rewind` takes the device back to a new device's position (cursor 0, no finished pull). Catch-up then runs as usual: a manifest sync, then every row still in the log, with snapshot uploads held until the manifest sync has run. Applying a row twice changes nothing.
+An item whose local copy is gone needs more than its snapshot: the cursor has passed rows whose changes may be in no snapshot yet. So `SyncLogPuller.rewind` takes the device back to a new device's position (cursor 0, no finished pull). Catch-up then runs as usual: a manifest sync, then every row still in the log, with snapshot uploads held until the manifest sync has run (and the item's own for longer: see "Held snapshots"). Applying a row twice changes nothing.
 
 - **The rewind is saved before the copy is removed,** so a crash can't leave the copy gone and the cursor past its rows. If it can't be saved, nothing is removed.
 - **Both run between polls** (`SyncOrchestrator.runBetweenPolls`). A poll between them could move the cursor past the rows again, and one reading a page would take the rewound cursor for a gap.
@@ -98,9 +98,9 @@ Nothing reports back how the item's own fetch went, so `replaceFromServer` works
 
 - **The polls succeeded, up to the end of the log.** One that failed, or never ran because the device is offline, may have restored only part of the item. The item may be on a later page than the first.
 - **The item is in storage.** This alone proves little: the log may have restored the item though its snapshot failed to download, and an earlier try may have left a copy. A fetch that fails for one item doesn't fail the poll.
-- **The server's snapshot has merged, or the server has none.** The item's base version is reset before the copy is removed, so one above 0 afterwards shows that a snapshot has merged since (or that this device uploaded one, which the server then holds). If it's still 0, the manifest these polls fetched has to lack the item. Then the log's rows are all the server has, and restoring them is a complete replacement.
+- **The server's snapshot has merged, or the server has none.** Before the copy is removed, the item's base version is reset and it's marked as awaiting the server's snapshot. The mark goes only once a snapshot merges or the manifest these polls fetch lacks the item. In the latter case the log's rows are all the server has, and restoring them is a complete replacement.
 
-Other items failing to sync changes none of these. The reset is stored, so if the snapshot couldn't be fetched, later manifest syncs try again, after a restart too. One that failed to decrypt waits for a newer version, as any quarantined item does. Otherwise the old base version would say the device has a snapshot whose changes went with the copy. `restoreMissing` resets it for the same reason.
+Other items failing to sync changes none of these. The reset and the mark are stored, so if the snapshot couldn't be fetched, later manifest syncs try again, after a restart too. One that failed to decrypt waits for a newer version, as any quarantined item does. Otherwise the old base version would say the device has a snapshot whose changes went with the copy. `restoreMissing` does the same for the same reason.
 
 ### Poll result contract
 
@@ -159,7 +159,26 @@ Don't add a recheck by the later writer: an earlier one needed a store, a log-he
 - Overwriting a snapshot never touches any client's local doc, and hydration merges rather than replaces: merge(A+B, A) = A+B.
 - Every edit reaches the log before any snapshot holds it (S1), and S2 catches up a snapshot that replaced another device's.
 
+The exception is a snapshot this device knows it may lack something of (see "Held snapshots"). Both reasons above assume that the uploading device either holds what it overwrites or will see a newer version and heal it, and that whoever made a change still holds it.
+
 OCC would be harmful. A blind relay can't resolve conflicts, so concurrent or offline flushes would churn on retries and eventually quarantine healthy items. OCC is reserved for centralized, non-CRDT state such as `keyringVersion` during key rotation.
+
+### Held snapshots
+
+The log can restore an item without a change that only the server's snapshot holds: one too large for a row, or one whose row is gone. If the item's fetch then fails on its own (the server refuses it, or it won't decrypt), the poll goes on, and an upload would replace that snapshot with less. If no other device that has the change comes back, it's lost for good. S2 can't help, because nothing here shows that anything is missing.
+
+So an item whose local copy is being replaced or restored gets an `awaitingSnapshot` mark in its sync record, in the same write that resets its base version, before the copy goes. While it's set, `SnapshotBuilder` returns `held` and no snapshot of the item goes up.
+
+- **It ends** when a snapshot merges, when the doc turns out to hold the snapshot's heads already, when the item is deleted, or when a manifest fetched since lacks the item. All but the last go through `importBaseVersions`. Retrying the item never ends it.
+- **The item stays dirty,** but holding it isn't a failure: that would make every dirty item due at each poll. It goes up after the snapshot merges.
+- **Log pushes carry on,** including those S1 asks for, so other devices get its edits. The check comes after S1's.
+- **Manifest sync treats its base version as 0,** whatever the record says, so it always fetches the snapshot or finds it covered. An older build ignores the mark but keeps it, and may upload and raise the base version.
+- **Deletes aren't held.** They're terminal and the server keeps no content with them, and manifest sync never fetches the snapshot of an item deleted here, so the hold would never end.
+- **It isn't quarantined as oversized while held.** Recreating it then would copy an item that lacks the change and delete the one that has it.
+- **A rewrite reports it as failed.** It stays dirty, so it's rewritten after it merges.
+- **The mark has a tick,** so a frozen tab that merged a snapshot can't clear one the new tab has set since.
+
+**Known limit:** a snapshot that never decrypts is never replaced by this device. The item stays quarantined, and its edits are only in the log, until another device uploads a newer snapshot. Rows expire after 30 days, so edits made meanwhile could then be missing from a new device.
 
 ### Rewrites
 
@@ -291,14 +310,14 @@ Items that can't be synced are quarantined in `manualRecoveryStore` and shown to
 - **"Use here"** (`SyncBridge.takeOverHere`) reloads the keyring from storage first, since a displaced tab heard no `KEY_ROTATED` or `PASSWORD_CHANGED`. If the cache no longer opens, the password changed and the vault locks.
 - **The migration app** takes over like any tab.
 - **Without Web Locks** every tab runs its engine, since a single tab is assumed.
-- **A frozen background tab is the only overlap.** It can't handle the stolen lock until it thaws, and may write briefly before it does. So keep what tolerates that: item records save per field, base versions only rise (or are reset, to fetch a snapshot again), the cursor only moves back to read rows again, and index writes start from the stored index.
+- **A frozen background tab is the only overlap.** It can't handle the stolen lock until it thaws, and may write briefly before it does. So keep what tolerates that: item records save per field, base versions only rise (or are reset, to fetch a snapshot again), pending and awaiting marks clear only at the tick the tab knows, the cursor only moves back to read rows again, and index writes start from the stored index.
 
 ## Local storage layout
 
 [local-encryption.md](local-encryption.md) covers which stores are sealed, and how. All names come from `VaultStorageNames`; renaming one orphans its data.
 
 - **Automerge docs:** `VaultIndexedDBStorageAdapter`.
-- **Sync log database** (`SyncLogDatabase`): parked entries, and each item's sync record (`items`: server heads, base version, `dirty`, `snapshotOnly`, `pulledAt` and the pending mark). Once closed it rejects every request rather than reopening, which would recreate it after a data clear. New databases don't create the reserved `outbox`, `first-start` and `unconfirmed-pulls` stores, but older ones may have them.
+- **Sync log database** (`SyncLogDatabase`): parked entries, and each item's sync record (`items`: server heads, base version, `dirty`, `snapshotOnly`, `pulledAt`, and the awaiting and pending marks). Once closed it rejects every request rather than reopening, which would recreate it after a data clear. New databases don't create the reserved `outbox`, `first-start` and `unconfirmed-pulls` stores, but older ones may have them.
 - **Item sync records** (`ItemSyncState`) are loaded once at start and saved by one debounced save, which writes only the fields this session changed, so a frozen tab's late save can't clobber the rest. Base versions only rise (rule 8), except when an item's local copy is replaced (`resetBaseVersion`).
 - **The item index** (`AutomergeIndexManager`: live item IDs, tombstones, local metadata and the manifest sync time) is one sealed value, read once and answered from memory. Every write starts from the stored index, under the index Web Lock. Writes that would change nothing are skipped, and a skip never undoes a tombstone.
 - **Sync metadata:** one database per account (`SYNC_METADATA_KEYS` lists its keys). Stores read only the current layout.

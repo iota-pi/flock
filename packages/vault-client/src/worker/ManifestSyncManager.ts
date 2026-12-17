@@ -54,6 +54,8 @@ export interface ManifestSyncManagerDeps {
     | 'confirmPulledChanges'
     | 'dirtyCount'
     | 'isDirty'
+    | 'listAwaitingSnapshot'
+    | 'stopAwaitingSnapshots'
     | 'listDirty'
   >
   /** Fetches the manifest on every sync, rather than at most every `manifestSyncMinGap` on a device that has items */
@@ -168,8 +170,6 @@ export class ManifestSyncManager {
   private lastCleanAt: number | undefined
   /** When a sync last fetched the manifest, clean or not, so one with item failures retries hourly */
   private lastAttemptAt = 0
-  /** The items in the last manifest fetched this session, or null before one has been */
-  private serverItemIds: ReadonlySet<ItemId> | null = null
   /** The items the last manifest sync found with a headless snapshot, or null before one has run */
   private headlessUploads: Set<ItemId> | null = null
 
@@ -238,14 +238,6 @@ export class ManifestSyncManager {
     return result
   }
 
-  /**
-   * Whether the server had no copy of the item, not even a deleted one, when this session last fetched
-   * the manifest. False until it has fetched one, since it can't say.
-   */
-  isMissingFromServer(itemId: ItemId): boolean {
-    return this.serverItemIds !== null && !this.serverItemIds.has(itemId)
-  }
-
   private shouldSkipSync(mode: ManifestMode, hasKnownItems: boolean, timeSinceLastSync: number): boolean {
     if (this.deps.fetchManifestEverySync) return false
     return mode === 'due' && hasKnownItems && timeSinceLastSync < MANIFEST_SYNC_MIN_GAP_MS
@@ -256,7 +248,6 @@ export class ManifestSyncManager {
     checkAlive(signal, this.isAlive)
     const manifestResponse = await this.deps.apiClient.fetchManifest({ account: this.deps.accountId }, { signal })
     this.lastAttemptAt = Date.now()
-    this.serverItemIds = new Set(manifestResponse.manifest.map(entry => entry.itemId))
     return manifestResponse.manifest
   }
 
@@ -280,12 +271,27 @@ export class ManifestSyncManager {
     return { tombstoneItemIds, quarantinedMap, localVersionsMap }
   }
 
-  /** Each item's base version, and whether it's queued for a snapshot */
+  /** Items waiting for a snapshot the server turns out not to have, not even a deleted one, stop waiting */
+  private async releaseItemsMissingFromServer(manifest: ManifestEntry[]): Promise<void> {
+    const { itemSyncState } = this.deps
+    const awaiting = itemSyncState.listAwaitingSnapshot()
+    if (awaiting.length === 0) return
+    const serverItemIds = new Set(manifest.map(entry => entry.itemId))
+    await itemSyncState.stopAwaitingSnapshots(awaiting.filter(itemId => !serverItemIds.has(itemId)))
+  }
+
+  /**
+   * Each item's base version, and whether it's queued for a snapshot. One awaiting the server's counts
+   * as having none, whatever its record says, so that snapshot is fetched or found in the doc.
+   */
   private listLocalVersions(): Map<ItemId, { baseVersion: number; isDirty: boolean }> {
     const { itemSyncState } = this.deps
     const result = new Map<ItemId, { baseVersion: number; isDirty: boolean }>()
     for (const [itemId, baseVersion] of itemSyncState.listBaseVersions()) {
       result.set(itemId, { baseVersion, isDirty: itemSyncState.isDirty(itemId) })
+    }
+    for (const itemId of itemSyncState.listAwaitingSnapshot()) {
+      result.set(itemId, { baseVersion: 0, isDirty: itemSyncState.isDirty(itemId) })
     }
     for (const itemId of itemSyncState.listDirty()) {
       if (!result.has(itemId)) result.set(itemId, { baseVersion: 0, isDirty: true })
@@ -353,6 +359,8 @@ export class ManifestSyncManager {
     checkAlive(signal, this.isAlive)
 
     const manifest = await this.fetchRemoteManifest(signal)
+    checkAlive(signal, this.isAlive)
+    await this.releaseItemsMissingFromServer(manifest)
     checkAlive(signal, this.isAlive)
 
     const localState = await this.collectLocalSyncState(signal)
