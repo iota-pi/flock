@@ -13,10 +13,12 @@ import type { ItemSyncState } from './ItemSyncState'
 const log = createLogger('SnapshotBuilder')
 
 export type BuildSnapshotResult =
+  /** The server's snapshot may hold what the doc lacks, so it has to merge first (`ItemSyncState.isAwaitingSnapshot`) */
+  | { type: 'held' }
   | { type: 'success'; snapshot: VaultSnapshotInput; heads?: string[] }
   | { type: 'not-ready' }
   /** The item can't have a snapshot yet: its changes must reach the log first */
-  | { type: 'deferred'; reason: 'unpushed' }
+  | { type: 'deferred' }
   | { type: 'error'; reason?: string }
 
 /**
@@ -55,7 +57,7 @@ export async function buildAfterPush(
   signal: AbortSignal,
 ): Promise<BuildSnapshotResult> {
   const result = await builder.build(itemId, { signal })
-  if (result.type !== 'deferred' || result.reason !== 'unpushed') return result
+  if (result.type !== 'deferred') return result
   await pushToLog([itemId], signal)
   return builder.build(itemId, { signal })
 }
@@ -68,7 +70,7 @@ export class SnapshotBuilder {
     private readonly keys: KeyProvider,
     private readonly codec: DocCodec,
     /** Snapshot coverage (S1), so a snapshot only holds what the log has, and the server's version */
-    private readonly syncState: Pick<ItemSyncState, 'isCovered' | 'getBaseVersion'>,
+    private readonly syncState: Pick<ItemSyncState, 'isCovered' | 'getBaseVersion' | 'isAwaitingSnapshot'>,
   ) {}
 
   /** Reports failures as results; only an abort of `signal` throws */
@@ -122,7 +124,13 @@ export class SnapshotBuilder {
 
     // In the same synchronous section as the save, so the snapshot holds exactly what was checked
     if (!this.syncState.isCovered(itemId, doc)) {
-      return { type: 'deferred', reason: 'unpushed' }
+      return { type: 'deferred' }
+    }
+
+    // After the coverage check, so its changes still reach the log. A delete goes up: it's terminal and
+    // the server keeps no content with it, and manifest sync would never fetch a deleted item's snapshot.
+    if (!itemSnapshot.deleted && this.syncState.isAwaitingSnapshot(itemId)) {
+      return { type: 'held' }
     }
 
     const heads = Automerge.getHeads(doc)

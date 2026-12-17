@@ -1,4 +1,3 @@
-import { DEFAULT_RETRY_DELAYS } from '../utils/RetryStrategy'
 import { SYNC_TIMEOUTS } from '../shared/syncConfig'
 
 /**
@@ -71,7 +70,7 @@ export interface LifecycleTransition {
 
 /** Failed starts retried before giving up, each after the next of `INIT_RETRY_DELAYS` */
 export const MAX_INIT_RETRIES = 5
-export const INIT_RETRY_DELAYS: readonly number[] = DEFAULT_RETRY_DELAYS
+export const INIT_RETRY_DELAYS: readonly number[] = [2000, 5000, 10000, 30000, 60000]
 
 export const INITIAL_LIFECYCLE_STATE: LifecycleState = {
   phase: { kind: 'idle' },

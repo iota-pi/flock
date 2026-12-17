@@ -21,7 +21,7 @@ import * as docStore from './docStore'
 const mockPutSnapshots = vi.fn()
 
 const mockUpsertManualRecoveryEntry = vi.fn().mockResolvedValue({ entry: { id: 'mock-entry' }, changed: true })
-const mockRemoveManualRecoveryEntryByItemId = vi.fn().mockResolvedValue(undefined)
+const mockRemoveManualRecoveryEntryIfMatches = vi.fn().mockResolvedValue(undefined)
 const mockReadManualRecoveryEntries = vi.fn().mockResolvedValue([])
 const vault = {
   ...createMockVault(),
@@ -128,7 +128,7 @@ beforeEach(() => {
   })
   spyOnExports(manualRecoveryStoreModule, {
     upsertManualRecoveryEntry: (...args: any[]) => mockUpsertManualRecoveryEntry(...args),
-    removeManualRecoveryEntryByItemId: (...args: any[]) => mockRemoveManualRecoveryEntryByItemId(...args),
+    removeManualRecoveryEntryIfMatches: (...args: any[]) => mockRemoveManualRecoveryEntryIfMatches(...args),
     readManualRecoveryEntries: (...args: any[]) => mockReadManualRecoveryEntries(...args),
   })
   spyOnExports(automergeModule, {
@@ -248,24 +248,22 @@ describe('SnapshotPusher in a poll', () => {
     expect(mockPutSnapshots).toHaveBeenCalledTimes(1)
   })
 
-  it('flushes by running a poll with every snapshot due now, and reports what it uploaded', async () => {
+  it('flushes by running a poll with every snapshot due now', async () => {
     mockPutSnapshots.mockResolvedValue({ success: true, persisted: 1 })
     snapshots.schedule.markItemDirty('item-1' as ItemId)
 
-    const result = await snapshots.pusher.flushPendingSnapshots()
+    await snapshots.pusher.flushPendingSnapshots()
 
-    expect(result).toEqual({ persisted: 1, total: 1 })
     expect(mockPutSnapshots).toHaveBeenCalledTimes(1)
     expect(snapshots.state.dirtyCount).toBe(0)
   })
 
-  it('reports nothing uploaded when the flush poll failed', async () => {
+  it('leaves items dirty when the flush poll failed', async () => {
     mockPutSnapshots.mockRejectedValue(new TypeError('Failed to fetch'))
     snapshots.schedule.markItemDirty('item-1' as ItemId)
 
-    const result = await snapshots.pusher.flushPendingSnapshots()
+    await snapshots.pusher.flushPendingSnapshots()
 
-    expect(result).toEqual({ persisted: 0, total: 0 })
     expect(snapshots.state.listDirty()).toContain('item-1')
   })
 
@@ -273,7 +271,7 @@ describe('SnapshotPusher in a poll', () => {
     const runPollNow = vi.fn().mockResolvedValue(undefined)
     const idle = createSnapshots(context as any, records.db, { runPollNow })
 
-    await expect(idle.pusher.flushPendingSnapshots()).resolves.toEqual({ persisted: 0, total: 0 })
+    await idle.pusher.flushPendingSnapshots()
     expect(runPollNow).not.toHaveBeenCalled()
   })
 
@@ -405,7 +403,7 @@ describe('SnapshotPusher in a poll', () => {
       abortPoll(snapshots)
 
       expect(capturedSignal?.aborted).toBe(true)
-      await expect(flush).resolves.toEqual({ persisted: 0, total: 0 })
+      await flush
       expect(snapshots.state.listDirty()).toContain('item-1')
     })
 

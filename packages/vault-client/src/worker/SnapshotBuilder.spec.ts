@@ -68,7 +68,7 @@ describe('SnapshotBuilder', () => {
 
     const result = await deferring.build('item-1' as ItemId)
 
-    expect(result).toEqual({ type: 'deferred', reason: 'unpushed' })
+    expect(result).toEqual({ type: 'deferred' })
     expect(mockSave).not.toHaveBeenCalled()
   })
 
@@ -156,7 +156,11 @@ describe('SnapshotBuilder', () => {
 
   it('builds a payload-less tombstone for a deleted item the server has, without saving it', async () => {
     mockNormalizeItemSnapshot.mockReturnValue({ type: 'topic', deleted: true })
-    const syncState = { isCovered: vi.fn().mockReturnValue(false), getBaseVersion: vi.fn().mockReturnValue(2) }
+    const syncState = {
+      isCovered: vi.fn().mockReturnValue(false),
+      getBaseVersion: vi.fn().mockReturnValue(2),
+      isAwaitingSnapshot: vi.fn().mockReturnValue(false),
+    }
 
     const result = await new SnapshotBuilder(mockDocStore, keys, passthroughCodec, syncState).build('item-1' as ItemId)
 
@@ -164,6 +168,26 @@ describe('SnapshotBuilder', () => {
     expect(mockSave).not.toHaveBeenCalled()
     expect(mockEncryptBytes).not.toHaveBeenCalled()
     expect(syncState.isCovered).not.toHaveBeenCalled()
+  })
+
+  describe('while the item waits for the server\'s snapshot', () => {
+    const build = (isCovered: boolean) => new SnapshotBuilder(
+      mockDocStore, keys, passthroughCodec, { ...noLogCoverage, isCovered: () => isCovered, isAwaitingSnapshot: () => true },
+    ).build('item-1' as ItemId)
+
+    it('holds it, without saving it', async () => {
+      expect(await build(true)).toEqual({ type: 'held' })
+      expect(mockSave).not.toHaveBeenCalled()
+    })
+
+    it('still asks for its unpushed changes to reach the log', async () => {
+      expect(await build(false)).toEqual({ type: 'deferred' })
+    })
+
+    it('builds it once deleted', async () => {
+      mockNormalizeItemSnapshot.mockReturnValue({ type: 'topic', deleted: true })
+      expect(await build(true)).toMatchObject({ type: 'success', snapshot: { deleted: true } })
+    })
   })
 
   it('returns not-ready if encryptBytes throws VaultNotInitializedError', async () => {

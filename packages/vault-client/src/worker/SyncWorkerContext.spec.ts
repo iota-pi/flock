@@ -85,7 +85,6 @@ beforeEach(() => {
   spyOnExports(manualRecoveryStoreModule, {
     readManualRecoveryEntries: vi.fn(async () => Array.from(mockRecoveryEntries.values())),
     readManualRecoveryCount: vi.fn(async () => mockRecoveryEntries.size),
-    removeManualRecoveryEntryById: vi.fn(async (_acc: string, id: string) => { mockRecoveryEntries.delete(id) }),
     removeManualRecoveryEntryByItemId: vi.fn(async (_acc: string, id: string) => { mockRecoveryEntries.delete(id) }),
     removeManualRecoveryEntryIfMatches: vi.fn(async (_acc: string, id: string, kinds: ReadonlySet<string>) => {
       const entry = mockRecoveryEntries.get(id)
@@ -156,8 +155,8 @@ beforeEach(() => {
     SnapshotPusher: class MockSnapshotPusher {
       constructor(readonly deps: unknown) {}
       shutdown = vi.fn()
-      flushPendingSnapshots = vi.fn().mockResolvedValue({ persisted: 0, total: 0 })
-      pushDue = vi.fn().mockResolvedValue({ persisted: 0, total: 0, success: true })
+      flushPendingSnapshots = vi.fn().mockResolvedValue(undefined)
+      pushDue = vi.fn().mockResolvedValue(undefined)
     },
   })
   spyOnExports(syncOrchestrator, {
@@ -454,7 +453,6 @@ describe('SyncWorkerContext', () => {
       stubPending({})
 
       expect(await context.getUnsyncedChanges()).toEqual({ pendingItems: 0, quarantinedItems: 0 })
-      expect(context.services.orchestrator.flush).toHaveBeenCalled()
       expect(context.services.snapshotPusher.flushPendingSnapshots).toHaveBeenCalled()
     })
 

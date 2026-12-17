@@ -127,7 +127,7 @@ describe('ManifestSyncManager', () => {
       requestNow: vi.fn(),
     } as any
     const mockSnapshotPusher = {
-      pushDue: vi.fn().mockResolvedValue({ persisted: 0, total: 0, success: true }),
+      pushDue: vi.fn().mockResolvedValue(undefined),
     } as any
 
     storeItemsSpy = vi.fn().mockResolvedValue(undefined)
@@ -157,6 +157,8 @@ describe('ManifestSyncManager', () => {
         isDirty: vi.fn().mockReturnValue(false),
         listDirty: vi.fn().mockReturnValue([]),
         dirtyCount: 0,
+        listAwaitingSnapshot: vi.fn().mockReturnValue([]),
+        stopAwaitingSnapshots: vi.fn().mockResolvedValue(undefined),
       },
     } as any
 
@@ -377,17 +379,17 @@ describe('ManifestSyncManager', () => {
         },
       )
 
-      it('knows which items the last manifest lacked, deleted ones not among them, once it has fetched one', async () => {
+      it('stops items waiting for a snapshot the server doesn\'t have, deleted ones not among them', async () => {
         const [live, deleted, missing] = ['item-1', 'item-2', 'item-3'] as ItemId[]
+        depsObj.itemSyncState.listAwaitingSnapshot.mockReturnValue([live, deleted, missing])
         mockFetchManifest.mockResolvedValue({
           manifest: [{ itemId: live, version: 1 }, { itemId: deleted, version: 2, isDeleted: true }],
         })
         mockFetchSnapshotsByIds.mockResolvedValue({ items: [] })
-        expect(manifestSyncManager.isMissingFromServer(missing)).toBe(false)
 
         await sync(manifestSyncManager, 'now')
 
-        expect([live, deleted, missing].map(id => manifestSyncManager.isMissingFromServer(id))).toEqual([false, false, true])
+        expect(depsObj.itemSyncState.stopAwaitingSnapshots).toHaveBeenCalledWith([missing])
       })
 
       it('is due now until met', async () => {

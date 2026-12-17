@@ -332,7 +332,7 @@ describe('SnapshotRewriter.request', () => {
   it('fails an item still waiting after its polls without quarantining it, leaving it dirty', async () => {
     vi.spyOn(console, 'warn').mockImplementation(() => {})
     mockListItemIds.mockResolvedValue(['item-1'])
-    const builder = { build: vi.fn().mockResolvedValue({ type: 'deferred', reason: 'unpushed' }) }
+    const builder = { build: vi.fn().mockResolvedValue({ type: 'deferred' }) }
     const { rewriter: deferring, poll: pollDeferring } = createRewriter({ ...deps, builder })
 
     const request = deferring.request()
