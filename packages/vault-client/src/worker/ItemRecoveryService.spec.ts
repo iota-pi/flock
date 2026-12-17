@@ -52,12 +52,9 @@ describe('ItemRecoveryService', () => {
     // The server's snapshot merges in the poll, unless a test says otherwise
     mockItemSyncState = {
       resetBaseVersion: vi.fn().mockResolvedValue(undefined),
-      getBaseVersion: vi.fn().mockReturnValue(1),
+      isAwaitingSnapshot: vi.fn().mockReturnValue(false),
     }
-    mockManifestSyncManager = {
-      ask: vi.fn(),
-      isMissingFromServer: vi.fn().mockReturnValue(false),
-    }
+    mockManifestSyncManager = { ask: vi.fn() }
     onLocalCopyDiscarded = vi.fn()
     service = new ItemRecoveryService({
       repoManager: mockRepoManager,
@@ -154,20 +151,11 @@ describe('ItemRecoveryService', () => {
       { copy: 'was left from before', loaded: { title: 'leftover' } },
     ])('keeps the item quarantined when its copy $copy but the server\'s snapshot didn\'t merge', async ({ loaded }) => {
       mockDocStore.readLoadedDoc.mockReturnValue(loaded)
-      mockItemSyncState.getBaseVersion.mockReturnValue(0)
+      mockItemSyncState.isAwaitingSnapshot.mockReturnValue(true)
 
       await expect(service.replaceFromServer('item-1' as ItemId)).rejects.toThrow(/could not be downloaded/)
 
       expect(mockRecoveryManager.unquarantine).not.toHaveBeenCalled()
-    })
-
-    it('releases an item the log restored when the server has no snapshot of it', async () => {
-      mockItemSyncState.getBaseVersion.mockReturnValue(0)
-      mockManifestSyncManager.isMissingFromServer.mockReturnValue(true)
-
-      await service.replaceFromServer('item-1' as ItemId)
-
-      expect(mockRecoveryManager.unquarantine).toHaveBeenCalledWith('item-1')
     })
 
     it('reads every page of the log before it looks for the item', async () => {

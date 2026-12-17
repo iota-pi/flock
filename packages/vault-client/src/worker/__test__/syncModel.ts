@@ -405,6 +405,78 @@ export class ReplaceFromServer extends DeviceCommand {
   }
 }
 
+/** The server's snapshot of the item, if it has one */
+async function readSnapshot(world: World, itemId: ItemId): Promise<Automerge.Doc<Record<string, unknown>> | undefined> {
+  const snapshot = world.server.items.get(itemId)?.snapshot
+  return snapshot && Automerge.load<Record<string, unknown>>(await world.keys.decryptBytes(snapshot, itemId))
+}
+
+/**
+ * The user replaces an item whose snapshot can't be fetched, which fails nothing else. The log may
+ * restore the item without what only that snapshot holds, so the device must upload nothing less over it,
+ * even after a restart and another edit. Once the fetch works, the device has it all again.
+ */
+export class ReplaceWithFailedFetch extends DeviceCommand {
+  constructor(device: number, readonly item: number, readonly then: 'nothing' | 'restart' | 'crash') {
+    super(device)
+  }
+
+  check(model: Readonly<Model>): boolean {
+    return super.check(model) && model.items.length > 0
+  }
+
+  async run(model: Model, world: World): Promise<void> {
+    const device = world.devices[this.device]
+    const itemId = pickItem(model, this.item)
+    if (!device.isOnline || !(await device.liveIds()).includes(itemId)) return
+    const snapshot = await readSnapshot(world, itemId)
+    if (!snapshot || !await isHeldByServer(world, device, itemId)) return
+    const before = Automerge.getHeads(snapshot)
+    const heads = (await device.heads(itemId))!
+    world.clockOffset += FRESH_LOG_GAP_MS
+    world.server.loseNextResponse = false
+    await device.restart()
+    markStored(model, this.device)
+
+    world.server.unfetchable = itemId
+    try {
+      const isReplaced = await as(world, device, () => device.replaceFromServer(itemId).then(() => true, () => false))
+      if (isReplaced) throw new Error(`Replacing ${itemId} on ${device.name} succeeded without its snapshot`)
+      if (this.then === 'restart') await device.restart()
+      if (this.then === 'crash') {
+        await device.crash()
+        await device.start()
+      }
+      if (await device.heads(itemId)) {
+        const key = `e${model.nextEdit}`
+        model.nextEdit += 1
+        await as(world, device, () => device.edit(itemId, { [key]: model.nextEdit }))
+        await device.flushDocs([itemId])
+        record(model, this.device, { kind: 'edit', itemId, key })
+        markStored(model, this.device)
+      }
+      await as(world, device, () => device.uploadSnapshots())
+      // The log may have restored all the snapshot holds, and then the device may replace it with more
+      const after = await readSnapshot(world, itemId)
+      if (!after || !Automerge.hasHeads(after, before)) {
+        throw new Error(`${device.name} replaced the server's snapshot of ${itemId} with one that lacks some of it`)
+      }
+    } finally {
+      world.server.unfetchable = null
+    }
+
+    await as(world, device, () => device.manifestSync())
+    const doc = await device.readDoc(itemId)
+    if (!doc || !Automerge.hasHeads(doc, heads)) {
+      throw new Error(`${device.name} never got back what the server holds of ${itemId}`)
+    }
+  }
+
+  toString(): string {
+    return `replaceWithFailedFetch(${deviceName(this.device)}, item#${this.item}, then ${this.then})`
+  }
+}
+
 type InFlight = 'none' | 'poll' | 'upload' | 'manifestSync'
 
 async function startOperation(device: Device, operation: InFlight): Promise<void> {
@@ -732,6 +804,11 @@ export function commandArbitrary(deviceCount: number): fc.Arbitrary<SyncCommand>
     { weight: 1, arbitrary: device.map(d => new Restart(d)) },
     { weight: 1, arbitrary: device.map(d => new ResetSync(d)) },
     { weight: 2, arbitrary: fc.tuple(device, item).map(([d, i]) => new ReplaceFromServer(d, i)) },
+    {
+      weight: 2,
+      arbitrary: fc.tuple(device, item, fc.constantFrom<'nothing' | 'restart' | 'crash'>('nothing', 'restart', 'crash'))
+        .map(([d, i, then]) => new ReplaceWithFailedFetch(d, i, then)),
+    },
     {
       weight: 2,
       arbitrary: fc.tuple(

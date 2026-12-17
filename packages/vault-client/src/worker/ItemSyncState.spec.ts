@@ -431,10 +431,9 @@ describe('ItemSyncState', () => {
       await state.resetBaseVersion(ITEM_1)
       expect(state.getBaseVersion(ITEM_1)).toBe(0)
       await state.save()
-      expect(await storedRecord(ITEM_1)).toEqual({ itemId: ITEM_1, serverHeads: ['a'] })
+      expect(await storedRecord(ITEM_1)).toEqual({ itemId: ITEM_1, serverHeads: ['a'], awaitingSnapshot: expect.any(Number) })
 
-      state.raiseBaseVersion(ITEM_1, 1)
-      await state.save()
+      await state.importBaseVersions([[ITEM_1, 1]])
       expect(await storedRecord(ITEM_1)).toEqual({ itemId: ITEM_1, serverHeads: ['a'], baseVersion: 1 })
     })
 
@@ -446,6 +445,7 @@ describe('ItemSyncState', () => {
       await expect(state.resetBaseVersion(ITEM_1)).rejects.toThrow('quota')
 
       expect(state.getBaseVersion(ITEM_1)).toBe(5)
+      expect(state.isAwaitingSnapshot(ITEM_1)).toBe(false)
     })
 
     it('imports base versions and saves them, logging a failure', async () => {
@@ -457,6 +457,77 @@ describe('ItemSyncState', () => {
 
       expect(state.listBaseVersions()).toEqual(new Map([[ITEM_1, 3], [ITEM_2, 4]]))
       expect(await stored()).toEqual([{ itemId: ITEM_1, baseVersion: 3 }, { itemId: ITEM_2, baseVersion: 4 }])
+    })
+  })
+
+  describe('items awaiting the server\'s snapshot', () => {
+    async function awaiting() {
+      const state = createState()
+      await state.resetBaseVersion(ITEM_1)
+      return state
+    }
+
+    it('are marked though nothing was known of them, and in a later session', async () => {
+      await awaiting()
+      const later = createState()
+      await later.load()
+
+      expect(later.isAwaitingSnapshot(ITEM_1)).toBe(true)
+      expect(later.listAwaitingSnapshot()).toEqual([ITEM_1])
+    })
+
+    it('go on waiting when this device uploads a snapshot or saves the record', async () => {
+      const state = await awaiting()
+      state.raiseBaseVersion(ITEM_1, 3)
+      state.markDirty(ITEM_1)
+      await state.save()
+
+      expect(state.isAwaitingSnapshot(ITEM_1)).toBe(true)
+      expect(await storedRecord(ITEM_1)).toMatchObject({ baseVersion: 3, dirty: true, awaitingSnapshot: expect.any(Number) })
+    })
+
+    it('stop once a snapshot has merged, still queued if they were', async () => {
+      const state = await awaiting()
+      await state.resetBaseVersion(ITEM_2)
+      state.markDirty(ITEM_1)
+
+      await state.importBaseVersions([[ITEM_1, 3], [ITEM_2, 1]])
+
+      expect(state.listAwaitingSnapshot()).toEqual([])
+      expect(state.listDirty()).toEqual([ITEM_1])
+      expect(await storedRecord(ITEM_2)).toEqual({ itemId: ITEM_2, baseVersion: 1 })
+    })
+
+    it('go on waiting when that can\'t be stored', async () => {
+      const state = await awaiting()
+      vi.spyOn(db, 'update').mockRejectedValueOnce(new Error('quota'))
+
+      await state.stopAwaitingSnapshots([ITEM_1])
+      expect(state.isAwaitingSnapshot(ITEM_1)).toBe(true)
+
+      await state.stopAwaitingSnapshots([ITEM_1])
+      expect(state.isAwaitingSnapshot(ITEM_1)).toBe(false)
+    })
+
+    it('keep a mark a newer session has set since', async () => {
+      const frozen = await awaiting()
+      const newer = createState()
+      await newer.load()
+      await newer.resetBaseVersion(ITEM_1)
+
+      await frozen.importBaseVersions([[ITEM_1, 3]])
+
+      const later = createState()
+      await later.load()
+      expect(later.isAwaitingSnapshot(ITEM_1)).toBe(true)
+    })
+
+    it('are none in records from builds before the mark existed', async () => {
+      await db.put(SYNC_LOG_STORES.items, { itemId: ITEM_1, serverHeads: ['a'], baseVersion: 2, dirty: true })
+      const state = createState()
+      await state.load()
+
+      expect(state.listAwaitingSnapshot()).toEqual([])
     })
   })
 
