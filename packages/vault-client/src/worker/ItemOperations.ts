@@ -232,7 +232,6 @@ export class ItemOperations {
     }
     await this.deps.markDocumentDirty(itemId)
     await this.deps.recoveryManager.unquarantine(itemId)
-    await this.deps.recoveryManager.pushRecoveryItems()
   }
 
   async forceOverwriteRecoveryItem(itemId: ItemId): Promise<void> {

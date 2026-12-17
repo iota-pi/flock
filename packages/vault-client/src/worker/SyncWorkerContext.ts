@@ -644,8 +644,7 @@ export class SyncWorkerContext {
    * changes about to sync aren't reported.
    */
   async getUnsyncedChanges(): Promise<UnsyncedChanges> {
-    const { orchestrator, snapshotPusher, itemSyncState } = this.services
-    orchestrator.flush()
+    const { snapshotPusher, itemSyncState } = this.services
     try {
       await withTimeout(
         SYNC_TIMEOUTS.unsyncedChangesFlush,

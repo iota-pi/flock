@@ -22,14 +22,6 @@ export class SyncStatusManager {
     private readonly session: SyncSessionState,
   ) {}
 
-  public reset() {
-    this.lastPollOutcome = null
-    this.isQuotaExceeded = false
-    this.isDegradedPull = false
-    this.hasSnapshotFailure = false
-    this.updateStatus()
-  }
-
   /** Called after the session's online state changed */
   public onOnlineStateChange() {
     this.updateStatus()

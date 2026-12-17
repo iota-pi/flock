@@ -88,7 +88,7 @@ describe('SnapshotPusher', () => {
 
     mockRecoveryManager = {
       quarantine: vi.fn().mockResolvedValue(undefined),
-      unquarantine: vi.fn().mockResolvedValue(undefined),
+      resolveQuarantines: vi.fn().mockResolvedValue(undefined),
       listRecoveryItems: vi.fn().mockResolvedValue([]),
     }
 
@@ -134,7 +134,7 @@ describe('SnapshotPusher', () => {
   it('does nothing until snapshots are due', async () => {
     mockTracker.isDue.mockReturnValue(false)
 
-    await expect(push()).resolves.toEqual({ persisted: 0, total: 0, success: true })
+    await push()
 
     expect(mockTracker.clearDue).not.toHaveBeenCalled()
     expect(mockBuilder.build).not.toHaveBeenCalled()
@@ -163,7 +163,7 @@ describe('SnapshotPusher', () => {
     mockBuilder.build
       .mockImplementationOnce(async () => {
         order.push('build')
-        return { type: 'deferred', reason: 'unpushed' }
+        return { type: 'deferred' }
       })
       .mockImplementationOnce(async () => {
         order.push('build')
@@ -178,9 +178,9 @@ describe('SnapshotPusher', () => {
   })
 
   it('leaves an item still deferred after the push to the next poll, counting no failure', async () => {
-    mockBuilder.build.mockResolvedValue({ type: 'deferred', reason: 'unpushed' })
+    mockBuilder.build.mockResolvedValue({ type: 'deferred' })
 
-    await expect(push()).resolves.toEqual({ persisted: 0, total: 0, success: false })
+    await push()
 
     expect(mockApiClient.putSnapshots).not.toHaveBeenCalled()
     expect(mockRecoveryManager.quarantine).not.toHaveBeenCalled()
@@ -188,13 +188,12 @@ describe('SnapshotPusher', () => {
   })
 
   it('pushes snapshots successfully and reports each stored snapshot', async () => {
-    const result = await push()
+    await push()
 
-    expect(result).toEqual({ persisted: 1, total: 1, success: true })
     expect(mockApiClient.putSnapshots).toHaveBeenCalledTimes(1)
     expectStored('item-1', 1, 2)
     expect(mockOnSnapshotStored).toHaveBeenCalledWith({ itemId: 'item-1', heads: ['head-1'], tick: 1 })
-    expect(mockRecoveryManager.unquarantine).toHaveBeenCalledWith('item-1')
+    expect(mockRecoveryManager.resolveQuarantines).toHaveBeenCalledWith(['item-1'], expect.any(Function))
   })
 
   it('stores the docs before their snapshots are uploaded', async () => {
@@ -210,7 +209,7 @@ describe('SnapshotPusher', () => {
     vi.spyOn(console, 'error').mockImplementation(() => {})
     mockStoreDocs.mockRejectedValue(new DOMException('The disk is full', 'QuotaExceededError'))
 
-    await expect(push()).resolves.toEqual({ persisted: 0, total: 1, success: false })
+    await push()
 
     expect(mockApiClient.putSnapshots).not.toHaveBeenCalled()
     expect(mockTracker.clearDirty).not.toHaveBeenCalled()
@@ -222,9 +221,10 @@ describe('SnapshotPusher', () => {
   it('handles oversized item by quarantining and reporting a snapshot failure', async () => {
     mockBuilder.build.mockResolvedValue(oversizedSnapshot())
 
-    const result = await push()
+    await push()
 
-    expect(result).toEqual({ persisted: 0, total: 0, success: true })
+    expect(mockApiClient.putSnapshots).not.toHaveBeenCalled()
+    expect(mockTracker.retryNextPoll).not.toHaveBeenCalled()
     // So it isn't retried while quarantined
     expect(mockTracker.clearDirty).toHaveBeenCalledWith('item-1', 1)
     expect(mockEventHub.emit).toHaveBeenCalledWith(
@@ -274,9 +274,8 @@ describe('SnapshotPusher', () => {
   it('uploads a deleted item without a payload', async () => {
     mockBuilder.build.mockResolvedValue({ type: 'success', snapshot: { itemId: 'item-1' as ItemId, deleted: true } })
 
-    const result = await push()
+    await push()
 
-    expect(result).toEqual({ persisted: 1, total: 1, success: true })
     const payload = mockApiClient.putSnapshots.mock.calls[0][0]
     expect(payload.snapshots).toEqual([{ itemId: 'item-1', deleted: true }])
     expect(mockOnSnapshotStored).toHaveBeenCalledWith(expect.objectContaining({ itemId: 'item-1', heads: undefined }))
@@ -299,9 +298,8 @@ describe('SnapshotPusher', () => {
     })
 
     it('uploads a metadata-only tombstone for a deleted oversized item instead of quarantining', async () => {
-      const result = await push()
+      await push()
 
-      expect(result).toEqual({ persisted: 1, total: 1, success: true })
       const payload = mockApiClient.putSnapshots.mock.calls[0][0]
       expect(payload.snapshots).toHaveLength(1)
       expect(payload.snapshots[0]).toEqual({
@@ -313,7 +311,7 @@ describe('SnapshotPusher', () => {
       expect(mockRecoveryManager.quarantine).not.toHaveBeenCalled()
       expect(mockEventHub.emit).not.toHaveBeenCalledWith(expect.objectContaining({ type: 'quotaExceeded' }))
       expectStored('item-1', 1, 2)
-      expect(mockRecoveryManager.unquarantine).toHaveBeenCalledWith('item-1')
+      expect(mockRecoveryManager.resolveQuarantines).toHaveBeenCalledWith(['item-1'], expect.any(Function))
       expect(mockOnSnapshotStored).toHaveBeenCalledWith(expect.objectContaining({ itemId: 'item-1', heads: undefined }))
       expect(pusher['oversizedItems'].has('item-1' as ItemId)).toBe(false)
     })
@@ -337,9 +335,8 @@ describe('SnapshotPusher', () => {
         results: [{ itemId: 'item-1', version: 3 }, { itemId: 'item-2', version: 4 }],
       })
 
-      const result = await push()
+      await push()
 
-      expect(result).toEqual({ persisted: 2, total: 2, success: true })
       expect(mockApiClient.putSnapshots).toHaveBeenCalledTimes(1)
       expect(mockApiClient.putSnapshots.mock.calls[0][0].snapshots).toHaveLength(2)
       expectStored('item-1', 1, 3)
@@ -382,7 +379,7 @@ describe('SnapshotPusher', () => {
   it('leaves items the server did not store to the next poll', async () => {
     mockApiClient.putSnapshots.mockResolvedValue({ success: false, persisted: 0, results: [] })
 
-    await expect(push()).resolves.toEqual({ persisted: 0, total: 1, success: false })
+    await push()
 
     expect(mockTracker.retryNextPoll).toHaveBeenCalledTimes(1)
   })
@@ -404,7 +401,7 @@ describe('SnapshotPusher', () => {
     vi.spyOn(console, 'warn').mockImplementation(() => {})
     mockApiClient.putSnapshots.mockRejectedValue({ data: { httpStatus: 400 }, message: 'Bad Request: Invalid snapshot schema' })
 
-    await expect(push()).resolves.toEqual({ persisted: 0, total: 1, success: false })
+    await push()
 
     expect(mockTracker.retryNextPoll).toHaveBeenCalledTimes(1)
     expect(pusher['consecutiveFailures']['count']('item-1' as ItemId)).toBe(1)
@@ -462,7 +459,7 @@ describe('SnapshotPusher', () => {
 
   it('throws when pushing an unpushed item to the log fails, uploading nothing', async () => {
     const error = new Error('Network disconnected')
-    mockBuilder.build.mockResolvedValue({ type: 'deferred', reason: 'unpushed' })
+    mockBuilder.build.mockResolvedValue({ type: 'deferred' })
     mockPushToLog.mockRejectedValue(error)
 
     await expect(push()).rejects.toBe(error)
@@ -485,7 +482,7 @@ describe('SnapshotPusher', () => {
 
     // More attempts than it takes to quarantine an item that keeps failing
     for (let i = 0; i < 6; i += 1) {
-      await expect(push()).resolves.toEqual({ persisted: 0, total: 0, success: false })
+      await push()
     }
 
     // One deferral for every outbound write, and the items go up at the first poll after it
@@ -507,7 +504,7 @@ describe('SnapshotPusher', () => {
       .mockResolvedValueOnce({ success: true, persisted: 1, results: [{ itemId: 'item-1', version: 2 }] })
       .mockRejectedValueOnce(quotaError())
 
-    await expect(push()).resolves.toEqual({ persisted: 0, total: 0, success: false })
+    await push()
 
     expect(mockApiClient.putSnapshots).toHaveBeenCalledTimes(2)
     expectStored('item-1', 1, 2)
@@ -564,7 +561,7 @@ describe('SnapshotPusher', () => {
     })
 
     it('fails that item and still uploads the later items', async () => {
-      await expect(push()).resolves.toEqual({ persisted: 1, total: 1, success: false })
+      await push()
 
       expect(mockApiClient.putSnapshots).toHaveBeenCalledTimes(1)
       expect(mockApiClient.putSnapshots.mock.calls[0][0].snapshots.map((s: any) => s.itemId)).toEqual(['item-2'])
@@ -605,7 +602,8 @@ describe('SnapshotPusher', () => {
   describe('with a real tracker and builder', () => {
     const mockPutSnapshots = vi.fn()
     const mockUpsertManualRecoveryEntry = vi.fn().mockResolvedValue({ entry: { id: 'mock-entry' }, changed: true })
-    const mockRemoveManualRecoveryEntryByItemId = vi.fn().mockResolvedValue(undefined)
+    const mockRemoveManualRecoveryEntryIfMatches = vi.fn().mockResolvedValue(true)
+    const mockReadManualRecoveryCount = vi.fn().mockResolvedValue(0)
     const mockReadManualRecoveryEntries = vi.fn().mockResolvedValue([])
     const vault = {
       ...createMockVault(),
@@ -685,8 +683,9 @@ describe('SnapshotPusher', () => {
       })
       spyOnExports(manualRecoveryStoreModule, {
         upsertManualRecoveryEntry: (...args: any[]) => mockUpsertManualRecoveryEntry(...args),
-        removeManualRecoveryEntryByItemId: (...args: any[]) => mockRemoveManualRecoveryEntryByItemId(...args),
+        removeManualRecoveryEntryIfMatches: (...args: any[]) => mockRemoveManualRecoveryEntryIfMatches(...args),
         readManualRecoveryEntries: (...args: any[]) => mockReadManualRecoveryEntries(...args),
+        readManualRecoveryCount: (...args: any[]) => mockReadManualRecoveryCount(...args),
       })
       spyOnExports(automergeModule, {
         toAutomergeUrlFromItemId: vi.fn((itemId: string) => `automerge:${itemId}`),
@@ -896,7 +895,7 @@ describe('SnapshotPusher', () => {
         mockPutSnapshots.mockRejectedValueOnce(quotaError())
         tracker.markItemDirty('item-1' as ItemId)
 
-        await expect(uploadNow()).resolves.toEqual({ persisted: 0, total: 0, success: false })
+        await uploadNow()
         expect(tracker.isDue()).toBe(false)
 
         // A new edit, even one requested at once, is due no sooner than the quota delay allows
@@ -1150,6 +1149,7 @@ describe('SnapshotPusher', () => {
       })
 
       it('clears manual recovery entry when snapshot upload subsequently succeeds', async () => {
+        mockReadManualRecoveryCount.mockResolvedValueOnce(1)
         mockPutSnapshots.mockResolvedValue({
           success: true,
           persisted: 1,
@@ -1158,7 +1158,24 @@ describe('SnapshotPusher', () => {
         tracker.markItemDirty('item-1' as ItemId)
         await uploadNow()
 
-        expect(mockRemoveManualRecoveryEntryByItemId).toHaveBeenCalledWith('test-account', 'item-1')
+        await vi.waitFor(() => {
+          expect(mockRemoveManualRecoveryEntryIfMatches)
+            .toHaveBeenCalledWith('test-account', 'item-1', expect.any(Function))
+        })
+        // Whatever the entry's kind
+        const matches = mockRemoveManualRecoveryEntryIfMatches.mock.calls[0][2]
+        expect(matches({ kind: 'oversized', detail: { code: 'oversized', sizeKb: 400 } })).toBe(true)
+      })
+
+      it('announces nothing when a stored item was not quarantined', async () => {
+        mockPutSnapshots.mockResolvedValue({ success: true, persisted: 1 })
+
+        tracker.markItemDirty('item-1' as ItemId)
+        await uploadNow()
+
+        await vi.waitFor(() => expect(mockReadManualRecoveryCount).toHaveBeenCalled())
+        expect(mockRemoveManualRecoveryEntryIfMatches).not.toHaveBeenCalled()
+        expect(mockEventHub.emit).not.toHaveBeenCalledWith(expect.objectContaining({ type: 'recoveryItemsChanged' }))
       })
     })
 
@@ -1236,13 +1253,12 @@ describe('SnapshotPusher', () => {
         tracker.markItemDirty('item-1' as ItemId)
         tracker.markItemDirty('item-2' as ItemId)
 
-        const result = await uploadNow()
+        await uploadNow()
 
         // Only item-2 pushed
         expect(mockPutSnapshots).toHaveBeenCalledTimes(1)
         expect(mockPutSnapshots.mock.calls[0][0].snapshots[0].itemId).toBe('item-2')
         expect(state.listDirty()).toHaveLength(0)
-        expect(result.success).toBe(true)
         expect(tracker.isDue()).toBe(false)
       })
 
@@ -1323,7 +1339,7 @@ describe('SnapshotPusher', () => {
         for (let i = 0; i < 5; i += 1) await uploadNow()
 
         mockHandle.doc.mockReturnValue({ id: itemId, type: 'note' })
-        await expect(push()).resolves.toEqual({ persisted: 1, total: 1, success: true })
+        await push()
 
         expect(state.isDirty(itemId)).toBe(false)
       })
@@ -1333,12 +1349,12 @@ describe('SnapshotPusher', () => {
         mockUpsertManualRecoveryEntry.mockRejectedValueOnce(new Error('store failed'))
         tracker.markItemDirty(itemId)
 
-        expect((await uploadNow()).success).toBe(false)
+        await uploadNow()
         expect(state.isDirty(itemId)).toBe(true)
         expect(tracker.isDue()).toBe(true)
         expect(snapshotFailures()).toHaveLength(0)
 
-        expect((await push()).success).toBe(true)
+        await push()
         expect(mockUpsertManualRecoveryEntry).toHaveBeenCalledTimes(2)
         expect(state.isDirty(itemId)).toBe(false)
         expect(tracker.isDue()).toBe(false)
@@ -1353,7 +1369,7 @@ describe('SnapshotPusher', () => {
         tracker.markItemDirty(itemId)
         tracker.markItemDirty('item-2' as ItemId)
 
-        await expect(uploadNow()).resolves.toEqual({ persisted: 1, total: 1, success: false })
+        await uploadNow()
 
         expect(state.listDirty()).toEqual([itemId])
       })
@@ -1417,9 +1433,8 @@ describe('SnapshotPusher', () => {
       it('does nothing without a token when no item is dirty', async () => {
         setApiAuthToken('')
 
-        const result = await uploadNow()
+        await uploadNow()
 
-        expect(result).toEqual({ persisted: 0, total: 0, success: true })
         expect(mockPutSnapshots).not.toHaveBeenCalled()
       })
 

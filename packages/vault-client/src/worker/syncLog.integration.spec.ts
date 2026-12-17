@@ -212,6 +212,38 @@ describe('sync log', () => {
     expect((await b.read(itemId))?.title).toBe('three')
   })
 
+  it('reports its first status once its state has loaded, degraded if a row is parked', async () => {
+    const a = await startDevice('device-a')
+    const b = await startDevice('device-b')
+    expect(b.context.statusManager['status']).toBe('idle')
+    const itemId = await a.create('item-1', { title: 'one' })
+    await a.poll()
+    await a.edit(itemId, { title: 'two' })
+    await a.poll()
+    // B parks the edit's row, since its parent is in a row B never sees
+    server.loseRow(1)
+    server.items.clear()
+    const later = server.clock() + SYNC_TIMEOUTS.gapWait
+    server.clock = () => later
+    await b.poll()
+    expect(await b.services.syncLogDatabase.getAll(SYNC_LOG_STORES.parked)).toHaveLength(1)
+
+    await b.restart()
+
+    expect(b.context.statusManager['status']).toBe('degraded')
+  })
+
+  it('counts every quarantined item', async () => {
+    const a = await startDevice('device-a')
+    for (let i = 0; i < 150; i += 1) {
+      await manualRecoveryStoreModule.upsertManualRecoveryEntry('device-a', {
+        itemId: `item-${i}` as ItemId, kind: 'snapshotFailure', detail: { code: 'unspecified' },
+      })
+    }
+
+    expect(await a.context.countUnpushedChanges()).toEqual({ pendingItems: 0, quarantinedItems: 150 })
+  })
+
   it('keeps a parked row across a reload and applies it once the snapshot arrives', async () => {
     const a = await startDevice('device-a')
     const b = await startDevice('device-b')

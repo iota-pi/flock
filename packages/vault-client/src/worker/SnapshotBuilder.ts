@@ -16,7 +16,7 @@ export type BuildSnapshotResult =
   | { type: 'success'; snapshot: VaultSnapshotInput; heads?: string[] }
   | { type: 'not-ready' }
   /** The item can't have a snapshot yet: its changes must reach the log first */
-  | { type: 'deferred'; reason: 'unpushed' }
+  | { type: 'deferred' }
   | { type: 'error'; reason?: string }
 
 /**
@@ -55,7 +55,7 @@ export async function buildAfterPush(
   signal: AbortSignal,
 ): Promise<BuildSnapshotResult> {
   const result = await builder.build(itemId, { signal })
-  if (result.type !== 'deferred' || result.reason !== 'unpushed') return result
+  if (result.type !== 'deferred') return result
   await pushToLog([itemId], signal)
   return builder.build(itemId, { signal })
 }
@@ -122,7 +122,7 @@ export class SnapshotBuilder {
 
     // In the same synchronous section as the save, so the snapshot holds exactly what was checked
     if (!this.syncState.isCovered(itemId, doc)) {
-      return { type: 'deferred', reason: 'unpushed' }
+      return { type: 'deferred' }
     }
 
     const heads = Automerge.getHeads(doc)

@@ -41,7 +41,6 @@ export function buildRecoveryLayer(context: LayerContext, deps: RecoveryLayerDep
     itemSyncState,
     snapshotPusher,
     metadataStore: indexStore,
-    orchestrator,
   })
 
   const itemRecoveryService = new ItemRecoveryService({
