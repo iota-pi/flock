@@ -82,7 +82,7 @@ A gap is a missing seq between the cursor and the next visible row. The server e
 
 Where reading stopped, and whether the device is catching up, is one state value moved by the pure `transitionLogPull` (`logPullState.ts`).
 
-**Nothing else waits for a gap to fill.** Snapshot uploads and rewrites are held only until catch-up's manifest sync has run (`isCaughtUp`), not until the end of the log. A snapshot that lacks the unread rows is like any other stale one (S2).
+**Nothing else waits for a gap to fill.** Snapshot uploads and rewrites are held only until catch-up's manifest sync has run (`isCaughtUp`), not until the end of the log. A snapshot that lacks the unread rows is like any other stale one (S2). A held item (see "Held snapshots") waits for the server's snapshot to merge, whichever rows have been read.
 
 **Clients from before `truncated`** take a truncated page for the end of the log. They skip nothing, as the cursor stops before the gap. One that is catching up can finish early, and then counts expired rows as lost, which costs a logged error and one more manifest sync.
 
