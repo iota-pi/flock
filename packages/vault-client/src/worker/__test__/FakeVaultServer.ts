@@ -79,6 +79,9 @@ export class FakeVaultServer implements VaultServerBackend {
   isOverStorageQuota = false
   clock = () => Date.now()
 
+  /** An item left out of every answer to a snapshot fetch, which fails for it alone */
+  unfetchable: ItemId | null = null
+
   private checkRequest(): void {
     if (this.isDown) throw TRPCClientError.from(new TypeError('Failed to fetch'))
     if (this.rejectsSessions) throw serverError('UNAUTHORIZED', 'UNAUTHORIZED')
@@ -174,7 +177,7 @@ export class FakeVaultServer implements VaultServerBackend {
     const input = this.parse(FetchSnapshotsByIdsInputSchema, rawInput)
     const items = Array.from(new Set(input.itemIds)).flatMap((itemId): FetchedItem[] => {
       const item = this.items.get(itemId)
-      if (!item) return []
+      if (!item || itemId === this.unfetchable) return []
       return [{
         item: itemId,
         version: item.version,

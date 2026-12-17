@@ -54,6 +54,8 @@ export interface ManifestSyncManagerDeps {
     | 'confirmPulledChanges'
     | 'dirtyCount'
     | 'isDirty'
+    | 'listAwaitingSnapshot'
+    | 'stopAwaitingSnapshots'
     | 'listDirty'
   >
   /** Fetches the manifest on every sync, rather than at most every `manifestSyncMinGap` on a device that has items */
@@ -269,12 +271,27 @@ export class ManifestSyncManager {
     return { tombstoneItemIds, quarantinedMap, localVersionsMap }
   }
 
-  /** Each item's base version, and whether it's queued for a snapshot */
+  /** Items waiting for a snapshot the server turns out not to have, not even a deleted one, stop waiting */
+  private async releaseItemsMissingFromServer(manifest: ManifestEntry[]): Promise<void> {
+    const { itemSyncState } = this.deps
+    const awaiting = itemSyncState.listAwaitingSnapshot()
+    if (awaiting.length === 0) return
+    const serverItemIds = new Set(manifest.map(entry => entry.itemId))
+    await itemSyncState.stopAwaitingSnapshots(awaiting.filter(itemId => !serverItemIds.has(itemId)))
+  }
+
+  /**
+   * Each item's base version, and whether it's queued for a snapshot. One awaiting the server's counts
+   * as having none, whatever its record says, so that snapshot is fetched or found in the doc.
+   */
   private listLocalVersions(): Map<ItemId, { baseVersion: number; isDirty: boolean }> {
     const { itemSyncState } = this.deps
     const result = new Map<ItemId, { baseVersion: number; isDirty: boolean }>()
     for (const [itemId, baseVersion] of itemSyncState.listBaseVersions()) {
       result.set(itemId, { baseVersion, isDirty: itemSyncState.isDirty(itemId) })
+    }
+    for (const itemId of itemSyncState.listAwaitingSnapshot()) {
+      result.set(itemId, { baseVersion: 0, isDirty: itemSyncState.isDirty(itemId) })
     }
     for (const itemId of itemSyncState.listDirty()) {
       if (!result.has(itemId)) result.set(itemId, { baseVersion: 0, isDirty: true })
@@ -342,6 +359,8 @@ export class ManifestSyncManager {
     checkAlive(signal, this.isAlive)
 
     const manifest = await this.fetchRemoteManifest(signal)
+    checkAlive(signal, this.isAlive)
+    await this.releaseItemsMissingFromServer(manifest)
     checkAlive(signal, this.isAlive)
 
     const localState = await this.collectLocalSyncState(signal)

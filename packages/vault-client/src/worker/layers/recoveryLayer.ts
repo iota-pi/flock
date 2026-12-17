@@ -56,6 +56,7 @@ export function buildRecoveryLayer(context: LayerContext, deps: RecoveryLayerDep
     ),
     runBetweenPolls: task => orchestrator.runBetweenPolls(task),
     puller,
+    itemSyncState,
     itemOperations,
     onLocalCopyDiscarded: deps.onLocalCopyDiscarded,
   })

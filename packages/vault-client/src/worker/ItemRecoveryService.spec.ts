@@ -14,6 +14,7 @@ describe('ItemRecoveryService', () => {
   let mockReconciler: any
   let mockItemOperations: any
   let mockPuller: any
+  let mockItemSyncState: any
   let onLocalCopyDiscarded: Mock<(documentId: DocumentId) => void>
   let service: ItemRecoveryService
 
@@ -41,6 +42,10 @@ describe('ItemRecoveryService', () => {
       recreateOversizedItem: vi.fn().mockResolvedValue('item-new'),
     }
     mockPuller = { rewind: vi.fn().mockResolvedValue(undefined) }
+    mockItemSyncState = {
+      resetBaseVersion: vi.fn().mockResolvedValue(undefined),
+      isAwaitingSnapshot: vi.fn().mockReturnValue(false),
+    }
     onLocalCopyDiscarded = vi.fn()
     service = new ItemRecoveryService({
       repoManager: mockRepoManager,
@@ -52,6 +57,7 @@ describe('ItemRecoveryService', () => {
       reconcileItem,
       runBetweenPolls: task => task(),
       puller: mockPuller,
+      itemSyncState: mockItemSyncState,
       itemOperations: mockItemOperations,
       onLocalCopyDiscarded,
     })
@@ -109,6 +115,28 @@ describe('ItemRecoveryService', () => {
 
     it('keeps the item quarantined when its fetch fails', async () => {
       reconcileItem.mockResolvedValueOnce(false)
+
+      await expect(service.replaceFromServer('item-1' as ItemId)).rejects.toThrow(/could not be downloaded/)
+
+      expect(mockRecoveryManager.unquarantine).not.toHaveBeenCalled()
+    })
+
+    it('resets the base version before it removes the local copy, and removes nothing if that fails', async () => {
+      await service.replaceFromServer('item-1' as ItemId)
+
+      expect(mockItemSyncState.resetBaseVersion).toHaveBeenCalledWith('item-1')
+      expect(mockItemSyncState.resetBaseVersion.mock.invocationCallOrder[0])
+        .toBeLessThan(mockRepoManager.repo.delete.mock.invocationCallOrder[0])
+
+      mockRepoManager.repo.delete.mockClear()
+      mockItemSyncState.resetBaseVersion.mockRejectedValueOnce(new Error('disk full'))
+      await expect(service.replaceFromServer('item-1' as ItemId)).rejects.toThrow('disk full')
+
+      expect(mockRepoManager.repo.delete).not.toHaveBeenCalled()
+    })
+
+    it('keeps the item quarantined while it still waits for the server\'s snapshot', async () => {
+      mockItemSyncState.isAwaitingSnapshot.mockReturnValue(true)
 
       await expect(service.replaceFromServer('item-1' as ItemId)).rejects.toThrow(/could not be downloaded/)
 

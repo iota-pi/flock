@@ -3,6 +3,7 @@ import { debounce } from 'lodash-es'
 import type { ItemId } from '@vault/shared'
 import type { SyncLogDatabase } from './stores/SyncLogDatabase'
 import {
+  createTick,
   readItemSyncRecords,
   renewPendingMark,
   updateItemSyncRecords,
@@ -21,10 +22,11 @@ import { createLogger } from '../utils/logger'
 const log = createLogger('ItemSyncState')
 
 /**
- * A field of an item's sync record, which a save writes only if this tab changed it. The pending mark
- * isn't one: it's written at once (`markPending`), and a save never touches it.
+ * A field of an item's sync record, which a save writes only if this tab changed it. The pending and
+ * awaiting marks aren't: they're written at once (`markPending`, `resetBaseVersion`), and a save never
+ * touches them.
  */
-type ItemSyncField = Exclude<keyof ItemSyncRecord, 'itemId' | 'pending'>
+type ItemSyncField = Exclude<keyof ItemSyncRecord, 'itemId' | 'pending' | 'awaitingSnapshot'>
 
 type ItemState = Omit<ItemSyncRecord, 'itemId'>
 
@@ -38,7 +40,8 @@ export interface ItemSyncStateDeps {
  * What this device knows of each item's copy on the server, kept in each item's sync record: its
  * server heads, its base version, whether it owes the server a snapshot (`dirty`), whether only a
  * snapshot can deliver its changes (`snapshotOnly`), when it first pulled changes no snapshot has
- * confirmed (`pulledAt`), and whether it may have changes the server lacks (its pending mark, which
+ * confirmed (`pulledAt`), whether its snapshot waits for the server's to merge first
+ * (`awaitingSnapshot`), and whether it may have changes the server lacks (its pending mark, which
  * `ChangeOutbox` pushes). It also holds the session's queue of items owing a snapshot, with a tick
  * for each, which the stored `dirty` flag follows (`markDirty`, `clearDirty`). `SnapshotSchedule`
  * decides only when their uploads are due.
@@ -199,12 +202,74 @@ export class ItemSyncState {
     this.markUnsaved(itemId, 'baseVersion')
   }
 
-  /** Raises base versions and saves them, logging a failure */
+  /**
+   * Raises base versions and saves them, logging a failure. The caller has stored docs that hold those
+   * snapshots (or their deletion), so the items no longer wait for them.
+   */
   async importBaseVersions(updates: Array<[ItemId, number]>): Promise<void> {
     for (const [itemId, version] of updates) {
       this.raiseBaseVersion(itemId, version)
     }
     await this.persist()
+    await this.stopAwaitingSnapshots(updates.map(([itemId]) => itemId))
+  }
+
+  /**
+   * Forgets the item's base version, because its local copy is about to be replaced and may no longer
+   * hold that snapshot, and marks the item as awaiting the server's in the same write. Manifest sync
+   * then fetches it again, in a later session too, until one has merged, and until then this device
+   * uploads no snapshot of the item (`isAwaitingSnapshot`). Throws if it can't be stored.
+   */
+  async resetBaseVersion(itemId: ItemId): Promise<void> {
+    // Not during a save, which could write back the version it read before this
+    await this.saveMutex.runExclusive(async () => {
+      const awaitingSnapshot = createTick()
+      await updateItemSyncRecords(this.deps.db, [itemId], ({ baseVersion: _, ...rest }) => ({ ...rest, awaitingSnapshot }))
+      if (this.stopped) return
+      const entry = this.entry(itemId)
+      delete entry.baseVersion
+      entry.awaitingSnapshot = awaitingSnapshot
+    })
+  }
+
+  /**
+   * Whether the local doc may lack what only the server's snapshot holds, such as a change too large
+   * for the log. Uploads are unconditional, so one now could lose that for good: the builder holds the
+   * item's snapshot until the server's has merged, or a manifest shows that it has none. The item stays
+   * dirty, and its log pushes carry on.
+   */
+  isAwaitingSnapshot(itemId: ItemId): boolean {
+    return this.items.get(itemId)?.awaitingSnapshot !== undefined
+  }
+
+  /** The items whose snapshots wait for the server's */
+  listAwaitingSnapshot(): ItemId[] {
+    return Array.from(this.items.keys()).filter(itemId => this.isAwaitingSnapshot(itemId))
+  }
+
+  /**
+   * Clears the items' awaiting marks, once their docs hold the server's snapshot or it has none. A
+   * stored mark another session has set since stays. If the write fails, the items go on waiting, and
+   * the next manifest sync tries again. One still dirty goes up with the next upload: hydration makes
+   * that due soon if the doc holds more than the snapshot, and every manifest sync uploads first.
+   */
+  async stopAwaitingSnapshots(itemIds: ItemId[]): Promise<void> {
+    const ticks = new Map(itemIds.filter(itemId => this.isAwaitingSnapshot(itemId))
+      .map(itemId => [itemId, this.items.get(itemId)?.awaitingSnapshot]))
+    if (ticks.size === 0) return
+    try {
+      await this.deps.db.update<ItemSyncRecord>(SYNC_LOG_STORES.items, Array.from(ticks.keys()), (current, key) => {
+        if (!current || current.awaitingSnapshot !== ticks.get(key as ItemId)) return undefined
+        const { awaitingSnapshot: _, ...rest } = current
+        return rest
+      })
+    } catch (error) {
+      log.error('Failed to record merged snapshots; holding back uploads of their items', error)
+      return
+    }
+    for (const itemId of ticks.keys()) {
+      delete this.items.get(itemId)?.awaitingSnapshot
+    }
   }
 
   /** Every item's base version that's known */

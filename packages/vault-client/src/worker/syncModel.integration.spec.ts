@@ -18,7 +18,9 @@ import {
   Poll,
   PollWithFailedDocWrites,
   quiesce,
+  LoseRow,
   ReplaceFromServer,
+  ReplaceWithFailedFetch,
   runScenario,
   Store,
   SwitchTab,
@@ -114,6 +116,27 @@ describe('sync model', () => {
       new ReplaceFromServer(1, 0),
     ])).resolves.toBeUndefined()
   })
+
+  // The log restored the item without B's lost row, and the same poll uploaded that over the snapshot
+  it.each(['nothing', 'restart', 'crash'] as const)(
+    'keeps what only the snapshot holds when an item is replaced but its fetch fails, then %s',
+    { timeout: 60_000 },
+    async then => {
+      await expect(runScenario(2, [
+        new Create(0),
+        new Poll(0),
+        new Poll(1),
+        new Edit(1, 0),
+        new Poll(1),
+        new UploadSnapshots(1),
+        new Poll(0),
+        new Edit(0, 0),
+        new Poll(0),
+        new LoseRow(1),
+        new ReplaceWithFailedFetch(0, 0, then),
+      ])).resolves.toBeUndefined()
+    },
+  )
 
   // A crash lost an acknowledged edit from its author's doc, whose log cursor had moved past the row
   it('keeps an acknowledged edit through a crash before the Repo stores its doc', { timeout: 60_000 }, async () => {
