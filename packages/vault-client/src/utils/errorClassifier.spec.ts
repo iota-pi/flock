@@ -4,17 +4,12 @@ import { MissingKeyError } from '../worker/utils/decryptWithKeyResolution'
 import { StaleKeyringError, VaultNotInitializedError } from '../keys/Keyring'
 import { RequestTimeoutError } from '../keys/requestTimeout'
 import { AuthError, AuthExpiredError } from '../worker/SyncApiClient'
-import { TRPCClientError } from '@trpc/client'
 import { gatewayResponse, jsonResponse, requestError } from '../../test/vaultResponses'
+import { getTrackedFetch } from '../keys/trackedFetch'
 
-/** A tRPC error response, as `httpBatchLink` turns it into a `TRPCClientError` */
-function trpcError(code: string, httpStatus: number, message: string = code) {
-  return TRPCClientError.from({ error: { code: -32000, message, data: { code, httpStatus } } })
-}
-
-/** A failed fetch, as `httpBatchLink` turns it into a `TRPCClientError` */
-function trpcFetchError(cause: Error) {
-  return TRPCClientError.from(cause)
+/** An error response as the vault's server writes it */
+function serverResponse(code: string, httpStatus: number, message: string = code) {
+  return jsonResponse(httpStatus, [{ error: { code: -32000, message, data: { code, httpStatus } } }])
 }
 
 function named(name: string, message: string) {
@@ -33,17 +28,21 @@ function flagsOf(error: unknown): string[] {
 }
 
 describe('real errors from each source', () => {
-  describe('tRPC client errors', () => {
+  describe("the server's error responses, through the vault links", () => {
     it.each([
-      ['a rejected session', trpcError('UNAUTHORIZED', 401), ['isAuth', 'requestFailure']],
-      ['a server failure', trpcError('INTERNAL_SERVER_ERROR', 500), ['isServerError', 'requestFailure']],
-      ['a rate limit', trpcError('TOO_MANY_REQUESTS', 429), ['isNetwork', 'requestFailure']],
-      ['an outdated build', trpcError('PRECONDITION_FAILED', 412, 'CLIENT_OUTDATED'), ['requestFailure']],
-      ['a forbidden request', trpcError('FORBIDDEN', 403), []],
-      ['a bad request', trpcError('BAD_REQUEST', 400), []],
-      ['a missing item', trpcError('NOT_FOUND', 404), []],
-      ['a payload too large', trpcError('PAYLOAD_TOO_LARGE', 413), []],
-    ])('classifies %s', (_, error, expected) => {
+      ['a rejected session', serverResponse('UNAUTHORIZED', 401), ['isAuth', 'requestFailure']],
+      ['a server failure', serverResponse('INTERNAL_SERVER_ERROR', 500, 'Internal server error'), ['isServerError', 'requestFailure']],
+      ['a procedure that timed out', serverResponse('TIMEOUT', 408), ['isNetwork', 'requestFailure']],
+      ['a quota or rate limit', serverResponse('TOO_MANY_REQUESTS', 429), ['isNetwork', 'requestFailure']],
+      ['an outdated build', serverResponse('PRECONDITION_FAILED', 412, 'CLIENT_OUTDATED'), ['requestFailure']],
+      ['a forbidden request', serverResponse('FORBIDDEN', 403), []],
+      ['a bad request', serverResponse('BAD_REQUEST', 400), []],
+      ['a missing item', serverResponse('NOT_FOUND', 404), []],
+      ['a payload too large', serverResponse('PAYLOAD_TOO_LARGE', 413), []],
+    ])('classifies %s', async (_, response, expected) => {
+      const error = await requestError(async () => response)
+
+      expect(classifySyncError(error).status).toBe(response.status)
       expect(flagsOf(error)).toEqual(expected)
     })
   })
@@ -79,10 +78,41 @@ describe('real errors from each source', () => {
     })
   })
 
-  describe('fetch failures, bare and wrapped by the tRPC client', () => {
-    const undiciRefused = new TypeError('fetch failed', {
-      cause: Object.assign(new Error('connect ECONNREFUSED 127.0.0.1:3000'), { code: 'ECONNREFUSED' }),
+  // `response.json()` fails before the tRPC client records the response, so there is no status.
+  // Chrome (like Node, which shares its engine) quotes a short body in the error. Other browsers don't.
+  describe('responses that are not JSON, through the vault links', () => {
+    it.each([
+      [502, 'Bad Gateway', ['isNetwork', 'isServerError', 'requestFailure']],
+      [503, 'Service Unavailable', ['isServerError', 'requestFailure']],
+      [504, 'Gateway Timeout', ['isNetwork', 'isServerError', 'requestFailure']],
+      [500, 'Server Error', ['isServerError', 'requestFailure']],
+    ])('recognises a %i by the body Chrome quotes', async (status, body, expected) => {
+      const error = await requestError(async () => new Response(body, { status }))
+
+      expect(classifySyncError(error).status).toBeUndefined()
+      expect(flagsOf(error)).toEqual(expected)
     })
+
+    it.each([
+      ['an HTML page', '<html><head><title>503 Service Unavailable</title></head></html>'],
+      ['an empty body', ''],
+    ])('does not recognise %s', async (_, body) => {
+      expect(flagsOf(await requestError(async () => new Response(body, { status: 503 })))).toEqual([])
+    })
+
+    it('goes by the status when the request went through the tracked fetch', async () => {
+      vi.stubGlobal('fetch', async () => new Response('', { status: 503 }))
+      try {
+        const error = await requestError(getTrackedFetch(() => {}, () => {}))
+        expect(classifySyncError(error).status).toBe(503)
+        expect(flagsOf(error)).toEqual(['isNetwork', 'isServerError', 'requestFailure'])
+      } finally {
+        vi.unstubAllGlobals()
+      }
+    })
+  })
+
+  describe('requests that got no response, bare and through the vault links', () => {
     it.each([
       ['Chrome', new TypeError('Failed to fetch')],
       ['Firefox', new TypeError('NetworkError when attempting to fetch resource.')],
@@ -90,11 +120,11 @@ describe('real errors from each source', () => {
       ['Safari, connection lost', new TypeError('The network connection was lost.')],
       ['Safari, offline', new TypeError('The Internet connection appears to be offline.')],
       ['Safari, timed out', new TypeError('The request timed out.')],
-      ['Node', undiciRefused],
       ['a stalled request', new RequestTimeoutError(30_000)],
-    ])('classifies %s as a network failure', (_, error) => {
+    ])('classifies %s as a network failure', async (_, failure) => {
+      expect(flagsOf(failure)).toEqual(['isNetwork', 'requestFailure'])
+      const error = await requestError(async () => { throw failure })
       expect(flagsOf(error)).toEqual(['isNetwork', 'requestFailure'])
-      expect(flagsOf(trpcFetchError(error))).toEqual(['isNetwork', 'requestFailure'])
     })
   })
 
@@ -138,9 +168,6 @@ describe('real errors from each source', () => {
     })
   })
 })
-
-const isNetworkError = (error: unknown) => classifySyncError(error).isNetwork
-const isServerError = (error: unknown) => classifySyncError(error).isServerError
 
 describe('classifySyncError', () => {
   describe('null, undefined, and non-error inputs', () => {
@@ -266,7 +293,22 @@ describe('classifySyncError', () => {
       expect(classifySyncError(new TypeError('Failed to fetch')).isNetwork).toBe(true)
       expect(classifySyncError(new Error('The network connection was lost.')).isNetwork).toBe(true)
       expect(classifySyncError(new Error('net::ERR_INTERNET_DISCONNECTED')).isNetwork).toBe(true)
-      expect(classifySyncError(new Error('socket hang up')).isNetwork).toBe(true)
+    })
+
+    // Not seen from a browser we test, but WebKit can pass on the system's wording
+    it.each([
+      'Could not connect: Connection refused',
+      'Connection reset by peer',
+      'Connection timed out',
+    ])('detects "%s"', message => {
+      expect(classifySyncError(new TypeError(message)).isNetwork).toBe(true)
+    })
+
+    it("ignores the engine's own timeouts and messages that only mention the network", () => {
+      expect(classifySyncError(new Error('Sync worker shutdown timed out')).isNetwork).toBe(false)
+      expect(classifySyncError(new Error('Heartbeat timeout')).isNetwork).toBe(false)
+      expect(classifySyncError(new Error('Re-encryption aborted: network error (x)')).isNetwork).toBe(false)
+      expect(classifySyncError(new Error('offline')).isNetwork).toBe(false)
     })
 
     it('detects transient network HTTP statuses', () => {
@@ -275,13 +317,6 @@ describe('classifySyncError', () => {
       expect(classifySyncError({ httpStatus: 504 }).isNetwork).toBe(true)
       expect(classifySyncError({ httpStatus: 408 }).isNetwork).toBe(true)
       expect(classifySyncError({ httpStatus: 429 }).isNetwork).toBe(true)
-    })
-
-    it('detects network error codes', () => {
-      expect(classifySyncError({ code: 'ECONNREFUSED' }).isNetwork).toBe(true)
-      expect(classifySyncError({ code: 'ECONNRESET' }).isNetwork).toBe(true)
-      expect(classifySyncError({ code: 'ETIMEDOUT' }).isNetwork).toBe(true)
-      expect(classifySyncError({ code: 'ENOTFOUND' }).isNetwork).toBe(true)
     })
 
     it('identifies network error in nested cause', () => {
@@ -297,21 +332,6 @@ describe('classifySyncError', () => {
       expect(classifySyncError({ httpStatus: 503 }).isServerError).toBe(true)
       expect(classifySyncError({ httpStatus: 599 }).isServerError).toBe(true)
       expect(classifySyncError({ httpStatus: 400 }).isServerError).toBe(false)
-    })
-
-    it('detects server error codes and names', () => {
-      expect(classifySyncError({ code: 'INTERNAL_SERVER_ERROR' }).isServerError).toBe(true)
-      expect(classifySyncError({ code: 'SERVER_ERROR' }).isServerError).toBe(true)
-
-      const internalErr = new Error('fail')
-      internalErr.name = 'InternalServerError'
-      expect(classifySyncError(internalErr).isServerError).toBe(true)
-    })
-
-    it('detects server error messages and primitives', () => {
-      expect(classifySyncError(new Error('Internal server error')).isServerError).toBe(true)
-      expect(classifySyncError(new Error('503 Service Unavailable')).isServerError).toBe(true)
-      expect(classifySyncError('Internal Server Error').isServerError).toBe(true)
     })
 
     it('identifies server error in nested cause', () => {
@@ -377,11 +397,11 @@ describe('classifySyncError', () => {
     })
 
     it('extracts name, message and code from a standard Error', () => {
-      const error = Object.assign(new TypeError('Invalid type'), { code: 'ECONNRESET' })
+      const error = Object.assign(new TypeError('Invalid type'), { code: 'UNAUTHORIZED' })
       const classified = classifySyncError(error)
       expect(classified.message).toBe('Invalid type')
       expect(classified.status).toBeUndefined()
-      expect(classified.isNetwork).toBe(true)
+      expect(classified.isAuth).toBe(true)
     })
 
     it('parses numeric string statuses and ignores non-numeric ones', () => {
@@ -399,7 +419,7 @@ describe('classifySyncError', () => {
 
     it('takes the outermost status, falling back to the first status in the cause chain', () => {
       expect(classifySyncError({ status: 400, cause: { status: 503 } }).status).toBe(400)
-      expect(classifySyncError({ message: 'Outer', cause: { cause: { code: 'ECONNREFUSED', status: 503 } } })).toMatchObject({
+      expect(classifySyncError({ message: 'Outer', cause: { cause: { status: 503 } } })).toMatchObject({
         status: 503,
         message: 'Outer',
         isNetwork: true,
@@ -432,186 +452,6 @@ describe('classifySyncError', () => {
       expect(classified.isAuth).toBe(false)
       expect(classified.status).toBe(503)
       expect(classified.message).toBe('503 Service Unavailable')
-    })
-  })
-})
-
-describe('convenience error predicate helpers', () => {
-  describe('isNetworkError', () => {
-    it('returns true when navigator.onLine is false', () => {
-      const originalNavigator = globalThis.navigator
-      try {
-        Object.defineProperty(globalThis, 'navigator', {
-          value: { onLine: false },
-          configurable: true,
-          writable: true,
-        })
-        expect(isNetworkError(new Error('something else'))).toBe(true)
-        expect(isNetworkError(null)).toBe(true)
-      } finally {
-        Object.defineProperty(globalThis, 'navigator', {
-          value: originalNavigator,
-          configurable: true,
-          writable: true,
-        })
-      }
-    })
-
-    it('returns false for null, undefined, and non-network errors', () => {
-      expect(isNetworkError(null)).toBe(false)
-      expect(isNetworkError(undefined)).toBe(false)
-      expect(isNetworkError(new Error('Corrupt document binary'))).toBe(false)
-      expect(isNetworkError(new Error('Validation failed'))).toBe(false)
-    })
-
-    it("ignores the engine's own timeouts and messages that only mention the network", () => {
-      expect(isNetworkError(new Error('Sync worker shutdown timed out'))).toBe(false)
-      expect(isNetworkError(new Error('Heartbeat timeout'))).toBe(false)
-      expect(isNetworkError(new Error('Re-encryption aborted: network error (x)'))).toBe(false)
-      expect(isNetworkError(new Error('offline'))).toBe(false)
-    })
-
-    it('detects standard fetch and network error messages', () => {
-      expect(isNetworkError(new TypeError('Failed to fetch'))).toBe(true)
-      expect(isNetworkError(new Error('NetworkError when attempting to fetch resource.'))).toBe(true)
-      expect(isNetworkError(new Error('The network connection was lost.'))).toBe(true)
-      expect(isNetworkError(new Error('The Internet connection appears to be offline.'))).toBe(true)
-      expect(isNetworkError(new Error('TypeError: fetch failed'))).toBe(true)
-      expect(isNetworkError(new Error('Load failed'))).toBe(true)
-      expect(isNetworkError(new TypeError('The request timed out.'))).toBe(true)
-      expect(isNetworkError(new Error('socket hang up'))).toBe(true)
-      expect(isNetworkError(new Error('net::ERR_INTERNET_DISCONNECTED'))).toBe(true)
-    })
-
-    it('detects network error names', () => {
-      const netErr = new Error('custom')
-      netErr.name = 'NetworkError'
-      expect(isNetworkError(netErr)).toBe(true)
-
-      const fetchErr = new Error('custom')
-      fetchErr.name = 'FetchError'
-      expect(isNetworkError(fetchErr)).toBe(true)
-
-      const abortErr = new Error('aborted')
-      abortErr.name = 'AbortError'
-      expect(isNetworkError(abortErr)).toBe(true)
-
-      const timeoutErr = new Error('timed out')
-      timeoutErr.name = 'TimeoutError'
-      expect(isNetworkError(timeoutErr)).toBe(true)
-    })
-
-    it('detects transient HTTP status codes', () => {
-      expect(isNetworkError({ httpStatus: 502 })).toBe(true)
-      expect(isNetworkError({ httpStatus: 503 })).toBe(true)
-      expect(isNetworkError({ httpStatus: 504 })).toBe(true)
-      expect(isNetworkError({ httpStatus: 408 })).toBe(true)
-      expect(isNetworkError({ httpStatus: 429 })).toBe(true)
-
-      // TRPC error shape
-      expect(isNetworkError({ data: { httpStatus: 503 } })).toBe(true)
-      expect(isNetworkError({ shape: { data: { httpStatus: 502 } } })).toBe(true)
-
-      // Non-network HTTP status codes
-      expect(isNetworkError({ httpStatus: 400 })).toBe(false)
-      expect(isNetworkError({ httpStatus: 401 })).toBe(false)
-      expect(isNetworkError({ httpStatus: 403 })).toBe(false)
-      expect(isNetworkError({ httpStatus: 404 })).toBe(false)
-    })
-
-    it('detects network error codes', () => {
-      expect(isNetworkError({ code: 'ECONNREFUSED' })).toBe(true)
-      expect(isNetworkError({ code: 'ECONNRESET' })).toBe(true)
-      expect(isNetworkError({ code: 'ETIMEDOUT' })).toBe(true)
-      expect(isNetworkError({ code: 'ENOTFOUND' })).toBe(true)
-      expect(isNetworkError({ code: 'EAI_AGAIN' })).toBe(true)
-      expect(isNetworkError({ code: 'TIMEOUT' })).toBe(true)
-      expect(isNetworkError({ data: { code: 'NETWORK_ERROR' } })).toBe(true)
-
-      expect(isNetworkError({ code: 'UNAUTHORIZED' })).toBe(false)
-      expect(isNetworkError({ code: 'BAD_REQUEST' })).toBe(false)
-    })
-
-    it('recursively inspects cause', () => {
-      const wrappedError = new Error('TRPC invocation failed')
-      ;(wrappedError as any).cause = new TypeError('Failed to fetch')
-
-      expect(isNetworkError(wrappedError)).toBe(true)
-
-      const nestedError = new Error('Outer error')
-      ;(nestedError as any).cause = { cause: { code: 'ECONNREFUSED' } }
-
-      expect(isNetworkError(nestedError)).toBe(true)
-    })
-  })
-
-  describe('isServerError', () => {
-    it('returns false for null, undefined, and non-server errors', () => {
-      expect(isServerError(null)).toBe(false)
-      expect(isServerError(undefined)).toBe(false)
-      expect(isServerError(new Error('Validation failed'))).toBe(false)
-      expect(isServerError(new TypeError('Failed to fetch'))).toBe(false)
-    })
-
-    it('detects 5xx HTTP status codes', () => {
-      expect(isServerError({ httpStatus: 500 })).toBe(true)
-      expect(isServerError({ httpStatus: 502 })).toBe(true)
-      expect(isServerError({ httpStatus: 503 })).toBe(true)
-      expect(isServerError({ httpStatus: 504 })).toBe(true)
-      expect(isServerError({ status: 500 })).toBe(true)
-      expect(isServerError({ statusCode: 500 })).toBe(true)
-
-      // TRPC error shapes
-      expect(isServerError({ data: { httpStatus: 500 } })).toBe(true)
-      expect(isServerError({ shape: { data: { httpStatus: 503 } } })).toBe(true)
-
-      // Non-5xx status codes
-      expect(isServerError({ httpStatus: 400 })).toBe(false)
-      expect(isServerError({ httpStatus: 401 })).toBe(false)
-      expect(isServerError({ httpStatus: 403 })).toBe(false)
-      expect(isServerError({ httpStatus: 404 })).toBe(false)
-      expect(isServerError({ httpStatus: 429 })).toBe(false)
-    })
-
-    it('detects server error codes', () => {
-      expect(isServerError({ code: 'INTERNAL_SERVER_ERROR' })).toBe(true)
-      expect(isServerError({ code: 'SERVER_ERROR' })).toBe(true)
-      expect(isServerError({ data: { code: 'INTERNAL_SERVER_ERROR' } })).toBe(true)
-
-      expect(isServerError({ code: 'UNAUTHORIZED' })).toBe(false)
-      expect(isServerError({ code: 'BAD_REQUEST' })).toBe(false)
-      expect(isServerError({ code: 'TIMEOUT' })).toBe(false)
-    })
-
-    it('detects server error names', () => {
-      const internalErr = new Error('custom')
-      internalErr.name = 'InternalServerError'
-      expect(isServerError(internalErr)).toBe(true)
-
-      const serverErr = new Error('custom')
-      serverErr.name = 'ServerError'
-      expect(isServerError(serverErr)).toBe(true)
-    })
-
-    it('detects standard server error messages', () => {
-      expect(isServerError(new Error('Internal server error'))).toBe(true)
-      expect(isServerError(new Error('Server error occurred while writing'))).toBe(true)
-      expect(isServerError(new Error('503 Service Unavailable'))).toBe(true)
-      expect(isServerError(new Error('502 Bad Gateway'))).toBe(true)
-      expect(isServerError(new Error('504 Gateway Timeout'))).toBe(true)
-      expect(isServerError('Internal Server Error')).toBe(true)
-    })
-
-    it('recursively inspects cause', () => {
-      const wrappedError = new Error('Operation failed')
-      ;(wrappedError as any).cause = { data: { httpStatus: 500 } }
-
-      expect(isServerError(wrappedError)).toBe(true)
-
-      const nestedError = new Error('Outer error')
-      ;(nestedError as any).cause = { cause: { code: 'INTERNAL_SERVER_ERROR' } }
-
-      expect(isServerError(nestedError)).toBe(true)
     })
   })
 })
