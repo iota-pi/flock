@@ -1,52 +1,18 @@
-import { MAX_REWRITE_ATTEMPTS, SnapshotRewriter, type SnapshotRewriterOptions } from './SnapshotRewriter'
+import { MAX_REWRITE_POLLS, SnapshotRewriter } from './SnapshotRewriter'
 import { SnapshotPusher } from './SnapshotPusher'
 import { SnapshotSchedule } from './SnapshotSchedule'
 import type { ItemSyncState } from './ItemSyncState'
-import type { ItemId } from '@vault/shared'
+import type { ItemId, ManifestEntry } from '@vault/shared'
 import { RecoveryManager } from './RecoveryManager'
 import { ClientEventHub } from './SyncEventHub'
-import { passthroughCodec } from './domain'
-import { SnapshotBuilder } from './SnapshotBuilder'
+import type { SnapshotBuilder } from './SnapshotBuilder'
 import { SyncApiClient } from './SyncApiClient'
 import { SyncSessionState } from './SyncSessionState'
 import { upsertManualRecoveryEntry } from '../shared/manualRecoveryStore'
-import { SYNC_TIMEOUTS } from '../shared/syncConfig'
-import { createMockKeyProvider, createMockVault, docLookupFromRepo, noLogCoverage, spyOnVaultTrpc } from './__test__/testUtils'
+import { spyOnVaultTrpc } from './__test__/testUtils'
 import { spyOnExports } from '../../test/moduleMocks'
 import { setApiAuthToken } from '../keys/runtime'
 import * as manualRecoveryStoreModule from '../shared/manualRecoveryStore'
-import * as docStoreModule from './docStore'
-import * as automergeModule from './utils/automerge'
-import * as Automerge from '@automerge/automerge/slim'
-
-const mockPutSnapshots = vi.fn()
-const mockListItemIds = vi.fn()
-const mockFetchManifest = vi.fn()
-
-const vault = {
-  ...createMockVault(),
-  encryptBytes: vi.fn().mockResolvedValue({
-    iv: 'mock-iv',
-    cipher: 'mock-cipher',
-    kver: '1',
-  }),
-}
-const keys = createMockKeyProvider(vault)
-
-/** With the empty manifest the mock serves by default, this rewrites every item */
-const REWRITE = { belowKeyVersion: '2' }
-
-/** Fills in what the server always returns: a successful batch stores every snapshot, at version 1 */
-async function withSnapshotResults(input: any, response: any) {
-  const resolved = await response
-  if (!resolved) {
-    return resolved
-  }
-  const persisted = resolved.persisted ?? (resolved.success ? input.snapshots.length : 0)
-  const results = resolved.results
-    ?? (persisted === input.snapshots.length ? input.snapshots.map((s: any) => ({ itemId: s.itemId, version: 1 })) : [])
-  return { ...resolved, persisted, results }
-}
 
 /** The dirty queue, with a tick for each marking as `ItemSyncState` keeps it */
 class DirtyQueue {
@@ -85,66 +51,12 @@ class DirtyQueue {
   }
 }
 
-interface TestDeps extends Omit<SnapshotRewriterOptions, 'accountId' | 'runPollNow' | 'apiClient' | 'schedule' | 'state'> {
-  apiClient: SyncApiClient
-  schedule: SnapshotSchedule
-  state: DirtyQueue
-  builder: Pick<SnapshotBuilder, 'build'>
-  pushToLog: (itemIds: ItemId[], signal?: AbortSignal) => Promise<void>
-  recoveryManager: RecoveryManager
-  maxPayloadBytes?: number
-  runPollNow?: () => Promise<void>
-}
+const OLD_KEY = '1'
+const NEW_KEY = '2'
+const REWRITE = { belowKeyVersion: NEW_KEY }
 
-/**
- * A rewriter, and the snapshot pusher whose snapshot phase uploads what it marks. `poll` runs one
- * after another as the orchestrator does, each running the snapshot phase and then the rewrite phase
- * as `SyncPoller.executePoll` does, and `outcomes` records whether each succeeded or threw.
- */
-function createRewriter(deps: TestDeps) {
-  const outcomes: Array<'success' | 'failure'> = []
-  const parts: { rewriter?: SnapshotRewriter; pusher?: SnapshotPusher } = {}
-  let lastPoll = Promise.resolve()
-  const poll = () => {
-    lastPoll = lastPoll.then(async () => {
-      const { rewriter, pusher } = parts as Required<typeof parts>
-      try {
-        rewriter.beforeSnapshotPhase()
-        await pusher.pushDue(new AbortController().signal)
-        rewriter.runDue()
-        outcomes.push('success')
-      } catch (error) {
-        rewriter.onPollStopped(error)
-        outcomes.push('failure')
-      }
-    })
-    return lastPoll
-  }
-  const rewriter = new SnapshotRewriter({ accountId: 'test-account', runPollNow: poll, ...deps })
-  const pusher = new SnapshotPusher({
-    accountId: 'test-account',
-    session: deps.session,
-    schedule: deps.schedule,
-    state: deps.state as unknown as ItemSyncState,
-    builder: deps.builder,
-    pushToLog: deps.pushToLog,
-    storeDocs: vi.fn().mockResolvedValue(undefined),
-    onSnapshotStored: details => rewriter.onSnapshotStored(details),
-    onSnapshotAbandoned: (itemId, reason) => rewriter.onSnapshotAbandoned(itemId, reason),
-    recoveryManager: deps.recoveryManager,
-    apiClient: deps.apiClient,
-    eventHub: new ClientEventHub(),
-    maxPayloadBytes: deps.maxPayloadBytes,
-    runPollNow: vi.fn().mockResolvedValue(undefined),
-    isCaughtUp: () => deps.catchUp.isCaughtUp,
-    hasPendingMarks: vi.fn().mockReturnValue(false),
-  })
-  parts.rewriter = rewriter
-  parts.pusher = pusher
-  return { rewriter, outcomes, poll }
-}
-
-const readyDoc = { isReady: () => true, doc: () => ({ id: 'item-doc', type: 'note' }) }
+const id = (name: string) => name as ItemId
+const payload = (kver?: string) => ({ iv: 'iv', cipher: 'cipher', ...(kver ? { kver } : {}) })
 
 /** A device that never catches up, whose wait ends only when its signal aborts */
 function stalledCatchUp(): { isCaughtUp: boolean; whenCaughtUp: (signal?: AbortSignal) => Promise<void> } {
@@ -156,161 +68,228 @@ function stalledCatchUp(): { isCaughtUp: boolean; whenCaughtUp: (signal?: AbortS
   }
 }
 
-function createDeps(overrides: Partial<TestDeps> = {}): TestDeps {
+/**
+ * A rewriter with the pusher whose snapshot phase uploads what it marks, and a server that keeps each
+ * item's key version. Polls run one after another, as the orchestrator's do. The device has `items`,
+ * all stored under the old key, and has just rotated to the new one.
+ */
+function setUp({ items = ['item-1', 'item-2'], ...options }: {
+  items?: string[]
+  catchUp?: ReturnType<typeof stalledCatchUp>
+  maxPayloadBytes?: number
+} = {}) {
   const state = new DirtyQueue()
   const session = new SyncSessionState()
-  return {
-    builder: builderWith(async () => readyDoc),
-    indexManager: { listItemIds: () => mockListItemIds() },
-    apiClient: new SyncApiClient(),
-    recoveryManager: new RecoveryManager({ accountId: 'test-account', eventHub: new ClientEventHub() }),
-    session,
-    catchUp: { isCaughtUp: true, whenCaughtUp: vi.fn().mockResolvedValue(undefined) },
-    pushToLog: vi.fn().mockResolvedValue(undefined),
+  const schedule = new SnapshotSchedule({ state: state as unknown as ItemSyncState, session })
+  const catchUp = options.catchUp ?? { isCaughtUp: true, whenCaughtUp: vi.fn().mockResolvedValue(undefined) }
+  const apiClient = new SyncApiClient()
+  const onStage = vi.fn()
+  let activeKey = NEW_KEY
+  const stored = new Map<string, Omit<ManifestEntry, 'itemId'>>(
+    items.map(item => [item, { version: 1, heads: payload(OLD_KEY) }]),
+  )
+  const listManifest = () => Array.from(stored, ([item, entry]) => ({ ...entry, itemId: id(item) }))
+
+  const fetchManifest = vi.fn(async () => ({ success: true, manifest: listManifest() }))
+  const store = (input: { snapshots: Array<{ itemId: ItemId; heads?: ManifestEntry['heads'] }> }) => {
+    for (const { itemId, heads } of input.snapshots) stored.set(itemId, { version: 2, heads })
+    return {
+      success: true,
+      persisted: input.snapshots.length,
+      results: input.snapshots.map(({ itemId }) => ({ itemId, version: 2 })),
+    }
+  }
+  const putSnapshots = vi.fn(async (input: any) => store(input))
+  spyOnVaultTrpc({ putSnapshots, fetchManifest })
+
+  const build = vi.fn<SnapshotBuilder['build']>(async itemId => ({
+    type: 'success',
+    snapshot: { itemId, snapshot: payload(activeKey), heads: payload(activeKey) },
+    heads: ['head'],
+  }))
+
+  // Each needs the next: the rewriter polls, a poll runs the pusher, and the pusher tells the rewriter
+  const parts = {} as { rewriter: SnapshotRewriter; pusher: SnapshotPusher }
+  let lastPoll: Promise<unknown> = Promise.resolve()
+  const poll = vi.fn((): Promise<boolean> => {
+    const run = lastPoll.then(async () => {
+      if (!session.isOperational) return false
+      try {
+        await parts.pusher.pushDue(new AbortController().signal)
+        return true
+      } catch {
+        return false
+      }
+    })
+    lastPoll = run
+    return run
+  })
+  parts.rewriter = new SnapshotRewriter({
+    accountId: 'test-account',
+    schedule,
     state,
-    schedule: new SnapshotSchedule({ state: state as unknown as ItemSyncState, session }),
-    ...overrides,
+    indexManager: { listItemIds: async () => items.map(id) },
+    apiClient,
+    session,
+    catchUp,
+    runPollNow: poll,
+    onStage,
+  })
+  parts.pusher = new SnapshotPusher({
+    accountId: 'test-account',
+    session,
+    schedule,
+    state: state as unknown as ItemSyncState,
+    builder: { build },
+    pushToLog: vi.fn().mockResolvedValue(undefined),
+    storeDocs: vi.fn().mockResolvedValue(undefined),
+    onSnapshotStored: details => parts.rewriter.onSnapshotStored(details),
+    recoveryManager: new RecoveryManager({ accountId: 'test-account', eventHub: new ClientEventHub() }),
+    apiClient,
+    eventHub: new ClientEventHub(),
+    maxPayloadBytes: options.maxPayloadBytes,
+    runPollNow: poll,
+    isCaughtUp: () => catchUp.isCaughtUp,
+    hasPendingMarks: () => false,
+  })
+
+  return {
+    rewriter: parts.rewriter,
+    state, schedule, session, stored, listManifest, store, fetchManifest, putSnapshots, build, poll, onStage,
+    uploads: () => putSnapshots.mock.calls.map(([input]) => input.snapshots.map((s: { itemId: ItemId }) => s.itemId)),
+    setActiveKey: (kver: string) => { activeKey = kver },
   }
 }
 
-/** A builder that finds each document through `find`, so a test can make some items fail */
-function builderWith(find: (url: string) => Promise<unknown>) {
-  return new SnapshotBuilder(docLookupFromRepo({ find }), keys, passthroughCodec, noLogCoverage)
-}
-
-/** A builder whose build fails for `badItem`, and works for every other item */
-function failingFor(badItem: string) {
-  return builderWith(async url => (
-    url === `automerge:${badItem}`
-      ? { isReady: () => true, doc: () => { throw new Error('Corrupt document') } }
-      : readyDoc
-  ))
-}
-
 beforeEach(() => {
-  vi.clearAllMocks()
   setApiAuthToken('mock-token')
-  mockFetchManifest.mockReset().mockResolvedValue({ success: true, manifest: [] })
-  spyOnVaultTrpc({
-    putSnapshots: (...args: any[]) => withSnapshotResults(args[0], mockPutSnapshots(...args)),
-    fetchManifest: (...args: any[]) => mockFetchManifest(...args),
-  })
+  vi.spyOn(console, 'warn').mockImplementation(() => {})
+  vi.spyOn(console, 'error').mockImplementation(() => {})
   spyOnExports(manualRecoveryStoreModule, {
     upsertManualRecoveryEntry: vi.fn().mockResolvedValue({ entry: { id: 'mock-entry' }, changed: true }),
-  })
-  spyOnExports(docStoreModule, {
-    normalizeItemSnapshot: vi.fn().mockReturnValue({
-      type: 'note',
-      deleted: false,
-    }),
-  })
-  spyOnExports(automergeModule, {
-    toAutomergeUrlFromItemId: vi.fn().mockImplementation((id: string) => `automerge:${id}`),
-  })
-  spyOnExports(Automerge, {
-    save: vi.fn().mockReturnValue(new Uint8Array([1, 2, 3])),
-    getHeads: vi.fn().mockReturnValue(['mock-head']),
   })
 })
 
 describe('SnapshotRewriter.request', () => {
-  let deps: TestDeps
-  let rewriter: SnapshotRewriter
-  let outcomes: Array<'success' | 'failure'>
-  let poll: () => Promise<void>
-
-  beforeEach(() => {
-    deps = createDeps()
-    ;({ rewriter, outcomes, poll } = createRewriter(deps))
-  })
-
-  afterEach(() => {
-    rewriter.cancel()
-  })
-
-  it('throws an error if there is no session token', async () => {
-    setApiAuthToken('')
-    await expect(rewriter.request(REWRITE)).rejects.toThrow('No active session token available')
-  })
-
-  it('handles an empty item list without a poll', async () => {
-    mockListItemIds.mockResolvedValue([])
-
+  it('marks the items dirty, saving the flags at once, and polls until they are uploaded', async () => {
+    const { rewriter, state, poll, uploads } = setUp()
     const onProgress = vi.fn()
-    const result = await rewriter.request({ ...REWRITE, onProgress })
 
-    expect(result).toEqual({ succeeded: [], failed: [] })
-    expect(onProgress).toHaveBeenCalledWith(0, 0)
-    expect(mockPutSnapshots).not.toHaveBeenCalled()
-    await vi.waitFor(() => expect(outcomes).toEqual([]))
-  })
-
-  it('marks every item dirty and saves the flags at once, so the poll\'s snapshot phase uploads them', async () => {
-    mockListItemIds.mockResolvedValue(['item-1', 'item-2'])
-    mockPutSnapshots.mockResolvedValue({ success: true })
-
-    const onProgress = vi.fn()
     const result = await rewriter.request({ ...REWRITE, onProgress })
 
     expect(result).toEqual({ succeeded: ['item-1', 'item-2'], failed: [] })
-    expect(deps.state.flushPendingSave).toHaveBeenCalled()
-    expect(mockPutSnapshots).toHaveBeenCalledTimes(1)
-    expect(mockPutSnapshots.mock.calls[0][0].snapshots.map((s: any) => s.itemId)).toEqual(['item-1', 'item-2'])
-    expect(onProgress).toHaveBeenLastCalledWith(2, 2)
-    expect(outcomes).toEqual(['success'])
+    expect(uploads()).toEqual([['item-1', 'item-2']])
+    expect(state.flushPendingSave).toHaveBeenCalled()
+    expect(state.dirtyCount).toBe(0)
+    expect(poll).toHaveBeenCalledTimes(1)
+    expect(onProgress.mock.calls).toEqual([[0, 2], [1, 2], [2, 2], [2, 2]])
     expect(rewriter.stage).toBeNull()
-    expect(deps.state.dirtyCount).toBe(0)
   })
 
-  it('counts no snapshot built before it marked the item, which may hold the old key', async () => {
-    mockListItemIds.mockResolvedValue(['item-1'])
-    mockPutSnapshots.mockResolvedValue({ success: true })
-    deps.state.markDirty('item-1' as ItemId)
-    const builtBefore = deps.state.getDirtyTick('item-1' as ItemId)!
-    const { rewriter: marking, poll: pollLater } = createRewriter({ ...deps, runPollNow: async () => {} })
+  it('rewrites only items whose heads are under an older key, comparing versions as numbers', async () => {
+    const { rewriter, stored, setActiveKey, uploads } = setUp({ items: ['old', 'current', 'newer', 'no-kver'] })
+    stored.set('old', { version: 1, heads: payload('9') })
+    stored.set('current', { version: 1, heads: payload('10') })
+    stored.set('newer', { version: 1, heads: payload('11') })
+    stored.set('no-kver', { version: 1, heads: payload() })
+    setActiveKey('10')
 
-    const request = marking.request(REWRITE)
-    await vi.waitFor(() => expect(marking.stage).toBe('reencrypting'))
-    marking.onSnapshotStored({ itemId: 'item-1' as ItemId, heads: undefined, tick: builtBefore })
-    marking.runDue()
-    expect(deps.state.isDirty('item-1' as ItemId)).toBe(true)
+    const result = await rewriter.request({ belowKeyVersion: '10' })
 
-    await pollLater()
-
-    expect(await request).toEqual({ succeeded: ['item-1'], failed: [] })
-    expect(mockPutSnapshots).toHaveBeenCalledTimes(1)
+    expect(result).toEqual({ succeeded: ['old', 'no-kver'], failed: [] })
+    expect(uploads()).toEqual([['old', 'no-kver']])
   })
 
-  it('counts an item that leaves the queue without a snapshot or a failure, such as a manifest delete', async () => {
-    mockListItemIds.mockResolvedValue(['item-1'])
-    const { rewriter: marking } = createRewriter({ ...deps, runPollNow: async () => {} })
+  it("rewrites items whose key it can't tell, but not ones the server has deleted", async () => {
+    const { rewriter, stored } = setUp({ items: ['headless', 'missing', 'deleted'] })
+    stored.set('headless', { version: 1 })
+    stored.delete('missing')
+    stored.set('deleted', { version: 2, isDeleted: true })
 
-    const request = marking.request(REWRITE)
-    await vi.waitFor(() => expect(deps.state.isDirty('item-1' as ItemId)).toBe(true))
-    deps.schedule.deleteDirtyItem('item-1' as ItemId)
-    marking.runDue()
-
-    expect(await request).toEqual({ succeeded: ['item-1'], failed: [] })
+    expect(await rewriter.request(REWRITE)).toEqual({ succeeded: ['headless', 'missing'], failed: [] })
   })
 
-  it('fails an item the snapshot phase quarantines, with why, rewriting the rest', async () => {
-    vi.spyOn(console, 'error').mockImplementation(() => {})
-    mockListItemIds.mockResolvedValue(['item-1', 'item-bad', 'item-2'])
-    mockPutSnapshots.mockResolvedValue({ success: true })
-    const { rewriter: failing, poll: pollFailing } = createRewriter({ ...deps, builder: failingFor('item-bad') })
+  it('finishes without a poll when nothing is left', async () => {
+    const { rewriter, stored, poll } = setUp({ items: ['item-1'] })
+    stored.set('item-1', { version: 1, heads: payload(NEW_KEY) })
     const onProgress = vi.fn()
 
-    const request = failing.request({ ...REWRITE, onProgress })
-    // The request's own poll is the first
-    await vi.waitFor(() => expect(failing.stage).toBe('reencrypting'))
-    for (let i = 1; i < MAX_REWRITE_ATTEMPTS; i += 1) {
-      await pollFailing()
-    }
+    expect(await rewriter.request({ ...REWRITE, onProgress })).toEqual({ succeeded: [], failed: [] })
 
-    expect(await request).toEqual({
-      succeeded: ['item-1', 'item-2'],
-      failed: [{ itemId: 'item-bad', error: expect.stringContaining('Corrupt document') }],
+    expect(onProgress).toHaveBeenCalledWith(0, 0)
+    expect(poll).not.toHaveBeenCalled()
+  })
+
+  // The manifest comes from an index, which can be a moment behind the uploads
+  it('trusts the server storing a snapshot over a manifest that still shows the old key', async () => {
+    const { rewriter, fetchManifest, listManifest } = setUp()
+    const before = listManifest()
+    fetchManifest.mockImplementation(async () => ({ success: true, manifest: before }))
+
+    expect(await rewriter.request(REWRITE)).toEqual({ succeeded: ['item-1', 'item-2'], failed: [] })
+    expect(fetchManifest).toHaveBeenCalledTimes(1)
+  })
+
+  it('counts no snapshot stored under the old key, such as one a poll in flight had built', async () => {
+    const { rewriter, schedule, poll, putSnapshots, store, setActiveKey, uploads } = setUp({ items: ['item-1'] })
+    let release!: () => void
+    putSnapshots.mockImplementationOnce(async input => {
+      await new Promise<void>(resolve => { release = resolve })
+      return store(input)
     })
+    setActiveKey(OLD_KEY)
+    schedule.markItemsDirtyNow([id('item-1')])
+    void poll()
+    await vi.waitFor(() => expect(putSnapshots).toHaveBeenCalled())
+    setActiveKey(NEW_KEY)
+    const onProgress = vi.fn()
+
+    const request = rewriter.request({ ...REWRITE, onProgress })
+    await vi.waitFor(() => expect(poll).toHaveBeenCalledTimes(2))
+    release()
+
+    expect(await request).toEqual({ succeeded: ['item-1'], failed: [] })
+    expect(uploads()).toEqual([['item-1'], ['item-1']])
+    expect(onProgress.mock.calls).toEqual([[0, 1], [1, 1], [1, 1]])
+  })
+
+  it('counts an item edited during its upload as done, without polling for the edit', async () => {
+    const { rewriter, state, poll, putSnapshots, store } = setUp({ items: ['item-1'] })
+    putSnapshots.mockImplementationOnce(async input => {
+      state.markDirty(id('item-1'))
+      return store(input)
+    })
+
+    expect(await rewriter.request(REWRITE)).toEqual({ succeeded: ['item-1'], failed: [] })
+
+    expect(poll).toHaveBeenCalledTimes(1)
+    expect(state.isDirty(id('item-1'))).toBe(true)
+  })
+
+  it('counts an item deleted during the rewrite as done', async () => {
+    const { rewriter, state, stored, build } = setUp({ items: ['item-1'] })
+    build.mockImplementationOnce(async () => {
+      // As a manifest delete does
+      stored.set('item-1', { version: 2, isDeleted: true })
+      state.clearDirty(id('item-1'))
+      return { type: 'held' }
+    })
+
+    expect(await rewriter.request(REWRITE)).toEqual({ succeeded: ['item-1'], failed: [] })
+  })
+
+  it('fails an item the snapshot phase quarantines, rewriting the rest', async () => {
+    const { rewriter, build, poll } = setUp({ items: ['item-1', 'item-bad', 'item-2'] })
+    const buildItem = build.getMockImplementation()!
+    build.mockImplementation(async (itemId, ...rest) => (
+      itemId === 'item-bad' ? { type: 'error', reason: 'Corrupt document' } : buildItem(itemId, ...rest)
+    ))
+    const onProgress = vi.fn()
+
+    const result = await rewriter.request({ ...REWRITE, onProgress })
+
+    expect(result).toEqual({ succeeded: ['item-1', 'item-2'], failed: [{ itemId: 'item-bad', error: expect.any(String) }] })
+    expect(poll).toHaveBeenCalledTimes(MAX_REWRITE_POLLS)
     expect(upsertManualRecoveryEntry).toHaveBeenCalledWith('test-account', {
       itemId: 'item-bad',
       kind: 'snapshotFailure',
@@ -320,479 +299,232 @@ describe('SnapshotRewriter.request', () => {
   })
 
   it('fails an oversized item at the first poll, as the snapshot phase quarantines it', async () => {
-    vi.spyOn(console, 'error').mockImplementation(() => {})
-    mockListItemIds.mockResolvedValue(['item-1'])
-    // Each mock snapshot is about 150 bytes
-    const { rewriter: small } = createRewriter({ ...deps, maxPayloadBytes: 100 })
+    const { rewriter, poll, putSnapshots } = setUp({ items: ['item-1'], maxPayloadBytes: 10 })
 
-    const result = await small.request(REWRITE)
+    const result = await rewriter.request(REWRITE)
 
-    expect(result).toEqual({
-      succeeded: [],
-      failed: [{ itemId: 'item-1', error: expect.stringContaining('exceeds the') }],
-    })
-    expect(mockPutSnapshots).not.toHaveBeenCalled()
+    expect(result).toEqual({ succeeded: [], failed: [{ itemId: 'item-1', error: expect.any(String) }] })
+    expect(poll).toHaveBeenCalledTimes(1)
+    expect(putSnapshots).not.toHaveBeenCalled()
   })
 
   // Nothing is wrong with it, so it stays dirty and a later poll rewrites it, as for any dirty item
   it('fails an item still waiting after its polls without quarantining it, leaving it dirty', async () => {
-    vi.spyOn(console, 'warn').mockImplementation(() => {})
-    mockListItemIds.mockResolvedValue(['item-1'])
-    const builder = { build: vi.fn().mockResolvedValue({ type: 'deferred' }) }
-    const { rewriter: deferring, poll: pollDeferring } = createRewriter({ ...deps, builder })
-
-    const request = deferring.request(REWRITE)
-    // The request's own poll is the first
-    await vi.waitFor(() => expect(deferring.stage).toBe('reencrypting'))
-    for (let i = 1; i < MAX_REWRITE_ATTEMPTS; i += 1) {
-      await pollDeferring()
-    }
-
-    expect(await request).toEqual({
-      succeeded: [],
-      failed: [{ itemId: 'item-1', error: expect.stringContaining('still waiting') }],
-    })
-    expect(upsertManualRecoveryEntry).not.toHaveBeenCalled()
-    expect(deps.state.isDirty('item-1' as ItemId)).toBe(true)
-    expect(deferring.stage).toBeNull()
-  })
-
-  describe('request failures', () => {
-    it.each([
-      ['a network error', new TypeError('Failed to fetch'), /Re-encryption aborted: network error/],
-      ['an HTTP 500', { data: { httpStatus: 500, code: 'INTERNAL_SERVER_ERROR' }, message: 'Internal server error' }, /Re-encryption aborted: server error/],
-      ['a 503', { status: 503, message: 'Service Unavailable' }, /Re-encryption aborted: server error/],
-    ])('fails the poll on %s, quarantining nothing and leaving the items dirty', async (_name, error, message) => {
-      vi.spyOn(console, 'warn').mockImplementation(() => {})
-      mockListItemIds.mockResolvedValue(['item-1', 'item-2'])
-      mockPutSnapshots.mockRejectedValue(error)
-
-      await expect(rewriter.request(REWRITE)).rejects.toThrow(message)
-
-      expect(upsertManualRecoveryEntry).not.toHaveBeenCalled()
-      expect(outcomes).toEqual(['failure'])
-      expect(deps.state.listDirty()).toEqual(['item-1', 'item-2'])
-      expect(rewriter.stage).toBe('reencrypting')
-    })
-
-    it('goes on at the next poll, settling the pass for a later request', async () => {
-      vi.spyOn(console, 'warn').mockImplementation(() => {})
-      mockListItemIds.mockResolvedValue(['item-1', 'item-2'])
-      mockPutSnapshots.mockRejectedValueOnce(new TypeError('Failed to fetch')).mockResolvedValue({ success: true })
-
-      await expect(rewriter.request(REWRITE)).rejects.toThrow(/network error/)
-      await poll()
-
-      expect(outcomes).toEqual(['failure', 'success'])
-      expect(deps.state.dirtyCount).toBe(0)
-      expect(rewriter.stage).toBeNull()
-    })
-  })
-
-  it('stops at once, quarantining nothing, while offline', async () => {
-    mockListItemIds.mockResolvedValue(['item-1'])
-    deps.session.setOnline(false)
-
-    await expect(rewriter.request(REWRITE)).rejects.toThrow(/Re-encryption aborted: network error \(offline\)/)
-
-    expect(mockPutSnapshots).not.toHaveBeenCalled()
-    expect(deps.state.dirtyCount).toBe(0)
-  })
-
-  it('rejects a caller when no poll can run, leaving the items dirty', async () => {
-    mockListItemIds.mockResolvedValue(['item-1'])
-    const { rewriter: skipped } = createRewriter({
-      ...deps,
-      runPollNow: async () => { deps.session.setOnline(false) },
-    })
-
-    await expect(skipped.request(REWRITE)).rejects.toThrow('could not run')
-
-    expect(deps.state.isDirty('item-1' as ItemId)).toBe(true)
-    skipped.cancel()
-  })
-
-  it('rejects its callers when a poll stops before the rewrite phase, leaving the items dirty', async () => {
-    mockListItemIds.mockResolvedValue(['item-1'])
-    const pollFailure = new TypeError('Failed to fetch')
-    const { rewriter: stopped } = createRewriter({
-      ...deps,
-      runPollNow: async () => { stopped.onPollStopped(pollFailure) },
-    })
-
-    await expect(stopped.request(REWRITE)).rejects.toThrow(/Re-encryption aborted: network error/)
-
-    expect(deps.state.isDirty('item-1' as ItemId)).toBe(true)
-    expect(stopped.stage).toBe('reencrypting')
-    stopped.cancel()
-  })
-})
-
-// Over the storage quota the server refuses every upload, but nothing is wrong with pulls, so the
-// poll mustn't fail and back off, as it doesn't for the snapshot phase
-describe('SnapshotRewriter at the storage quota', () => {
-  const quotaError = () => Object.assign(new Error('QUOTA_EXCEEDED'), {
-    data: { code: 'TOO_MANY_REQUESTS', httpStatus: 429 },
-  })
-  const items = ['item-1', 'item-2']
-
-  let deps: TestDeps
-  let rewriter: SnapshotRewriter
-  let outcomes: Array<'success' | 'failure'>
-  let poll: () => Promise<void>
-
-  beforeEach(() => {
-    vi.setSystemTime(1000)
-    vi.spyOn(console, 'warn').mockImplementation(() => {})
-    mockListItemIds.mockResolvedValue(items)
-    deps = createDeps()
-    ;({ rewriter, outcomes, poll } = createRewriter(deps))
-  })
-
-  afterEach(() => {
-    rewriter.cancel()
-    vi.useRealTimers()
-  })
-
-  it('rejects its callers with the quota, leaving the items dirty, without failing the poll', async () => {
-    mockPutSnapshots.mockRejectedValue(quotaError())
-
-    await expect(rewriter.request(REWRITE)).rejects.toThrow(/its quotas/)
-
-    expect(outcomes).toEqual(['success'])
-    expect(mockPutSnapshots).toHaveBeenCalledTimes(1)
-    expect(upsertManualRecoveryEntry).not.toHaveBeenCalled()
-    expect(deps.state.listDirty()).toEqual(items)
-    expect(rewriter.stage).toBe('reencrypting')
-    expect(deps.session.outboundQuota.isDeferred()).toBe(true)
-  })
-
-  it('waits out the quota delay without counting its polls, then goes on', async () => {
-    mockPutSnapshots.mockRejectedValueOnce(quotaError()).mockResolvedValue({ success: true })
-    await expect(rewriter.request(REWRITE)).rejects.toThrow(/its quotas/)
-
-    for (let i = 0; i < MAX_REWRITE_ATTEMPTS; i += 1) {
-      await poll()
-    }
-    expect(mockPutSnapshots).toHaveBeenCalledTimes(1)
-    expect(rewriter.stage).toBe('reencrypting')
-
-    vi.setSystemTime(1000 + SYNC_TIMEOUTS.outboundQuotaRetry)
-    await poll()
-
-    expect(mockPutSnapshots).toHaveBeenCalledTimes(2)
-    expect(deps.state.dirtyCount).toBe(0)
-    expect(rewriter.stage).toBeNull()
-  })
-
-  it('tries again at once for a new request, as storage may have freed up', async () => {
-    mockPutSnapshots.mockRejectedValueOnce(quotaError()).mockResolvedValue({ success: true })
-    await expect(rewriter.request(REWRITE)).rejects.toThrow(/its quotas/)
+    const { rewriter, build, state, poll } = setUp({ items: ['item-1'] })
+    build.mockResolvedValue({ type: 'deferred' })
 
     const result = await rewriter.request(REWRITE)
 
-    expect(result.succeeded).toEqual(items)
-    expect(deps.session.outboundQuota.isDeferred()).toBe(false)
+    expect(result).toEqual({ succeeded: [], failed: [{ itemId: 'item-1', error: expect.any(String) }] })
+    expect(poll).toHaveBeenCalledTimes(MAX_REWRITE_POLLS)
+    expect(upsertManualRecoveryEntry).not.toHaveBeenCalled()
+    expect(state.isDirty(id('item-1'))).toBe(true)
   })
 })
 
-describe('SnapshotRewriter.request below a key version', () => {
-  const heads = (kver?: string) => ({ iv: 'iv', cipher: 'cipher', ...(kver ? { kver } : {}) })
-  const serveManifest = (manifest: unknown[]) => mockFetchManifest.mockResolvedValue({ success: true, manifest })
-  const uploaded = () => mockPutSnapshots.mock.calls.map(([input]) => input.snapshots.map((s: any) => s.itemId))
+describe('SnapshotRewriter stopping early', () => {
+  it('needs a session token', async () => {
+    const { rewriter } = setUp()
+    setApiAuthToken('')
 
-  let deps: TestDeps
-
-  beforeEach(() => {
-    mockPutSnapshots.mockResolvedValue({ success: true })
-    deps = createDeps()
+    await expect(rewriter.request(REWRITE)).rejects.toThrow('No active session token available')
   })
 
-  it('rewrites only items whose heads are under an older key, comparing versions as numbers', async () => {
-    mockListItemIds.mockResolvedValue(['old', 'current', 'newer', 'no-kver'])
-    serveManifest([
-      { itemId: 'old', version: 1, heads: heads('9') },
-      { itemId: 'current', version: 1, heads: heads('10') },
-      { itemId: 'newer', version: 1, heads: heads('11') },
-      { itemId: 'no-kver', version: 1, heads: heads() },
-    ])
-    const onProgress = vi.fn()
+  it('marks nothing while offline', async () => {
+    const { rewriter, session, state } = setUp()
+    session.setOnline(false)
 
-    const result = await createRewriter(deps).rewriter.request({ belowKeyVersion: '10', onProgress })
+    await expect(rewriter.request(REWRITE)).rejects.toThrow('offline')
 
-    expect(mockFetchManifest.mock.calls[0][0]).toEqual({ account: 'test-account' })
-    expect(result).toEqual({ succeeded: ['old', 'no-kver'], failed: [] })
-    expect(uploaded()).toEqual([['old', 'no-kver']])
-    expect(onProgress).toHaveBeenLastCalledWith(2, 2)
-  })
-
-  it("rewrites items whose key it can't tell, but not ones the server has deleted", async () => {
-    mockListItemIds.mockResolvedValue(['headless', 'missing', 'deleted'])
-    serveManifest([{ itemId: 'headless', version: 1 }, { itemId: 'deleted', version: 2, isDeleted: true }])
-
-    const result = await createRewriter(deps).rewriter.request({ belowKeyVersion: '3' })
-
-    expect(result).toEqual({ succeeded: ['headless', 'missing'], failed: [] })
-  })
-
-  it('finishes without a poll when nothing is left', async () => {
-    mockListItemIds.mockResolvedValue(['item-1'])
-    serveManifest([{ itemId: 'item-1', version: 1, heads: heads('3') }])
-    const { rewriter, outcomes } = createRewriter(deps)
-
-    expect(await rewriter.request({ belowKeyVersion: '3' })).toEqual({ succeeded: [], failed: [] })
-
-    expect(outcomes).toEqual([])
-    expect(rewriter.stage).toBeNull()
+    expect(state.dirtyCount).toBe(0)
   })
 
   it('marks nothing when the manifest cannot be fetched', async () => {
-    mockListItemIds.mockResolvedValue(['item-1'])
-    mockFetchManifest.mockRejectedValue(new TypeError('Failed to fetch'))
-    const { rewriter } = createRewriter(deps)
+    const { rewriter, fetchManifest, state } = setUp()
+    fetchManifest.mockRejectedValue(new TypeError('Failed to fetch'))
 
-    await expect(rewriter.request({ belowKeyVersion: '3' })).rejects.toThrow(/Re-encryption aborted: network error/)
+    await expect(rewriter.request(REWRITE)).rejects.toThrow('sync could not finish')
 
-    expect(deps.state.dirtyCount).toBe(0)
+    expect(state.dirtyCount).toBe(0)
+  })
+
+  it('rejects when a poll fails, quarantining nothing and leaving the items for later polls', async () => {
+    const { rewriter, putSnapshots, poll, state } = setUp()
+    putSnapshots.mockRejectedValueOnce(new TypeError('Failed to fetch'))
+
+    await expect(rewriter.request(REWRITE)).rejects.toThrow('sync could not finish')
+
+    expect(poll).toHaveBeenCalledTimes(1)
+    expect(upsertManualRecoveryEntry).not.toHaveBeenCalled()
+    expect(state.listDirty()).toEqual(['item-1', 'item-2'])
     expect(rewriter.stage).toBeNull()
-  })
 
-  it('marks nothing when cancelled while fetching the manifest', async () => {
-    mockListItemIds.mockResolvedValue(['item-1'])
-    let respond!: (response: unknown) => void
-    mockFetchManifest.mockReturnValue(new Promise(resolve => { respond = resolve }))
-    const { rewriter } = createRewriter(deps)
-
-    const running = rewriter.request({ belowKeyVersion: '3' })
-    await vi.waitFor(() => expect(mockFetchManifest).toHaveBeenCalled())
-    rewriter.cancel()
-    respond({ success: true, manifest: [] })
-
-    await expect(running).rejects.toThrow('Re-encryption cancelled')
-    expect(deps.state.dirtyCount).toBe(0)
-  })
-
-  it('takes over what a full pass under way has left, though its key is current', async () => {
-    mockListItemIds.mockResolvedValue(['item-1', 'item-2'])
-    const { rewriter, poll } = createRewriter({ ...deps, runPollNow: async () => {} })
-
-    const full = rewriter.request(REWRITE)
-    await vi.waitFor(() => expect(rewriter.stage).toBe('reencrypting'))
-    serveManifest([
-      { itemId: 'item-1', version: 1, heads: heads('3') },
-      { itemId: 'item-2', version: 1, heads: heads('3') },
-    ])
-    rewriter.onSnapshotStored({
-      itemId: 'item-1' as ItemId,
-      heads: undefined,
-      tick: deps.state.getDirtyTick('item-1' as ItemId)!,
-    })
-    deps.state.clearDirty('item-1' as ItemId)
-    const resumed = rewriter.request({ belowKeyVersion: '3' })
-    await vi.waitFor(() => expect(deps.state.flushPendingSave).toHaveBeenCalledTimes(2))
     await poll()
-
-    expect(await resumed).toEqual({ succeeded: ['item-2'], failed: [] })
-    expect(await full).toBe(await resumed)
-  })
-})
-
-describe('SnapshotRewriter.runDue', () => {
-  beforeEach(() => {
-    mockListItemIds.mockResolvedValue(['item-1'])
-    mockPutSnapshots.mockResolvedValue({ success: true })
+    expect(state.dirtyCount).toBe(0)
   })
 
-  it('does nothing with no rewrite under way', () => {
-    const { rewriter } = createRewriter(createDeps())
+  it('rejects when no poll can run, such as once another tab has taken over', async () => {
+    const { rewriter, state, poll } = setUp()
+    poll.mockResolvedValueOnce(false)
 
-    expect(() => rewriter.runDue()).not.toThrow()
-    expect(rewriter.stage).toBeNull()
+    await expect(rewriter.request(REWRITE)).rejects.toThrow('sync could not finish')
+
+    expect(state.dirtyCount).toBe(2)
   })
 
-  it('counts no poll until the device has caught up, as the snapshot phase uploads nothing until then', async () => {
-    vi.spyOn(console, 'warn').mockImplementation(() => {})
-    const catchUp = { isCaughtUp: true, whenCaughtUp: vi.fn().mockResolvedValue(undefined) }
-    const { rewriter, poll } = createRewriter({ ...createDeps({ catchUp }), runPollNow: async () => {} })
-    const request = rewriter.request(REWRITE)
-    await vi.waitFor(() => expect(rewriter.stage).toBe('reencrypting'))
-    catchUp.isCaughtUp = false
+  it('rejects at the storage quota, leaving the items dirty, and tries again at once for a new request', async () => {
+    const { rewriter, putSnapshots, session, state } = setUp()
+    putSnapshots.mockRejectedValueOnce(Object.assign(new Error('QUOTA_EXCEEDED'), {
+      data: { code: 'TOO_MANY_REQUESTS', httpStatus: 429 },
+    }))
 
-    for (let i = 0; i < MAX_REWRITE_ATTEMPTS; i += 1) {
-      await poll()
-    }
-    expect(mockPutSnapshots).not.toHaveBeenCalled()
-    expect(rewriter.stage).toBe('reencrypting')
+    await expect(rewriter.request(REWRITE)).rejects.toThrow('one of its quotas')
+    expect(putSnapshots).toHaveBeenCalledTimes(1)
+    expect(state.dirtyCount).toBe(2)
+    expect(session.outboundQuota.isDeferred()).toBe(true)
 
-    catchUp.isCaughtUp = true
-    await poll()
-    expect(await request).toEqual({ succeeded: ['item-1'], failed: [] })
+    expect((await rewriter.request(REWRITE)).succeeded).toEqual(['item-1', 'item-2'])
+    expect(session.outboundQuota.isDeferred()).toBe(false)
   })
 })
 
 describe('SnapshotRewriter waits', () => {
-  beforeEach(() => {
-    mockListItemIds.mockResolvedValue([])
-  })
-
   it('gives up waiting to catch up after the timeout, reporting the stage', async () => {
-    const onStage = vi.fn()
-    const { rewriter } = createRewriter(createDeps({ catchUp: stalledCatchUp(), onStage }))
+    const { rewriter, onStage } = setUp({ catchUp: stalledCatchUp() })
 
     await expect(rewriter.request({ ...REWRITE, waitTimeoutMs: 10 })).rejects.toMatchObject({
       name: 'ReencryptionWaitError',
       stage: 'waitingForSync',
     })
 
-    expect(onStage.mock.calls.map(([stage]) => stage)).toEqual(['waitingForSync', null])
-    expect(rewriter.stage).toBeNull()
+    expect(onStage.mock.calls).toEqual([['waitingForSync'], [null]])
   })
 
   it('waits until the device has caught up, so it never replaces a snapshot it has not merged', async () => {
-    mockListItemIds.mockResolvedValue(['item-1'])
-    mockPutSnapshots.mockResolvedValue({ success: true })
-    let catchUpDone!: () => void
+    let finishCatchUp!: () => void
     const catchUp = {
       isCaughtUp: false,
-      whenCaughtUp: vi.fn(() => new Promise<void>(resolve => {
-        catchUpDone = () => {
+      whenCaughtUp: () => new Promise<void>(resolve => {
+        finishCatchUp = () => {
           catchUp.isCaughtUp = true
           resolve()
         }
-      })),
+      }),
     }
-    const onStage = vi.fn()
-    const deps = createDeps({ catchUp, onStage })
-    const { rewriter } = createRewriter(deps)
-
-    const running = rewriter.request(REWRITE)
-    await vi.waitFor(() => expect(onStage).toHaveBeenCalledWith('waitingForSync'))
-    expect(mockListItemIds).not.toHaveBeenCalled()
-    expect(deps.state.dirtyCount).toBe(0)
-    catchUpDone()
-
-    await expect(running).resolves.toEqual({ succeeded: ['item-1'], failed: [] })
-    expect(onStage.mock.calls.map(([stage]) => stage)).toEqual(['waitingForSync', 'reencrypting', null])
-  })
-
-  it('stops a waiting request when cancelled', async () => {
-    const { rewriter } = createRewriter(createDeps({ catchUp: stalledCatchUp() }))
+    const { rewriter, state, fetchManifest, onStage } = setUp({ catchUp })
 
     const running = rewriter.request(REWRITE)
     await vi.waitFor(() => expect(rewriter.stage).toBe('waitingForSync'))
-    rewriter.cancel()
+    expect(fetchManifest).not.toHaveBeenCalled()
+    expect(state.dirtyCount).toBe(0)
+    finishCatchUp()
 
-    await expect(running).rejects.toThrow('Re-encryption cancelled')
-    expect(rewriter.stage).toBeNull()
-  })
-
-  it('lets a request start again after a cancelled one', async () => {
-    const catchUp = stalledCatchUp()
-    const { rewriter } = createRewriter(createDeps({ catchUp }))
-    const first = rewriter.request(REWRITE)
-    await vi.waitFor(() => expect(rewriter.stage).toBe('waitingForSync'))
-    rewriter.cancel()
-    await expect(first).rejects.toThrow()
-
-    catchUp.isCaughtUp = true
-    await expect(rewriter.request(REWRITE)).resolves.toEqual({ succeeded: [], failed: [] })
+    expect((await running).succeeded).toEqual(['item-1', 'item-2'])
+    expect(onStage.mock.calls).toEqual([['waitingForSync'], [null], ['reencrypting'], [null]])
   })
 
   it('prepares by waiting as a request would, without rewriting anything', async () => {
-    const { rewriter } = createRewriter(createDeps({ catchUp: stalledCatchUp() }))
+    const stalled = setUp({ catchUp: stalledCatchUp() })
+    await expect(stalled.rewriter.prepare({ waitTimeoutMs: 10 })).rejects.toMatchObject({ stage: 'waitingForSync' })
+    expect(stalled.rewriter.stage).toBeNull()
 
-    await expect(rewriter.prepare({ waitTimeoutMs: 10 })).rejects.toMatchObject({ stage: 'waitingForSync' })
-    expect(mockListItemIds).not.toHaveBeenCalled()
-    expect(rewriter.stage).toBeNull()
-
-    await createRewriter(createDeps()).rewriter.prepare({ waitTimeoutMs: 10 })
+    const ready = setUp()
+    await ready.rewriter.prepare()
+    expect(ready.fetchManifest).not.toHaveBeenCalled()
+    expect(ready.state.dirtyCount).toBe(0)
   })
 })
 
 describe('SnapshotRewriter callers', () => {
-  let deps: TestDeps
-  let rewriter: SnapshotRewriter
-
-  beforeEach(() => {
-    mockListItemIds.mockResolvedValue(['item-1', 'item-2'])
-    deps = createDeps()
-    ;({ rewriter } = createRewriter(deps))
-  })
-
-  afterEach(() => {
-    rewriter.cancel()
-  })
+  /** Holds back the first upload until `release` is called */
+  function holdUpload({ putSnapshots, store }: ReturnType<typeof setUp>): { release: () => void } {
+    const held = { release: () => {} }
+    putSnapshots.mockImplementationOnce(async input => {
+      await new Promise<void>(resolve => { held.release = resolve })
+      return store(input)
+    })
+    return held
+  }
 
   it('stops at once, marking nothing, when the signal is already aborted', async () => {
-    const controller = new AbortController()
-    controller.abort(new Error('User cancelled'))
+    const { rewriter, state } = setUp()
 
-    await expect(rewriter.request({ ...REWRITE, signal: controller.signal })).rejects.toThrow('User cancelled')
+    await expect(rewriter.request({ ...REWRITE, signal: AbortSignal.abort(new Error('User cancelled')) }))
+      .rejects.toThrow('User cancelled')
 
-    expect(mockPutSnapshots).not.toHaveBeenCalled()
-    expect(deps.state.dirtyCount).toBe(0)
+    expect(state.dirtyCount).toBe(0)
   })
 
-  it('restarts the pass over every item when a request comes during one, and both callers get its result', async () => {
-    let releaseFirst!: () => void
-    mockPutSnapshots
-      .mockImplementationOnce(() => new Promise(resolve => {
-        releaseFirst = () => resolve({ success: true })
-      }))
-      .mockResolvedValue({ success: true })
-    const onProgress1 = vi.fn()
-    const onProgress2 = vi.fn()
+  it('uploads once for two requests that overlap', async () => {
+    const device = setUp()
+    const held = holdUpload(device)
 
-    const first = rewriter.request({ ...REWRITE, onProgress: onProgress1 })
-    await vi.waitFor(() => expect(mockPutSnapshots).toHaveBeenCalledTimes(1))
-    const second = rewriter.request({ ...REWRITE, onProgress: onProgress2 })
-    await vi.waitFor(() => expect(mockListItemIds).toHaveBeenCalledTimes(2))
-    releaseFirst()
+    const first = device.rewriter.request(REWRITE)
+    const second = device.rewriter.request(REWRITE)
+    await vi.waitFor(() => expect(device.putSnapshots).toHaveBeenCalled())
+    held.release()
 
-    const [result1, result2] = await Promise.all([first, second])
-
-    expect(result1).toEqual({ succeeded: ['item-1', 'item-2'], failed: [] })
-    expect(result2).toBe(result1)
-    // The first upload was built before the second marking, so the second pass uploads again
-    expect(mockPutSnapshots).toHaveBeenCalledTimes(2)
-    expect(onProgress1).toHaveBeenLastCalledWith(2, 2)
-    expect(onProgress2).toHaveBeenLastCalledWith(2, 2)
+    expect(await first).toEqual({ succeeded: ['item-1', 'item-2'], failed: [] })
+    expect(await second).toEqual({ succeeded: [], failed: [] })
+    expect(device.putSnapshots).toHaveBeenCalledTimes(1)
   })
 
-  it('lets a caller stop waiting without stopping the rewrite for the others', async () => {
-    let releaseUploads!: () => void
-    const uploadsReleased = new Promise<void>(resolve => { releaseUploads = resolve })
-    mockPutSnapshots.mockImplementation(async () => {
-      await uploadsReleased
-      return { success: true }
-    })
+  it('lets a request waiting its turn stop without stopping the one under way', async () => {
+    const device = setUp()
+    const held = holdUpload(device)
     const controller = new AbortController()
 
-    const first = rewriter.request(REWRITE)
-    const second = rewriter.request({ ...REWRITE, signal: controller.signal })
-    await vi.waitFor(() => expect(mockPutSnapshots).toHaveBeenCalled())
+    const first = device.rewriter.request(REWRITE)
+    const second = device.rewriter.request({ ...REWRITE, signal: controller.signal })
+    await vi.waitFor(() => expect(device.putSnapshots).toHaveBeenCalled())
     controller.abort(new Error('Caller 2 cancelled'))
 
     await expect(second).rejects.toThrow('Caller 2 cancelled')
-    releaseUploads()
-    expect(await first).toEqual({ succeeded: ['item-1', 'item-2'], failed: [] })
+    held.release()
+    expect((await first).succeeded).toEqual(['item-1', 'item-2'])
   })
 
-  it('cancels a pass, rejecting its callers, while the items it marked still go up', async () => {
-    let releaseUpload!: () => void
-    mockPutSnapshots.mockImplementation(() => new Promise(resolve => {
-      releaseUpload = () => resolve({ success: true })
-    }))
-    const { rewriter: cancelling, outcomes } = createRewriter(deps)
+  it('rejects every caller when cancelled, while the items already marked still go up', async () => {
+    const device = setUp()
+    const held = holdUpload(device)
 
-    const running = cancelling.request(REWRITE)
-    await vi.waitFor(() => expect(mockPutSnapshots).toHaveBeenCalledTimes(1))
-    cancelling.cancel()
-    releaseUpload()
+    const first = device.rewriter.request(REWRITE)
+    const second = device.rewriter.request(REWRITE)
+    await vi.waitFor(() => expect(device.putSnapshots).toHaveBeenCalled())
+    device.rewriter.cancel()
+
+    await expect(first).rejects.toThrow('Re-encryption cancelled')
+    await expect(second).rejects.toThrow('Re-encryption cancelled')
+    expect(device.rewriter.stage).toBeNull()
+    held.release()
+    await vi.waitFor(() => expect(device.state.dirtyCount).toBe(0))
+  })
+
+  it('marks nothing when cancelled while fetching the manifest', async () => {
+    const { rewriter, fetchManifest, state, listManifest } = setUp()
+    let respond!: () => void
+    fetchManifest.mockImplementationOnce(() => new Promise(resolve => {
+      respond = () => resolve({ success: true, manifest: listManifest() })
+    }))
+
+    const running = rewriter.request(REWRITE)
+    await vi.waitFor(() => expect(fetchManifest).toHaveBeenCalled())
+    rewriter.cancel()
+    respond()
 
     await expect(running).rejects.toThrow('Re-encryption cancelled')
-    await vi.waitFor(() => expect(outcomes).toEqual(['success']))
-    expect(cancelling.stage).toBeNull()
-    expect(deps.state.dirtyCount).toBe(0)
+    expect(state.dirtyCount).toBe(0)
+  })
+
+  it('lets a request start again after a cancelled one', async () => {
+    const catchUp = stalledCatchUp()
+    const { rewriter } = setUp({ catchUp })
+    const first = rewriter.request(REWRITE)
+    await vi.waitFor(() => expect(rewriter.stage).toBe('waitingForSync'))
+    rewriter.cancel()
+    await expect(first).rejects.toThrow('Re-encryption cancelled')
+
+    catchUp.isCaughtUp = true
+    expect((await rewriter.request(REWRITE)).succeeded).toEqual(['item-1', 'item-2'])
   })
 })

@@ -37,7 +37,7 @@ export function buildPollingLayer(context: LayerContext, deps: PollingLayerDeps)
   const { accountId, session, clientEventHub, apiClient, keys, domain, legacy } = context
   const {
     docStore, indexManager, itemSyncState, recoveryManager, snapshotSchedule, itemOperations, accountSettings,
-    manifestHydrator, itemReconciler, puller, logExchange, changeOutbox, snapshotRewriter, snapshotPusher,
+    manifestHydrator, itemReconciler, puller, logExchange, changeOutbox, snapshotPusher,
     foregroundTracker,
   } = deps
 
@@ -83,7 +83,6 @@ export function buildPollingLayer(context: LayerContext, deps: PollingLayerDeps)
     reconciler: itemReconciler,
     runManifestPhase: (stage, signal) => manifestSyncManager.runPhase(stage, signal),
     snapshots: snapshotPusher,
-    rewrites: snapshotRewriter,
   })
 
   const orchestrator = new SyncOrchestrator({

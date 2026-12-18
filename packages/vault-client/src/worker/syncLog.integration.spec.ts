@@ -1788,7 +1788,8 @@ describe('sync log', () => {
       await vi.waitFor(() => expect(a.services.snapshotRewriter.stage).toBe('waitingForSync'))
       expect(finished).toBe(false)
 
-      await a.poll()
+      // Not `a.poll()`, which would overlap the polls the rewrite runs as soon as this one catches up
+      await a.services.orchestrator.pollNow()
 
       expect(await run).toEqual({ succeeded: [itemId], failed: [] })
     })

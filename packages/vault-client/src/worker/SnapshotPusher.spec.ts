@@ -32,7 +32,6 @@ describe('SnapshotPusher', () => {
   let mockPushToLog: any
   let mockStoreDocs: any
   let mockOnSnapshotStored: any
-  let mockOnSnapshotAbandoned: any
   let mockApiClient: any
   let mockRecoveryManager: any
   let mockEventHub: any
@@ -76,7 +75,6 @@ describe('SnapshotPusher', () => {
     mockPushToLog = vi.fn().mockResolvedValue(undefined)
     mockStoreDocs = vi.fn().mockResolvedValue(undefined)
     mockOnSnapshotStored = vi.fn()
-    mockOnSnapshotAbandoned = vi.fn()
 
     mockApiClient = {
       putSnapshots: vi.fn().mockResolvedValue({
@@ -109,7 +107,6 @@ describe('SnapshotPusher', () => {
       pushToLog: mockPushToLog,
       storeDocs: mockStoreDocs,
       onSnapshotStored: mockOnSnapshotStored,
-      onSnapshotAbandoned: mockOnSnapshotAbandoned,
       apiClient: mockApiClient,
       recoveryManager: mockRecoveryManager,
       eventHub: mockEventHub,
@@ -192,7 +189,7 @@ describe('SnapshotPusher', () => {
 
     expect(mockApiClient.putSnapshots).toHaveBeenCalledTimes(1)
     expectStored('item-1', 1, 2)
-    expect(mockOnSnapshotStored).toHaveBeenCalledWith({ itemId: 'item-1', heads: ['head-1'], tick: 1 })
+    expect(mockOnSnapshotStored).toHaveBeenCalledWith({ itemId: 'item-1', heads: ['head-1'], kver: expect.any(String) })
     expect(mockRecoveryManager.resolveQuarantines).toHaveBeenCalledWith(['item-1'], expect.any(Function))
   })
 
@@ -417,7 +414,7 @@ describe('SnapshotPusher', () => {
       expect(mockApiClient.putSnapshots).not.toHaveBeenCalled()
     })
 
-    it('reports an oversized item abandoned, even one an earlier session quarantined', async () => {
+    it('takes an oversized item out of the queue, even one an earlier session quarantined', async () => {
       // An earlier session quarantined it as oversized
       mockRecoveryManager.listRecoveryItems.mockResolvedValue([{ itemId: 'item-1', kind: 'oversized' }])
       mockBuilder.build.mockResolvedValue(oversizedSnapshot())
@@ -426,34 +423,22 @@ describe('SnapshotPusher', () => {
 
       expect(mockApiClient.putSnapshots).not.toHaveBeenCalled()
       expect(mockRecoveryManager.quarantine).not.toHaveBeenCalled()
-      expect(mockOnSnapshotAbandoned).toHaveBeenCalledWith('item-1', expect.stringContaining('exceeds the'))
+      expect(mockTracker.clearDirty).toHaveBeenCalledWith('item-1', 1)
     })
 
-    it('reports an item abandoned only once a failure quarantines it', async () => {
+    it('takes a failing item out of the queue only once it is quarantined', async () => {
       vi.spyOn(console, 'error').mockImplementation(() => {})
       mockBuilder.build.mockResolvedValue({ type: 'error', reason: 'Failed to encrypt' })
 
       for (let i = 0; i < 4; i += 1) {
         await push()
       }
-      expect(mockOnSnapshotAbandoned).not.toHaveBeenCalled()
+      expect(mockTracker.clearDirty).not.toHaveBeenCalled()
 
       await push()
 
-      expect(mockOnSnapshotAbandoned).toHaveBeenCalledExactlyOnceWith('item-1', expect.stringContaining('Failed to encrypt'))
+      expect(mockTracker.clearDirty).toHaveBeenCalledExactlyOnceWith('item-1', 1)
       expect(mockRecoveryManager.quarantine).toHaveBeenCalledTimes(1)
-    })
-
-    it('reports nothing abandoned when an edit has marked the item again since its build', async () => {
-      vi.spyOn(console, 'error').mockImplementation(() => {})
-      mockBuilder.build.mockResolvedValue({ type: 'error', reason: 'Failed to encrypt' })
-      mockTracker.clearDirty.mockReturnValue(false)
-
-      for (let i = 0; i < 5; i += 1) {
-        await push()
-      }
-
-      expect(mockOnSnapshotAbandoned).not.toHaveBeenCalled()
     })
   })
 

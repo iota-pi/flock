@@ -713,7 +713,7 @@ function bindSignals(signals: SyncSignals, services: SyncWorkerServices): void {
   signals.bind({
     workDue: () => orchestrator.flush(),
     snapshotDue: () => orchestrator.onSnapshotDue(),
-    pollNow: async () => { await orchestrator.pollNow() },
+    pollNow: () => orchestrator.pollNow(),
     activity: () => orchestrator.onActivity(),
     unsentChanges: markPending,
     localDataMissing: itemId => fireAndForget(

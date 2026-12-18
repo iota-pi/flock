@@ -27,11 +27,11 @@ export interface UploadableSnapshot {
   heads?: string[]
 }
 
-/** A snapshot the server stored, with the heads it holds and the dirty tick it was built at */
+/** A snapshot the server stored, with the heads it holds and the key version it's under (none for a tombstone) */
 export interface StoredSnapshotDetails {
   itemId: ItemId
   heads: string[] | undefined
-  tick: number
+  kver: string | undefined
 }
 
 export interface SnapshotPusherOptions {
@@ -57,17 +57,12 @@ export interface SnapshotPusherOptions {
   storeDocs: (itemIds: ItemId[]) => Promise<void>
   /** Called with each snapshot the server stored */
   onSnapshotStored: (details: StoredSnapshotDetails) => void
-  /**
-   * Called when an item leaves the queue with no snapshot stored, with why: it's oversized, or it
-   * has failed enough times in a row to be quarantined
-   */
-  onSnapshotAbandoned?: (itemId: ItemId, reason: string) => void
   recoveryManager: RecoveryManager
   apiClient: SyncApiClient
   eventHub: ClientEventHub
   maxPayloadBytes?: number
   /** Runs a poll now, or right after the one in flight, resolving once it has finished */
-  runPollNow: () => Promise<void>
+  runPollNow: () => Promise<unknown>
   /**
    * Whether the device has caught up (`SyncLogPuller.isCaughtUp`). Until then nothing is uploaded,
    * since a snapshot could replace one holding what the doc hasn't merged yet.
@@ -240,9 +235,7 @@ export class SnapshotPusher {
     const recorded = await this.tryQuarantine(itemId, 'snapshotFailure', { code: 'snapshotFailed', stage: failureType })
     if (!recorded) return
 
-    if (this.deps.state.clearDirty(itemId, tick)) {
-      this.deps.onSnapshotAbandoned?.(itemId, `Snapshot ${failureType} for item ${itemId} failed: ${detailedReason}`)
-    }
+    this.deps.state.clearDirty(itemId, tick)
     this.deps.eventHub.emit({
       type: 'snapshotFailed',
       itemId,
@@ -257,12 +250,7 @@ export class SnapshotPusher {
    */
   private async handleOversizedItem(itemId: ItemId, tick: number, snapshotSize: number): Promise<boolean> {
     if (!await this.ensureOversizedQuarantined(itemId, snapshotSize)) return false
-    if (this.deps.state.clearDirty(itemId, tick)) {
-      this.deps.onSnapshotAbandoned?.(
-        itemId,
-        `The snapshot of item ${itemId} (${Math.round(snapshotSize / 1024)} KB) exceeds the ${MAX_ITEM_SIZE_KB} KB limit`,
-      )
-    }
+    this.deps.state.clearDirty(itemId, tick)
     return true
   }
 
@@ -385,7 +373,7 @@ export class SnapshotPusher {
       const { itemId } = item.snapshot
       this.consecutiveFailures.reset(itemId)
       this.recordSnapshotSuccess(itemId, item.tick, versions.get(itemId))
-      this.deps.onSnapshotStored({ itemId, heads: item.heads, tick: item.tick })
+      this.deps.onSnapshotStored({ itemId, heads: item.heads, kver: item.snapshot.snapshot?.kver })
     }
     // A stored snapshot clears an entry of any kind
     fireAndForget(
