@@ -250,6 +250,46 @@ describe('ManifestSyncManager', () => {
       expect(manifestSyncManager.getDueAt()).toBe(Date.now() + SYNC_TIMEOUTS.manifestSyncInterval)
     })
 
+    it('is due at once when the last clean sync was recorded by a clock that was ahead', async () => {
+      vi.useFakeTimers({ toFake: ['Date'] })
+      mockListItemIds.mockResolvedValue(['item-1'])
+      mockGetLastManifestSyncTime.mockResolvedValue(Date.now() + 365 * 24 * 60 * MINUTE)
+      mockFetchManifest.mockResolvedValue({ manifest: [] })
+
+      expect(await manifestSyncManager.runPhase('afterRead', signal())).toMatchObject({ success: true, fetchedManifest: true })
+
+      expect(mockUpdateLastManifestSyncTime).toHaveBeenCalledWith(Date.now())
+      expect(manifestSyncManager.getDueAt()).toBe(Date.now() + SYNC_TIMEOUTS.manifestSyncInterval)
+    })
+
+    it('is due at once when the clock is put back after a sync this session', async () => {
+      vi.useFakeTimers({ toFake: ['Date'] })
+      mockListItemIds.mockResolvedValue(['item-1'])
+      mockFetchManifest.mockResolvedValue({ manifest: [] })
+      const realTime = Date.now()
+      vi.setSystemTime(realTime + 365 * 24 * 60 * MINUTE)
+      await sync(manifestSyncManager, 'now')
+
+      vi.setSystemTime(realTime)
+
+      expect(manifestSyncManager.getDueAt()).toBeLessThanOrEqual(realTime)
+      expect(await manifestSyncManager.runPhase('afterRead', signal())).toMatchObject({ fetchedManifest: true })
+      expect(await manifestSyncManager.runPhase('afterRead', signal())).toBeNull()
+    })
+
+    it('still retries only hourly when items fail after the clock is put back', async () => {
+      vi.useFakeTimers({ toFake: ['Date'] })
+      mockListItemIds.mockResolvedValue(['item-1'])
+      mockGetLastManifestSyncTime.mockResolvedValue(Date.now() + 365 * 24 * 60 * MINUTE)
+      mockFetchManifest.mockResolvedValue({ manifest: [{ itemId: 'item-2', version: 1 }] })
+      mockFetchSnapshotsByIds.mockResolvedValue({ items: [], deferred: ['item-2'] })
+
+      expect(await manifestSyncManager.runPhase('afterRead', signal())).toMatchObject({ success: false, fetchedManifest: true })
+
+      expect(manifestSyncManager.getDueAt()).toBe(Date.now() + SYNC_TIMEOUTS.manifestSyncInterval)
+      expect(await manifestSyncManager.runPhase('afterRead', signal())).toBeNull()
+    })
+
     it('is due now while a sync is asked for', async () => {
       manifestSyncManager.ask({ mode: 'due' })
 
@@ -486,6 +526,14 @@ describe('ManifestSyncManager', () => {
       await sync(manifestSyncManager, 'force')
 
       expect(mockFetchManifest).toHaveBeenCalledWith({ account: 'acc-123' }, { signal: expect.any(AbortSignal) })
+    })
+
+    it('does not skip a due sync when the last one was recorded by a clock that was ahead', async () => {
+      mockListItemIds.mockResolvedValue(['item-1'])
+      mockGetLastManifestSyncTime.mockResolvedValue(Date.now() + 365 * 24 * 60 * 60 * 1000)
+      mockFetchManifest.mockResolvedValue({ manifest: [] })
+
+      expect(await sync(manifestSyncManager)).toMatchObject({ fetchedManifest: true })
     })
 
     it('syncs once the minimum gap has passed', async () => {
@@ -1225,6 +1273,25 @@ describe('ManifestSyncManager', () => {
     })
 
     describe('with pulled changes no snapshot has confirmed', () => {
+      it.each([
+        ['waits for the author within the grace', -SYNC_TIMEOUTS.pulledChangesGrace + 60_000, false],
+        ['queues an upload past the grace', -SYNC_TIMEOUTS.pulledChangesGrace, true],
+        ['queues an upload when a clock that was ahead recorded the pull', 365 * 24 * 60 * 60 * 1000, true],
+      ])('%s', async (_, pulledOffset, isQueued) => {
+        const base = Automerge.getHeads(localDoc)
+        const pulledDoc = Automerge.change(Automerge.clone(localDoc), d => { d.name = 'pulled' })
+        depsObj.docStore.findHandle.mockResolvedValue({ isReady: () => true, doc: () => pulledDoc })
+        depsObj.itemSyncState.listBaseVersions.mockReturnValue(new Map([['item-1', 3]]))
+        depsObj.itemSyncState.listUnconfirmedPulls.mockReturnValue(new Map([['item-1', Date.now() + pulledOffset]]))
+        mockFetchManifest.mockResolvedValue({
+          manifest: [{ itemId: 'item-1', version: 3, heads: headsPayload(base) }],
+        })
+
+        await sync(manifestSyncManager)
+
+        expect(depsObj.snapshotSchedule.markItemDirty.mock.calls.length > 0).toBe(isQueued)
+      })
+
       it('forgets the record once the manifest shows the item deleted', async () => {
         depsObj.itemSyncState.listUnconfirmedPulls.mockReturnValue(new Map([['item-1', Date.now()]]))
         mockFetchManifest.mockResolvedValue({
