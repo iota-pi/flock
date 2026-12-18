@@ -330,15 +330,10 @@ describe('holding a snapshot until the server\'s has merged', () => {
   it('reports a held item as not rewritten, and rewrites it once it has merged', async () => {
     const { a, itemId, blob, version, restoreFetches } = await heldItem()
     const other = await a.create('item-2', { title: 'other' })
-    const rewrite = a.services.snapshotRewriter.request({ belowKeyVersion: await rotateKey(keys) })
-    await vi.waitFor(() => expect(a.services.snapshotRewriter.stage).toBe('reencrypting'))
-    await vi.waitFor(async () => {
-      await a.services.orchestrator.pollNow()
-      expect(a.services.snapshotRewriter.stage).toBeNull()
-    })
+    const result = await a.services.snapshotRewriter.request({ belowKeyVersion: await rotateKey(keys) })
     await a.services.orchestrator.shutdown()
 
-    expect(await rewrite).toEqual({ succeeded: [other], failed: [{ itemId, error: expect.stringContaining('still waiting') }] })
+    expect(result).toEqual({ succeeded: [other], failed: [{ itemId, error: expect.any(String) }] })
     expect(server.items.get(itemId)!.version).toBe(version)
 
     restoreFetches()

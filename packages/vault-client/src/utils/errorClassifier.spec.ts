@@ -348,7 +348,7 @@ describe('classifySyncError', () => {
     it("ignores the engine's own timeouts and messages that only mention the network", () => {
       expect(classifySyncError(new Error('Sync worker shutdown timed out')).isNetwork).toBe(false)
       expect(classifySyncError(new Error('Heartbeat timeout')).isNetwork).toBe(false)
-      expect(classifySyncError(new Error('Re-encryption aborted: network error (x)')).isNetwork).toBe(false)
+      expect(classifySyncError(new Error('Upload aborted: network error (x)')).isNetwork).toBe(false)
       expect(classifySyncError(new Error('offline')).isNetwork).toBe(false)
     })
 

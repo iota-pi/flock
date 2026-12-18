@@ -45,7 +45,6 @@ export function buildSnapshotLayer(context: LayerContext, deps: SnapshotLayerDep
       itemSyncState.confirmSnapshotOnly(details.itemId, details.heads)
       snapshotRewriter.onSnapshotStored(details)
     },
-    onSnapshotAbandoned: (itemId, reason) => snapshotRewriter.onSnapshotAbandoned(itemId, reason),
     eventHub: clientEventHub,
     recoveryManager,
     apiClient,

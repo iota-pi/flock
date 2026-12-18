@@ -29,7 +29,6 @@ describe('SyncPoller', () => {
   let apiClient: { pollLog: AnyMock }
   let runManifestPhase: AnyMock
   let snapshots: { pushDue: AnyMock }
-  let rewrites: { beforeSnapshotPhase: AnyMock; runDue: AnyMock; onPollStopped: AnyMock }
   let exchange: LogExchange
   let poller: SyncPoller
 
@@ -47,7 +46,6 @@ describe('SyncPoller', () => {
     apiClient = { pollLog: vi.fn().mockResolvedValue(response()) }
     runManifestPhase = vi.fn().mockResolvedValue(null)
     snapshots = { pushDue: vi.fn().mockResolvedValue(undefined) }
-    rewrites = { beforeSnapshotPhase: vi.fn(), runDue: vi.fn(), onPollStopped: vi.fn() }
     exchange = createLogExchange({
       accountId: 'account-1',
       session,
@@ -62,7 +60,6 @@ describe('SyncPoller', () => {
       reconciler,
       runManifestPhase,
       snapshots,
-      rewrites,
     })
   })
 
@@ -73,7 +70,7 @@ describe('SyncPoller', () => {
     expect(apiClient.pollLog).not.toHaveBeenCalled()
   })
 
-  it('runs a manifest phase before and after pushing and reading the log, then heals, uploads snapshots and rewrites', async () => {
+  it('runs a manifest phase before and after pushing and reading the log, then heals and uploads snapshots', async () => {
     const order: string[] = []
     puller.askCatchUpIfBehind.mockImplementation(() => { order.push('catchUp?') })
     outbox.pushPending.mockImplementation(async () => { order.push('push') })
@@ -86,9 +83,7 @@ describe('SyncPoller', () => {
       return null
     })
     reconciler.runDue.mockImplementation(async () => { order.push('heal') })
-    rewrites.beforeSnapshotPhase.mockImplementation(() => { order.push('snapshot phase starts') })
     snapshots.pushDue.mockImplementation(async () => { order.push('snapshots') })
-    rewrites.runDue.mockImplementation(() => { order.push('rewrites') })
 
     expect(await poller.executePoll()).toBe('success')
 
@@ -99,9 +94,7 @@ describe('SyncPoller', () => {
       'pollLog',
       'manifest afterRead',
       'heal',
-      'snapshot phase starts',
       'snapshots',
-      'rewrites',
     ])
     expect(apiClient.pollLog).toHaveBeenCalledWith(
       { account: 'account-1', push: [], after: 7 },
@@ -163,15 +156,6 @@ describe('SyncPoller', () => {
       getStep().mockRejectedValue(new Error('failed'))
 
       expect(await poller.executePoll()).toBe('failure')
-    })
-
-    it('tells the rewrite a poll failed, so its callers stop waiting', async () => {
-      const error = new Error('failed')
-      apiClient.pollLog.mockRejectedValue(error)
-
-      await poller.executePoll()
-
-      expect(rewrites.onPollStopped).toHaveBeenCalledWith(error)
     })
 
     it('reports an auth failure apart', async () => {

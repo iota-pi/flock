@@ -3,7 +3,6 @@ import type { ItemReconciler } from './ItemReconciler'
 import type { LogExchange } from './LogExchange'
 import type { ManifestPhaseResult, ManifestStage } from './ManifestSyncManager'
 import type { SnapshotPusher } from './SnapshotPusher'
-import type { SnapshotRewriter } from './SnapshotRewriter'
 import type { SyncLogPuller } from './SyncLogPuller'
 import type { SyncSessionState } from './SyncSessionState'
 import { classifySyncError } from '../utils/errorClassifier'
@@ -28,8 +27,6 @@ export interface SyncPollerDeps {
   runManifestPhase: (stage: ManifestStage, signal: AbortSignal) => Promise<ManifestPhaseResult | null>
   /** Uploads the snapshots that are due, throwing if a request fails */
   snapshots: Pick<SnapshotPusher, 'pushDue'>
-  /** Settles the snapshot rewrite's items once the snapshot phase has run */
-  rewrites: Pick<SnapshotRewriter, 'beforeSnapshotPhase' | 'runDue' | 'onPollStopped'>
 }
 
 export class SyncPoller {
@@ -58,13 +55,9 @@ export class SyncPoller {
 
       await this.deps.runManifestPhase('afterRead', signal)
       await this.deps.reconciler.runDue(signal)
-      this.deps.rewrites.beforeSnapshotPhase()
       await this.deps.snapshots.pushDue(signal)
-      this.deps.rewrites.runDue()
       return 'success'
     } catch (error) {
-      // A rewrite's callers hear of it now, rather than waiting out the backoff
-      this.deps.rewrites.onPollStopped(error)
       const classified = classifySyncError(error)
       if (classified.isAbort || signal.aborted || !this.isOperational) {
         return 'no-poll'
