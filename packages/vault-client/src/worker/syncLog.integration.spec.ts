@@ -1828,6 +1828,34 @@ describe('sync log', () => {
       }
     })
 
+    it('resumes an interrupted re-encryption, uploading only what is still under the old key', async () => {
+      const a = await startDevice('device-a')
+      const itemIds: ItemId[] = []
+      for (let i = 0; i < 3; i += 1) {
+        itemIds.push(await a.create(`item-${i}`, { title: `item ${i}` }))
+      }
+      await a.sync()
+      const kvers = () => itemIds.map(id => [server.items.get(id)?.snapshot?.kver, server.items.get(id)?.heads?.kver])
+      keys.addKey('3', await generateVaultKey())
+      keys.setActiveVersion('3')
+
+      // One item reaches the server under the new key before the run stops
+      await a.edit(itemIds[0], { title: 'rewritten' })
+      await a.sync()
+      expect(kvers()).toEqual([['3', '3'], ['2', '2'], ['2', '2']])
+      await a.restart()
+      await a.sync()
+      const versions = itemIds.map(id => server.items.get(id)!.version)
+
+      const result = await a.services.snapshotRewriter.request({ belowKeyVersion: '3' })
+
+      expect(new Set(result.succeeded)).toEqual(new Set(itemIds.slice(1)))
+      expect(result.failed).toEqual([])
+      expect(kvers()).toEqual([['3', '3'], ['3', '3'], ['3', '3']])
+      expect(itemIds.map(id => server.items.get(id)!.version))
+        .toEqual([versions[0], versions[1] + 1, versions[2] + 1])
+    })
+
     it('heals a rewrite that replaced another device\'s snapshot', async () => {
       const a = await startDevice('device-a')
       const b = await startDevice('device-b')

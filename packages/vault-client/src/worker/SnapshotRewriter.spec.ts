@@ -21,6 +21,7 @@ import * as Automerge from '@automerge/automerge/slim'
 
 const mockPutSnapshots = vi.fn()
 const mockListItemIds = vi.fn()
+const mockFetchManifest = vi.fn()
 
 const vault = {
   ...createMockVault(),
@@ -81,7 +82,7 @@ class DirtyQueue {
   }
 }
 
-interface TestDeps extends Omit<SnapshotRewriterOptions, 'runPollNow' | 'apiClient' | 'schedule' | 'state'> {
+interface TestDeps extends Omit<SnapshotRewriterOptions, 'accountId' | 'runPollNow' | 'apiClient' | 'schedule' | 'state'> {
   apiClient: SyncApiClient
   schedule: SnapshotSchedule
   state: DirtyQueue
@@ -116,7 +117,7 @@ function createRewriter(deps: TestDeps) {
     })
     return lastPoll
   }
-  const rewriter = new SnapshotRewriter({ runPollNow: poll, ...deps })
+  const rewriter = new SnapshotRewriter({ accountId: 'test-account', runPollNow: poll, ...deps })
   const pusher = new SnapshotPusher({
     accountId: 'test-account',
     session: deps.session,
@@ -188,6 +189,7 @@ beforeEach(() => {
   setApiAuthToken('mock-token')
   spyOnVaultTrpc({
     putSnapshots: (...args: any[]) => withSnapshotResults(args[0], mockPutSnapshots(...args)),
+    fetchManifest: (...args: any[]) => mockFetchManifest(...args),
   })
   spyOnExports(manualRecoveryStoreModule, {
     upsertManualRecoveryEntry: vi.fn().mockResolvedValue({ entry: { id: 'mock-entry' }, changed: true }),
@@ -487,6 +489,107 @@ describe('SnapshotRewriter at the storage quota', () => {
 
     expect(result.succeeded).toEqual(items)
     expect(deps.session.outboundQuota.isDeferred()).toBe(false)
+  })
+})
+
+describe('SnapshotRewriter.request below a key version', () => {
+  const heads = (kver?: string) => ({ iv: 'iv', cipher: 'cipher', ...(kver ? { kver } : {}) })
+  const serveManifest = (manifest: unknown[]) => mockFetchManifest.mockResolvedValue({ success: true, manifest })
+  const uploaded = () => mockPutSnapshots.mock.calls.map(([input]) => input.snapshots.map((s: any) => s.itemId))
+
+  let deps: TestDeps
+
+  beforeEach(() => {
+    mockPutSnapshots.mockResolvedValue({ success: true })
+    deps = createDeps()
+  })
+
+  it('rewrites only items whose heads are under an older key, comparing versions as numbers', async () => {
+    mockListItemIds.mockResolvedValue(['old', 'current', 'newer', 'no-kver'])
+    serveManifest([
+      { itemId: 'old', version: 1, heads: heads('9') },
+      { itemId: 'current', version: 1, heads: heads('10') },
+      { itemId: 'newer', version: 1, heads: heads('11') },
+      { itemId: 'no-kver', version: 1, heads: heads() },
+    ])
+    const onProgress = vi.fn()
+
+    const result = await createRewriter(deps).rewriter.request({ belowKeyVersion: '10', onProgress })
+
+    expect(mockFetchManifest.mock.calls[0][0]).toEqual({ account: 'test-account' })
+    expect(result).toEqual({ succeeded: ['old', 'no-kver'], failed: [] })
+    expect(uploaded()).toEqual([['old', 'no-kver']])
+    expect(onProgress).toHaveBeenLastCalledWith(2, 2)
+  })
+
+  it("rewrites items whose key it can't tell, but not ones the server has deleted", async () => {
+    mockListItemIds.mockResolvedValue(['headless', 'missing', 'deleted'])
+    serveManifest([{ itemId: 'headless', version: 1 }, { itemId: 'deleted', version: 2, isDeleted: true }])
+
+    const result = await createRewriter(deps).rewriter.request({ belowKeyVersion: '3' })
+
+    expect(result).toEqual({ succeeded: ['headless', 'missing'], failed: [] })
+  })
+
+  it('finishes without a poll when nothing is left', async () => {
+    mockListItemIds.mockResolvedValue(['item-1'])
+    serveManifest([{ itemId: 'item-1', version: 1, heads: heads('3') }])
+    const { rewriter, outcomes } = createRewriter(deps)
+
+    expect(await rewriter.request({ belowKeyVersion: '3' })).toEqual({ succeeded: [], failed: [] })
+
+    expect(outcomes).toEqual([])
+    expect(rewriter.stage).toBeNull()
+  })
+
+  it('marks nothing when the manifest cannot be fetched', async () => {
+    mockListItemIds.mockResolvedValue(['item-1'])
+    mockFetchManifest.mockRejectedValue(new TypeError('Failed to fetch'))
+    const { rewriter } = createRewriter(deps)
+
+    await expect(rewriter.request({ belowKeyVersion: '3' })).rejects.toThrow(/Re-encryption aborted: network error/)
+
+    expect(deps.state.dirtyCount).toBe(0)
+    expect(rewriter.stage).toBeNull()
+  })
+
+  it('marks nothing when cancelled while fetching the manifest', async () => {
+    mockListItemIds.mockResolvedValue(['item-1'])
+    let respond!: (response: unknown) => void
+    mockFetchManifest.mockReturnValue(new Promise(resolve => { respond = resolve }))
+    const { rewriter } = createRewriter(deps)
+
+    const running = rewriter.request({ belowKeyVersion: '3' })
+    await vi.waitFor(() => expect(mockFetchManifest).toHaveBeenCalled())
+    rewriter.cancel()
+    respond({ success: true, manifest: [] })
+
+    await expect(running).rejects.toThrow('Re-encryption cancelled')
+    expect(deps.state.dirtyCount).toBe(0)
+  })
+
+  it('takes over what a full pass under way has left, though its key is current', async () => {
+    mockListItemIds.mockResolvedValue(['item-1', 'item-2'])
+    serveManifest([
+      { itemId: 'item-1', version: 1, heads: heads('3') },
+      { itemId: 'item-2', version: 1, heads: heads('3') },
+    ])
+    const { rewriter, poll } = createRewriter({ ...deps, runPollNow: async () => {} })
+
+    const full = rewriter.request()
+    await vi.waitFor(() => expect(rewriter.stage).toBe('reencrypting'))
+    rewriter.onSnapshotStored({
+      itemId: 'item-1' as ItemId,
+      heads: undefined,
+      tick: deps.state.getDirtyTick('item-1' as ItemId)!,
+    })
+    deps.state.clearDirty('item-1' as ItemId)
+    const resumed = rewriter.request({ belowKeyVersion: '3' })
+    await vi.waitFor(() => expect(deps.state.flushPendingSave).toHaveBeenCalledTimes(2))
+    await poll()
+
+    expect(await resumed).toEqual({ succeeded: ['item-2'], failed: [] })
+    expect(await full).toBe(await resumed)
   })
 })
 

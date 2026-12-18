@@ -86,6 +86,12 @@ export interface ReencryptOptions {
    * `ReencryptionWaitError`. Without it, a run waits as long as it takes.
    */
   waitTimeoutMs?: number
+  /**
+   * Rewrites only the items whose snapshot on the server may be encrypted with a data key older than
+   * this version, so a run picks up where an interrupted one stopped. Without it, every item is
+   * rewritten. Preparing a run ignores it.
+   */
+  belowKeyVersion?: string
 }
 
 /** Options for a re-encryption called from the main thread */

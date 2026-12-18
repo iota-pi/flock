@@ -1,4 +1,4 @@
-import { useState, useCallback } from 'react'
+import { useState, useCallback, useRef } from 'react'
 import Button from '@mui/material/Button'
 import Dialog from '@mui/material/Dialog'
 import DialogActions from '@mui/material/DialogActions'
@@ -8,7 +8,7 @@ import LinearProgress from '@mui/material/LinearProgress'
 import Typography from '@mui/material/Typography'
 import Box from '@mui/material/Box'
 
-import { reencryptAllItems } from '@vault/client'
+import { getActiveKeyVersion, reencryptAllItems, resumeReencryption } from '@vault/client'
 import { createLogger } from 'src/utils/logger'
 import { SyncBridge } from 'src/app/vault/syncBridge'
 import { useAppStore } from 'src/state/store'
@@ -26,20 +26,28 @@ export default function ReencryptVaultDialog({ open, onClose }: Props) {
   const [status, setStatus] = useState<'idle' | 'running' | 'completed' | 'error'>('idle')
   const [progress, setProgress] = useState({ done: 0, total: 0 })
   const [errorMsg, setErrorMsg] = useState('')
+  /** The key version when Start was first pressed, until the dialog closes */
+  const startKeyVersionRef = useRef<string | null>(null)
 
   const handleClose = useCallback(() => {
     if (status === 'running') return
     setStatus('idle')
     setProgress({ done: 0, total: 0 })
     setErrorMsg('')
+    startKeyVersionRef.current = null
     onClose()
   }, [status, onClose])
 
   const handleStart = useCallback(async () => {
     setStatus('running')
     setErrorMsg('')
+    setProgress({ done: 0, total: 0 })
+    startKeyVersionRef.current ??= getActiveKeyVersion()
+    // Once the key has rotated, a retry only re-encrypts what's left
+    const hasRotated = getActiveKeyVersion() !== startKeyVersionRef.current
+    const run = hasRotated ? resumeReencryption : reencryptAllItems
     try {
-      const result = await reencryptAllItems(SyncBridge, account, (done, total) => {
+      const result = await run(SyncBridge, account, (done, total) => {
         setProgress({ done, total })
       })
 

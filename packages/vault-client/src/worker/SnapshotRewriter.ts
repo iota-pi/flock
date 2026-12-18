@@ -4,6 +4,7 @@ import { classifySyncError } from '../utils/errorClassifier'
 import { isClientOutdatedError } from '@vault/shared'
 import type { SyncLogPuller } from './SyncLogPuller'
 import { AbortError, checkAlive, isAbortError, untilAborted, withTimeout } from '../utils/abort'
+import { keyVersionNumber } from '../keys/Keyring'
 import { errorMessage } from '../utils/errorMessage'
 import { fireAndForget } from '../utils/fireAndForget'
 import type { ItemId } from '@vault/shared'
@@ -33,12 +34,14 @@ export interface RewriteRequestOptions extends ReencryptOptions {
 }
 
 export interface SnapshotRewriterOptions {
+  accountId: string
   /** A rewrite marks every item dirty, due now, so the snapshot phase uploads it */
   schedule: Pick<SnapshotSchedule, 'markItemsDirtyNow'>
   /** Which items are still dirty, and the tick each was marked at. Saved at once, so a reload keeps the rewrite. */
   state: Pick<ItemSyncState, 'getDirtyTick' | 'flushPendingSave'>
   indexManager: Pick<AutomergeIndexManager, 'listItemIds'>
-  apiClient: Pick<SyncApiClient, 'getValidToken'>
+  /** `fetchManifest` says which key version each item's snapshot on the server is encrypted with */
+  apiClient: Pick<SyncApiClient, 'getValidToken' | 'fetchManifest'>
   /**
    * Rewrites run in the session's polls, while online. They wait out its outbound quota deferral
    * (`OutboundQuota`), which a refused upload or push sets, as the snapshot phase does.
@@ -62,7 +65,7 @@ interface Waiter {
   settled: boolean
 }
 
-/** A rewrite of every item, and the callers waiting for it */
+/** A rewrite of the items requested, and the callers waiting for it */
 interface Pass {
   /** The items not yet rewritten, each with the dirty tick the pass marked it at */
   pending: Map<ItemId, number>
@@ -78,8 +81,8 @@ interface Pass {
 }
 
 /**
- * Rewrites every item's snapshot, re-encrypting it under the active data key. A request marks every
- * item dirty, due now, and asks for a poll, whose snapshot phase builds and uploads them as it does any
+ * Rewrites items' snapshots, re-encrypting them under the active data key: every item's, or only those
+ * the server may still hold under an older key (`belowKeyVersion`). A request marks the items dirty, due now, and asks for a poll, whose snapshot phase builds and uploads them as it does any
  * dirty item. So a rewrite shares the poll's abort, auth pause and backoff (sync rule 4), its quota
  * deferral, and its per-item pipeline, and since dirty flags are saved, a reload mid-pass still
  * uploads what's left. Every build uses the key active then, so marking after a rotation is enough.
@@ -92,7 +95,7 @@ interface Pass {
  * waiting once none is left.
  */
 export class SnapshotRewriter {
-  /** One for each request or `prepare` waiting for catch-up, which `cancel` aborts */
+  /** One for each request that hasn't marked its items yet, or `prepare`, which `cancel` aborts */
   private readonly cancellers = new Set<AbortController>()
   private pass: Pass | null = null
   private currentStage: ReencryptStage | null = null
@@ -126,16 +129,17 @@ export class SnapshotRewriter {
    */
   async prepare(options: ReencryptOptions & { signal?: AbortSignal } = {}): Promise<void> {
     try {
-      await this.waitUntilRewritesCanRun(options.signal, options.waitTimeoutMs)
+      await this.untilCancelled(options.signal, signal => this.waitUntilRewritesCanRun(signal, options.waitTimeoutMs))
     } finally {
       this.restoreStage()
     }
   }
 
   /**
-   * Rewrites every item, resolving with what was rewritten once the poll that settles the last item
-   * has finished. A request made while another is under way starts the pass again over every item (a
-   * key may have rotated since), and both callers get its result.
+   * Rewrites every item, or with `belowKeyVersion` those the server may hold under an older key,
+   * resolving with what was rewritten once the poll that settles the last item has finished. A request
+   * made while another is under way starts the pass again over its own items (a key may have rotated
+   * since) and any the other hasn't rewritten, and both callers get its result.
    */
   async request(options: RewriteRequestOptions = {}): Promise<ReencryptResult> {
     const { onProgress, signal } = options
@@ -149,9 +153,10 @@ export class SnapshotRewriter {
 
     let itemIds: ItemId[]
     try {
-      await this.waitUntilRewritesCanRun(signal, options.waitTimeoutMs)
-      itemIds = await this.deps.indexManager.listItemIds()
-      checkAlive(signal, true, 'Re-encryption aborted')
+      itemIds = await this.untilCancelled(signal, async waitSignal => {
+        await this.waitUntilRewritesCanRun(waitSignal, options.waitTimeoutMs)
+        return this.listItemsToRewrite(options.belowKeyVersion, waitSignal)
+      })
     } catch (error) {
       this.restoreStage()
       throw error
@@ -193,6 +198,34 @@ export class SnapshotRewriter {
       }
       throw error
     })
+  }
+
+  /**
+   * Every item, or with `belowKeyVersion` all but those the manifest shows need no rewrite: deleted
+   * ones, and those whose heads, which are encrypted along with their snapshot, have that key version
+   * or a newer one. One it can't tell about is listed: a snapshot without heads, or an item the
+   * manifest lacks, whose first upload may be in flight under the old key. So are the items the pass
+   * under way hasn't rewritten, since this request's pass replaces it.
+   */
+  private async listItemsToRewrite(belowKeyVersion: string | undefined, signal: AbortSignal): Promise<ItemId[]> {
+    let upToDate = new Set<ItemId>()
+    if (belowKeyVersion !== undefined) {
+      const { accountId, apiClient } = this.deps
+      const { manifest } = await apiClient.fetchManifest({ account: accountId }, { signal }).catch((error: unknown) => {
+        throw signal.aborted ? error : waiterError(error, 'Nothing more was re-encrypted.')
+      })
+      const minVersion = keyVersionNumber(belowKeyVersion)
+      upToDate = new Set(
+        manifest
+          .filter(({ isDeleted, heads }) => isDeleted || (heads && keyVersionNumber(heads.kver) >= minVersion))
+          .map(entry => entry.itemId),
+      )
+    }
+    const itemIds = await this.deps.indexManager.listItemIds()
+    checkAlive(signal, true, 'Re-encryption aborted')
+    for (const itemId of this.pass?.pending.keys() ?? []) upToDate.delete(itemId)
+    for (const { itemId } of this.pass?.result.failed ?? []) upToDate.delete(itemId)
+    return itemIds.filter(itemId => !upToDate.has(itemId))
   }
 
   /** Called with each snapshot the server stored, whichever phase uploaded it */
@@ -277,7 +310,7 @@ export class SnapshotRewriter {
   }
 
   /**
-   * Marks every item dirty, due now, and saves the flags at once so a reload keeps them. The pass
+   * Marks the items dirty, due now, and saves the flags at once so a reload keeps them. The pass
    * follows each item from the tick it was marked at.
    */
   private startPass(itemIds: ItemId[]): Pass {
@@ -323,25 +356,27 @@ export class SnapshotRewriter {
     settle()
   }
 
+  /** Runs `work` with a signal that aborts with the caller's, or when the rewrite is cancelled */
+  private async untilCancelled<T>(outer: AbortSignal | undefined, work: (signal: AbortSignal) => Promise<T>): Promise<T> {
+    const canceller = new AbortController()
+    this.cancellers.add(canceller)
+    try {
+      return await work(outer ? AbortSignal.any([outer, canceller.signal]) : canceller.signal)
+    } finally {
+      this.cancellers.delete(canceller)
+    }
+  }
+
   /**
    * A rewrite runs in the session's polls, once the device has caught up: a device that hasn't read
    * the log for longer than its TTL (or has reset its sync state) merges the server's snapshots
    * first. Offline there's nothing to wait for. With `timeoutMs`, each wait gives up with a
    * `ReencryptionWaitError`.
    */
-  private async waitUntilRewritesCanRun(outer: AbortSignal | undefined, timeoutMs?: number): Promise<void> {
-    const canceller = new AbortController()
-    this.cancellers.add(canceller)
-    const signal = outer ? AbortSignal.any([outer, canceller.signal]) : canceller.signal
-    try {
-      if (!this.deps.session.isOnline) return
-      if (!this.deps.catchUp.isCaughtUp) {
-        this.setStage('waitingForSync')
-        await this.waitUntilCaughtUp(signal, timeoutMs)
-      }
-    } finally {
-      this.cancellers.delete(canceller)
-    }
+  private async waitUntilRewritesCanRun(signal: AbortSignal, timeoutMs?: number): Promise<void> {
+    if (!this.deps.session.isOnline || this.deps.catchUp.isCaughtUp) return
+    this.setStage('waitingForSync')
+    await this.waitUntilCaughtUp(signal, timeoutMs)
   }
 
   /** Puts the stage back once a wait ends without starting a pass */
@@ -389,15 +424,15 @@ export class SnapshotRewriter {
   }
 }
 
-/** What the callers waiting see when a poll fails or stops */
-function waiterError(error: unknown): unknown {
+/** What the callers waiting see when a poll fails or stops, or the manifest can't be fetched */
+function waiterError(error: unknown, outcome = 'It will go on when sync resumes.'): unknown {
   if (isAbortError(error)) return error
   const classified = classifySyncError(error)
   if (classified.isAuth || isClientOutdatedError(error)) return error
   if (classified.isNetwork || classified.isServerError) {
     const errorType = classified.isServerError ? 'server error' : 'network error'
     return new Error(
-      `Re-encryption aborted: ${errorType} (${classified.message || errorMessage(error)}). It will go on when sync resumes.`,
+      `Re-encryption aborted: ${errorType} (${classified.message || errorMessage(error)}). ${outcome}`,
       { cause: error },
     )
   }

@@ -22,6 +22,7 @@ export function buildSnapshotLayer(context: LayerContext, deps: SnapshotLayerDep
   const { docStore, indexManager, itemSyncState, recoveryManager, snapshotSchedule, puller, changeOutbox } = deps
 
   const snapshotRewriter = new SnapshotRewriter({
+    accountId,
     schedule: snapshotSchedule,
     state: itemSyncState,
     indexManager,
