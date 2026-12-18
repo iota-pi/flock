@@ -285,7 +285,7 @@ describe('SyncLogPuller', () => {
     })
 
     it('passes a lost row again, asking for one recovery sync', async () => {
-      const afterGap = page([entry(3, { createdAt: NOW - SYNC_TIMEOUTS.gapWait })])
+      const afterGap = page([entry(3)])
       await expect(puller.process(afterGap)).rejects.toThrow('disk full')
       expect(puller.cursor).toBe(0)
 
@@ -304,7 +304,7 @@ describe('SyncLogPuller', () => {
       expect(stored).toEqual({ cursor: 0, lastPullAt: null })
 
       // Expected while catching up, so it asks for no recovery
-      await puller.process(page([entry(3, { createdAt: NOW - SYNC_TIMEOUTS.gapWait })]))
+      await puller.process(page([entry(3)]))
       expect(manifest.open).toEqual([])
       expect(puller.isCaughtUp).toBe(true)
     })
@@ -324,39 +324,16 @@ describe('SyncLogPuller', () => {
   })
 
   describe('gaps', () => {
-    it('waits at a fresh gap, with a growing delay and never at once', async () => {
-      await puller.process(page([entry(2)], { hasMore: true }))
-
-      expect(puller.cursor).toBe(0)
-      expect(puller.gapRepollDelay).toBe(SYNC_TIMEOUTS.gapRepollBase)
-      expect(puller.hasImmediatePendingPulls()).toBe(false)
-
-      await puller.process(page([entry(2)], { serverNow: NOW + 1000 }))
-
-      expect(puller.gapRepollDelay).toBe(SYNC_TIMEOUTS.gapRepollBase * 2)
-      expect(keys.decryptBytes).not.toHaveBeenCalled()
-    })
-
-    it('applies both rows in order once the missing one is visible', async () => {
-      await puller.process(page([entry(2)]))
-
-      await puller.process(page([entry(1), entry(2)], { serverNow: NOW + 1000 }))
-
-      expect(puller.cursor).toBe(2)
-      expect(puller.gapRepollDelay).toBeUndefined()
-    })
-
-    it('moves past a gap whose next row is old, logs it and asks for a manifest sync', async () => {
-      await puller.process(page([entry(3, { createdAt: NOW - SYNC_TIMEOUTS.gapWait })]))
+    it('moves past a gap, logs it and asks for a manifest sync', async () => {
+      await puller.process(page([entry(3)]))
 
       expect(puller.cursor).toBe(3)
-      expect(puller.gapRepollDelay).toBeUndefined()
       expect(manifest.open).toEqual([RECOVERY])
       expect(manifest.open[0].beforeRead).toBeFalsy()
     })
 
     it('keeps asking for the recovery sync until one fetches the manifest', async () => {
-      await puller.process(page([entry(3, { createdAt: NOW - SYNC_TIMEOUTS.gapWait })]))
+      await puller.process(page([entry(3)]))
       await puller.process(page([entry(4)]))
 
       expect(manifest.open).toEqual([RECOVERY])
@@ -366,16 +343,7 @@ describe('SyncLogPuller', () => {
       expect(puller.isRecoveryAsked).toBe(false)
     })
 
-    it('moves past a fresh gap that has lasted the whole wait', async () => {
-      await puller.process(page([entry(2)]))
-
-      await puller.process(page([entry(2)], { serverNow: NOW + SYNC_TIMEOUTS.gapWait }))
-
-      expect(puller.cursor).toBe(2)
-      expect(puller.isRecoveryAsked).toBe(true)
-    })
-
-    it('expects stale gaps while catching up, and asks for no second manifest sync', async () => {
+    it('expects gaps while catching up, and asks for no second manifest sync', async () => {
       stored = { cursor: 0, lastPullAt: null }
       const fresh = new SyncLogPuller({
         cursorStore: cursorStore as unknown as SyncLogPullerDeps['cursorStore'],
@@ -390,7 +358,7 @@ describe('SyncLogPuller', () => {
       expect(fresh.askCatchUpIfBehind(NOW)).toBe(true)
       manifest.fetch()
 
-      await fresh.process(page([entry(5, { createdAt: NOW - SYNC_TIMEOUTS.gapWait })]))
+      await fresh.process(page([entry(5)]))
 
       expect(fresh.cursor).toBe(5)
       expect(manifest.open).toEqual([])
@@ -488,6 +456,90 @@ describe('SyncLogPuller', () => {
       await puller.process(page([entry(2)], { serverNow: NOW + 6000 }))
       await puller.shutdown()
       expect(stored).toEqual({ cursor: 2, lastPullAt: NOW + 6000 })
+    })
+  })
+
+  // The server ended the page before a missing row that may only not be visible yet
+  describe('truncated pages', () => {
+    const truncated = (entries: SyncLogEntry[], overrides: Partial<LogPage> = {}) => page(entries, { truncated: true, ...overrides })
+
+    it('applies the rows before the gap, without counting as a finished pull or polling again at once', async () => {
+      await puller.process(page([entry(1)], { hasMore: true }))
+
+      await puller.process(truncated([entry(2)], { serverNow: NOW + 5000 }))
+
+      expect(puller.cursor).toBe(2)
+      expect(puller.hasImmediatePendingPulls()).toBe(false)
+      expect(manifest.open).toEqual([])
+      await puller.shutdown()
+      expect(stored).toEqual({ cursor: 2, lastPullAt: NOW - 1000 })
+
+      await puller.process(page([entry(3), entry(4)], { serverNow: NOW + 6000 }))
+      expect(keys.decryptBytes).toHaveBeenCalledTimes(4)
+      await puller.shutdown()
+      expect(stored).toEqual({ cursor: 4, lastPullAt: NOW + 6000 })
+    })
+
+    it('never polls again at once, even if the server says there are more rows (rule 4)', async () => {
+      await puller.process(truncated([entry(1)], { hasMore: true }))
+
+      expect(puller.hasImmediatePendingPulls()).toBe(false)
+    })
+
+    it('still knows its own rows behind the gap after an empty page', async () => {
+      puller.recordOwnPushes([{ itemId: ITEM, seq: 2 }])
+
+      await puller.process(truncated([]))
+      expect(puller.cursor).toBe(0)
+      expect(puller.hasImmediatePendingPulls()).toBe(false)
+
+      await puller.process(page([entry(1), entry(2)]))
+
+      expect(keys.decryptBytes.mock.calls.map(([payload]) => payload.cipher)).toEqual(['row-1'])
+      expect(incoming.indexApplied).toHaveBeenLastCalledWith(new Set([ITEM]))
+      expect(puller.cursor).toBe(2)
+    })
+
+    it('passes an earlier gap whose rows were lost', async () => {
+      await puller.process(truncated([entry(3)]))
+
+      expect(puller.cursor).toBe(3)
+      expect(manifest.open).toEqual([RECOVERY])
+    })
+
+    it('goes on catching up, so that rows that expired before a fresh one never count as lost', async () => {
+      await puller.rewind()
+      puller.askCatchUpIfBehind(NOW)
+      manifest.fetch()
+
+      // Rows 1 to 4 have expired, and row 5 was just written
+      await puller.process(truncated([]))
+      expect(puller.isCaughtUp).toBe(true)
+      expect(puller.needsCatchUpManifest(NOW + SYNC_TIMEOUTS.logCatchUpAge * 2)).toBe(false)
+      await puller.shutdown()
+      expect(stored).toEqual({ cursor: 0, lastPullAt: null })
+
+      await puller.process(page([entry(5)]))
+      expect(puller.cursor).toBe(5)
+      expect(manifest.open).toEqual([])
+
+      // It has finished catching up now, so the next gap is an error again
+      await puller.process(page([entry(7)]))
+      expect(manifest.open).toEqual([RECOVERY])
+    })
+
+    it('reads from the start after a rewind, applying its own rows once they are visible', async () => {
+      puller.recordOwnPushes([{ itemId: ITEM, seq: 2 }])
+      await puller.process(truncated([]))
+      await puller.rewind()
+      puller.askCatchUpIfBehind(NOW)
+      manifest.fetch()
+
+      await puller.process(truncated([entry(1)]))
+      await puller.process(page([entry(2)]))
+
+      expect(incoming.apply).toHaveBeenCalledTimes(2)
+      expect(puller.cursor).toBe(2)
     })
   })
 

@@ -37,7 +37,7 @@ Each account has one strictly ordered log, the `FlockSyncLog` table, keyed by `a
 - **Reads are consistent `Query`s on the base table,** strictly `seq > after`, with no GSI, page token or lookback. `Query` is read-committed, so it may show some rows of a multi-row transaction and not others. Contiguity makes that harmless, because a missing seq shows that a row may still be on its way.
 - **A page ends before a fresh gap** (`readLog`). If a seq is missing and the next visible row is under `FRESH_LOG_GAP_MS` (a minute) old, the server reads again after about 50ms. If the gap is still there, the page stops before it, with `truncated: true`.
   - A truncated page isn't the end of the log, but it never sets `hasMore`: reading again at once would return the same page, in a 0ms loop.
-  - An older gap is passed through, since its rows have expired or been lost, and the client decides what to do about it. So a gap holds reading up for a minute at most.
+  - An older gap is passed through, since its rows have expired or been lost. So a gap holds reading up for a minute at most.
   - Missing rows with nothing visible after them don't show as a gap. The next read is still after the last row returned, so it returns them once they're visible.
 - **A row's `encryptedMessage` is a run of Automerge change chunks** encrypted with the item's ID. An item's change set can span several rows, in dependency order.
 - **Rows expire after `SYNC_LOG_TTL_DAYS` (30).** Snapshots are the lasting copy.
@@ -72,18 +72,21 @@ For each entry of a page, in seq order: check contiguity, skip an own echo, decr
 
 ### Gaps
 
-A gap is a missing seq between the cursor and the next visible row. The server holds fresh gaps back (see "Server" above), and waits longer than `gapWait`, so the client only meets stale ones. It doesn't read `truncated` yet, so it takes a truncated page for the end of the log:
+A gap is a missing seq between the cursor and the next visible row. The server ends a page before one that may still fill (see "Server" above), so the client never has to judge how fresh a gap is:
 
-- **Nothing is skipped.** The cursor stops before the gap, and the next poll, at the normal rate, reads from there. `lastPullAt` moves on, but the unread rows are at most about a minute older than it, far inside the margin between `logCatchUpAge` and the TTL.
-- **Catching up can finish early,** if the first row after the expired ones is under a minute old. The expired rows then count as lost once the gap is passed, which costs a logged error and one more manifest sync.
+- **A truncated page isn't the end of the log.** Its rows are applied and the cursor moves past them, but `lastPullAt` and catching up stay as they were, and it never counts as more pages (rule 4): the next poll comes at the normal rate.
+  - It can be empty, even while this device's own new rows sit behind the gap. They're still skipped as echoes once they're visible.
+  - If it ended catch-up, rows that expired before a fresh one would be reported as lost a minute later.
+- **A gap in a page is passed.** Its rows expired, or were lost. Losing one can't happen by design, so the puller logs an error and asks for a manifest sync, unless it's catching up.
+- **Catch-up.** A device with no finished pull, or whose last one was more than `logCatchUpAge` (25 days) ago, may be behind the TTL. It runs a manifest sync before it reads the log, because the first visible row may still look contiguous. Until its next pull that reaches the end of the log, gaps are expected and cause no error.
 
 Where reading stopped, and whether the device is catching up, is one state value moved by the pure `transitionLogPull` (`logPullState.ts`).
 
-- **Fresh gap.** The next visible row is under `gapWait` (30s) old, so the missing row may be part of a transaction that isn't fully visible yet. The cursor stays, and the orchestrator re-polls after 1s, 2s, 4s and so on, up to 16s. The poll still reports `'success'`, and the wait never counts as an immediate pull (rule 4).
-- **Stale gap.** The next visible row is older than that, or the gap has lasted that long. The row was lost, which can't happen by design, so the puller logs an error, moves past it and asks for a manifest sync.
-- **Catch-up.** A device with no finished pull, or whose last one was more than `logCatchUpAge` (25 days) ago, may be behind the TTL. It runs a manifest sync before it reads the log, because the first visible row may still look contiguous. Until its next pull that reaches the end of the log, stale gaps are expected and cause no error.
+**Nothing else waits for a gap to fill.** Snapshot uploads and rewrites are held only until catch-up's manifest sync has run (`isCaughtUp`), not until the end of the log. A snapshot that lacks the unread rows is like any other stale one (S2). A held item (see "Held snapshots") waits for the server's snapshot to merge, whichever rows have been read.
 
-**All of these ages are measured on the server's clock.** `lastPullAt` is the server's time at the last pull that reached the end of the log, so it's compared with the server's clock as this device last saw it: its own clock plus the offset from the latest page (`SyncLogPuller.serverNow`). Comparing it with the device's clock would leave a device whose clock is days fast never caught up. Before a session's first page the offset is unknown, so that check uses the device's clock. `LogExchange` then checks again with the response's `serverNow` (`dropPageIfBehind`): if the device is behind after all, it drops the page, runs the manifest sync and reads the log again.
+**Clients from before `truncated`** take a truncated page for the end of the log. They skip nothing, as the cursor stops before the gap. One that is catching up can finish early, and then counts expired rows as lost, which costs a logged error and one more manifest sync.
+
+**Catch-up goes by the server's clock.** `lastPullAt` is the server's time at the last pull that reached the end of the log, so it's compared with the server's clock as this device last saw it: its own clock plus the offset from the latest page (`SyncLogPuller.serverNow`). Comparing it with the device's clock would leave a device whose clock is days fast never caught up. Before a session's first page the offset is unknown, so that check uses the device's clock. `LogExchange` then checks again with the response's `serverNow` (`dropPageIfBehind`): if the device is behind after all, it drops the page, runs the manifest sync and reads the log again.
 
 ### Parked entries and the `ItemReconciler`
 
@@ -101,14 +104,14 @@ An item whose local copy is gone needs more than its snapshot: the cursor has pa
 
 - **The rewind is saved before the copy is removed,** so a crash can't leave the copy gone and the cursor past its rows. If it can't be saved, nothing is removed.
 - **Both run between polls** (`SyncOrchestrator.runBetweenPolls`). A poll between them could move the cursor past the rows again, and one reading a page would take the rewound cursor for a gap.
-- **This device's own rows are applied,** not skipped as echoes.
+- **This device's own rows are applied,** not skipped as echoes, including any a truncated page stops before.
 - **An indexed item with no local data** (`restoreMissing`) does the same, once per item a session. Fetching the item reports it missing again, as does every read of one the server has no copy of.
 
 ### Replacing an item
 
 Nothing reports back how the item's own fetch went, so `replaceFromServer` works it out from what the polls leave behind. It releases the quarantine only if all of these hold, and otherwise the user can try again:
 
-- **The polls succeeded, up to the end of the log.** One that failed, or never ran because the device is offline, may have restored only part of the item. The item may be on a later page than the first.
+- **The polls succeeded, up to the end of the log or a truncated page.** One that failed, or never ran because the device is offline, may have restored only part of the item. The item may be on a later page than the first. Rows behind a fresh gap need no second try: the cursor is before them, so a later poll applies them.
 - **The item is in storage.** This alone proves little: the log may have restored the item though its snapshot failed to download, and an earlier try may have left a copy. A fetch that fails for one item doesn't fail the poll.
 - **The server's snapshot has merged, or the server has none.** Before the copy is removed, the item's base version is reset and it's marked as awaiting the server's snapshot. The mark goes only once a snapshot merges or the manifest these polls fetch lacks the item. In the latter case the log's rows are all the server has, and restoring them is a complete replacement.
 

@@ -17,6 +17,7 @@ import {
   LoseResponse,
   Poll,
   PollWithFailedDocWrites,
+  PollWithHiddenRow,
   quiesce,
   LoseRow,
   ManifestSyncWithFailedFetch,
@@ -103,6 +104,23 @@ describe('sync model', () => {
       new PollWithFailedDocWrites(1, 'manifestSync'),
       new Idle(),
       new Crash(1, 'none', 0),
+    ])).resolves.toBeUndefined()
+  })
+
+  it('converges when rows come into view after later ones', { timeout: 60_000 }, async () => {
+    await expect(runScenario(2, [
+      new Create(0),
+      new Poll(0),
+      new Poll(1),
+      // Between another device's two rows, before this device's own push, then after a crash
+      new PollWithHiddenRow(1, 0, 0),
+      new Edit(1, 0),
+      new PollWithHiddenRow(1, 0, 3),
+      new Crash(1, 'none', 0),
+      new PollWithHiddenRow(1, 0, 1),
+      new UploadSnapshots(1),
+      new Poll(1),
+      new Poll(0),
     ])).resolves.toBeUndefined()
   })
 
