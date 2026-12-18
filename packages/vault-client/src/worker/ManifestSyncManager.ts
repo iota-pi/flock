@@ -54,6 +54,7 @@ export interface ManifestSyncManagerDeps {
     | 'confirmPulledChanges'
     | 'dirtyCount'
     | 'isDirty'
+    | 'awaitSnapshots'
     | 'listAwaitingSnapshot'
     | 'stopAwaitingSnapshots'
     | 'listDirty'
@@ -260,6 +261,26 @@ export class ManifestSyncManager {
   }
 
   /**
+   * Holds the uploads of items whose newer server snapshot couldn't be merged, until a later sync merges
+   * it. The sync still counts as having caught the device up, and its log rows may have expired, so an
+   * upload could replace the only copy of another device's changes. An item this device doesn't have yet
+   * is held too, since the log may still create it without all its snapshot holds. One quarantined for
+   * this very snapshot, which only a forced sync fetches again, is left as its quarantine left it.
+   */
+  private async holdUnmergedItems(
+    unmerged: ItemId[],
+    manifest: ManifestEntry[],
+    quarantinedMap: ReadonlyMap<ItemId, QuarantinedItem>,
+  ): Promise<void> {
+    if (unmerged.length === 0) return
+    const versions = new Map(manifest.map(entry => [entry.itemId, entry.version]))
+    const isKnownFailure = (itemId: ItemId) => (
+      (versions.get(itemId) ?? 0) <= (quarantinedMap.get(itemId)?.serverVersion ?? -1)
+    )
+    await this.deps.itemSyncState.awaitSnapshots(unmerged.filter(itemId => !isKnownFailure(itemId)))
+  }
+
+  /**
    * Each item's base version, and whether it's queued for a snapshot. One awaiting the server's counts
    * as having none, whatever its record says, so that snapshot is fetched or found in the doc.
    */
@@ -381,6 +402,8 @@ export class ManifestSyncManager {
       )
       added = hydrationResult.added
       hasFailures = hydrationResult.hasFailures
+      // Before anything can stop the sync, which would leave the items free to upload
+      await this.holdUnmergedItems(hydrationResult.unmerged, manifest, localState.quarantinedMap)
       checkAlive(signal, this.isAlive)
     }
 

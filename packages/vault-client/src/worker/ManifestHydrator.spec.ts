@@ -411,7 +411,7 @@ describe('ManifestHydrator', () => {
         tombstoneSet: new Set(),
       })
 
-      expect(result).toEqual({ added: [], hasFailures: true })
+      expect(result).toEqual({ added: [], unmerged: ['item-legacy', 'item-legacy-2'], hasFailures: true })
       expect(onMigrationRequired).toHaveBeenCalledTimes(1)
       expect(onDecryptionFailureSpy).not.toHaveBeenCalled()
       expect(storeItemsSpy).not.toHaveBeenCalled()
@@ -495,6 +495,7 @@ describe('ManifestHydrator', () => {
 
         expect(result).toEqual({
           added: ['item-new', 'item-known'],
+          unmerged: [],
           hasFailures: false,
         })
         expect(onItemsSettledSpy).toHaveBeenCalledWith(['item-new', 'item-known'])
@@ -538,7 +539,7 @@ describe('ManifestHydrator', () => {
 
         const result = await hydrator.fetchAndHydrateRemoteItems(params())
 
-        expect(result).toEqual({ added: [], hasFailures: true })
+        expect(result).toEqual({ added: [], unmerged: ['item-new', 'item-known'], hasFailures: true })
         expect(onItemSnapshotHydratedSpy).not.toHaveBeenCalled()
         expect(onItemsSettledSpy).not.toHaveBeenCalled()
         expect(mockIndexManager.addItemIds).not.toHaveBeenCalled()

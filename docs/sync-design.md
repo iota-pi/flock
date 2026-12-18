@@ -181,6 +181,16 @@ The log can restore an item without a change that only the server's snapshot hol
 
 So an item whose local copy is being replaced or restored gets an `awaitingSnapshot` mark in its sync record, in the same write that resets its base version, before the copy goes. While it's set, `SnapshotBuilder` returns `held` and no snapshot of the item goes up.
 
+A manifest sync sets the same mark (`awaitSnapshots`) on each item whose newer snapshot it couldn't merge: its key hasn't come, the server refused it or left it out, or hydrating it threw. A sync counts as having caught the device up whatever happened to single items, so a device back after the log's TTL could otherwise replace the only copy of another device's edit. The local copy stays, so its base version does too.
+
+- **Only manifest sync sets it,** since the manifest proves the server has a snapshot. The reconciler also fetches items the server has none of.
+- **Items this device doesn't have are marked too.** The log may still create one without all its snapshot holds.
+- **A snapshot that won't decrypt sets no mark.** No device could read it, so the next upload replaces it and clears the quarantine. A forced sync that can't fetch it again doesn't set one either.
+- **An item quarantined after `REPEATED_ERROR_LIMIT` hydration errors stays held.** Its snapshot decrypted, so it's what some device wrote, and the fault may be this device's.
+- **If the mark can't be stored, the sync fails,** so catch-up isn't met.
+
+The mark works the same whatever set it:
+
 - **It ends** when a snapshot merges, when the doc turns out to hold the snapshot's heads already, when the item is deleted, or when a manifest fetched since lacks the item. All but the last go through `importBaseVersions`. Retrying the item never ends it.
 - **The item stays dirty,** but holding it isn't a failure: that would make every dirty item due at each poll. It goes up after the snapshot merges.
 - **Log pushes carry on,** including those S1 asks for, so other devices get its edits. The check comes after S1's.
@@ -190,7 +200,7 @@ So an item whose local copy is being replaced or restored gets an `awaitingSnaps
 - **A rewrite reports it as failed.** It stays dirty, so it's rewritten after it merges.
 - **The mark has a tick,** so a frozen tab that merged a snapshot can't clear one the new tab has set since.
 
-**Known limit:** a snapshot that never decrypts is never replaced by this device. The item stays quarantined, and its edits are only in the log, until another device uploads a newer snapshot. Rows expire after 30 days, so edits made meanwhile could then be missing from a new device.
+**Known limit:** once an item is held, a snapshot that never decrypts or merges is never replaced by this device. The item stays quarantined, and its edits are only in the log, until another device uploads a newer snapshot. Rows expire after 30 days, so edits made meanwhile could then be missing from a new device.
 
 ### Rewrites
 
@@ -232,6 +242,7 @@ Every manifest sync is asked for through `ManifestSyncManager.ask({ mode, before
 | V_server ≤ V_base and clean | Do nothing |
 | Item missing from the server manifest | It was created offline, so push a snapshot |
 | Item missing from the server manifest and locally tombstoned | Don't push it (see "Tombstone uploads") |
+| Awaiting the server's snapshot | As above, with V_base taken as 0 (see "Held snapshots") |
 | Quarantined, V_server ≤ max(V_failed, V_base) | Skip (unless forced) |
 | Quarantined, V_server > max(V_failed, V_base) | Fetch the snapshot to retry recovery |
 

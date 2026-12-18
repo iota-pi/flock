@@ -23,8 +23,8 @@ const log = createLogger('ItemSyncState')
 
 /**
  * A field of an item's sync record, which a save writes only if this tab changed it. The pending and
- * awaiting marks aren't: they're written at once (`markPending`, `resetBaseVersion`), and a save never
- * touches them.
+ * awaiting marks aren't: they're written at once (`markPending`, `resetBaseVersion`, `awaitSnapshots`),
+ * and a save never touches them.
  */
 type ItemSyncField = Exclude<keyof ItemSyncRecord, 'itemId' | 'pending' | 'awaitingSnapshot'>
 
@@ -231,6 +231,20 @@ export class ItemSyncState {
       delete entry.baseVersion
       entry.awaitingSnapshot = awaitingSnapshot
     })
+  }
+
+  /**
+   * Marks items as awaiting the server's snapshot, after a manifest sync found one it couldn't merge.
+   * Their local copies stay, so unlike `resetBaseVersion` it keeps their base versions. Throws if it
+   * can't be stored, but the marks then stay in memory, so this session still holds the uploads.
+   */
+  async awaitSnapshots(itemIds: ItemId[]): Promise<void> {
+    if (itemIds.length === 0 || this.stopped) return
+    const awaitingSnapshot = createTick()
+    for (const itemId of itemIds) {
+      this.entry(itemId).awaitingSnapshot = awaitingSnapshot
+    }
+    await updateItemSyncRecords(this.deps.db, itemIds, record => ({ ...record, awaitingSnapshot }))
   }
 
   /**

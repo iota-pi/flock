@@ -158,6 +158,7 @@ describe('ManifestSyncManager', () => {
         isDirty: vi.fn().mockReturnValue(false),
         listDirty: vi.fn().mockReturnValue([]),
         dirtyCount: 0,
+        awaitSnapshots: vi.fn().mockResolvedValue(undefined),
         listAwaitingSnapshot: vi.fn().mockReturnValue([]),
         stopAwaitingSnapshots: vi.fn().mockResolvedValue(undefined),
       },

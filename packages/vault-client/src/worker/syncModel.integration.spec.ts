@@ -19,6 +19,9 @@ import {
   PollWithFailedDocWrites,
   quiesce,
   LoseRow,
+  ManifestSyncWithFailedFetch,
+  ExpireLog,
+  SetOnline,
   ReplaceFromServer,
   ReplaceWithFailedFetch,
   runScenario,
@@ -137,6 +140,23 @@ describe('sync model', () => {
       ])).resolves.toBeUndefined()
     },
   )
+
+  // Catch-up counted as done without B's snapshot, and the device's next upload replaced it
+  it('keeps what only the snapshot holds when catch-up can\'t fetch it', { timeout: 60_000 }, async () => {
+    await expect(runScenario(2, [
+      new Create(0),
+      new Poll(0),
+      new UploadSnapshots(0),
+      new Poll(1),
+      new SetOnline(0, false),
+      new Edit(1, 0),
+      new Poll(1),
+      new UploadSnapshots(1),
+      new ExpireLog(),
+      new SetOnline(0, true),
+      new ManifestSyncWithFailedFetch(0, 0),
+    ])).resolves.toBeUndefined()
+  })
 
   // A crash lost an acknowledged edit from its author's doc, whose log cursor had moved past the row
   it('keeps an acknowledged edit through a crash before the Repo stores its doc', { timeout: 60_000 }, async () => {
