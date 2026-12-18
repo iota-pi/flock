@@ -1,7 +1,6 @@
 import { act, fireEvent, render, screen } from '@testing-library/react'
 import * as Sentry from '@sentry/react'
-import { ReencryptionWaitError } from '@vault/client'
-import MigrateApp, { POLL_INTERVAL_MS, REENCRYPT_WAIT_TIMEOUT_MS, STALL_TIMEOUT_MS } from './MigrateApp'
+import MigrateApp, { POLL_INTERVAL_MS, STALL_TIMEOUT_MS } from './MigrateApp'
 import {
   beginSync,
   changeToArgon2id,
@@ -300,11 +299,10 @@ describe('MigrateApp', () => {
     const outdatedKey = { device: 4, account: 1, blockers: ['passwordDerivedDataKey'] }
 
     /** Re-encryption that waits until it's cancelled, as one stuck behind another tab would */
-    function hangReencryption(stage: 'waitingForSync' | null = null) {
+    function hangReencryption() {
       const signals: AbortSignal[] = []
       vi.mocked(reencryptOutdatedItems).mockImplementation((_account, _onProgress, options) => {
         if (options?.signal) signals.push(options.signal)
-        if (stage) options?.onStage?.(stage)
         return new Promise((_resolve, reject) => {
           options?.signal?.addEventListener('abort', () => reject(new Error('cancelled')))
         })
@@ -317,27 +315,9 @@ describe('MigrateApp', () => {
       syncState.displaced = false
     })
 
-    it('bounds the re-encryption waits, and says when the sync never settles', async () => {
-      vi.mocked(MigrationBridge.checkDataVersion).mockResolvedValue(outdatedKey)
-      vi.mocked(reencryptOutdatedItems).mockImplementation(async (_account, _onProgress, options) => {
-        options?.onStage?.('waitingForSync')
-        throw new ReencryptionWaitError('waitingForSync')
-      })
-
-      await logIn()
-      await poll(2)
-
-      expect(reencryptOutdatedItems).toHaveBeenCalledWith(
-        'acc1',
-        expect.any(Function),
-        expect.objectContaining({ waitTimeoutMs: REENCRYPT_WAIT_TIMEOUT_MS, signal: expect.any(AbortSignal) }),
-      )
-      expect(screen.getByText(/could not finish syncing/)).toBeDefined()
-    })
-
     it('stops waiting on an update that stalls, and starts it again on "Try again"', async () => {
       vi.mocked(MigrationBridge.checkDataVersion).mockResolvedValue(outdatedKey)
-      const signals = hangReencryption('waitingForSync')
+      const signals = hangReencryption()
 
       await logIn()
       await poll()
@@ -378,17 +358,15 @@ describe('MigrateApp', () => {
 
     it('reports why it stopped, with what the worker was waiting on', async () => {
       const captureMessage = vi.spyOn(Sentry, 'captureMessage')
-      const diagnostics = {
-        isOnline: true,
-        caughtUp: false,
-        reencryptStage: 'waitingForSync' as const,
-      }
+      const diagnostics = { isOnline: true, caughtUp: false }
       vi.mocked(MigrationBridge.getSyncDiagnostics).mockResolvedValue(diagnostics)
       vi.mocked(MigrationBridge.checkDataVersion).mockResolvedValue(outdatedKey)
-      vi.mocked(reencryptOutdatedItems).mockRejectedValue(new ReencryptionWaitError('waitingForSync'))
+      hangReencryption()
 
       await logIn()
-      await poll(2)
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(STALL_TIMEOUT_MS + 2 * POLL_INTERVAL_MS)
+      })
 
       expect(captureMessage).toHaveBeenCalledWith('Migration blocked', {
         extra: expect.objectContaining({ reason: 'syncStalled', blockers: ['passwordDerivedDataKey'], diagnostics }),

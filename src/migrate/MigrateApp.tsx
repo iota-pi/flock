@@ -14,8 +14,6 @@ import Typography from '@mui/material/Typography'
 import {
   type DataVersionStatus,
   readStoredMetadata,
-  reencryptionWaitStage,
-  type ReencryptStage,
   type SyncDiagnostics,
 } from '@vault/client'
 import { normalizeAccountId } from '@vault/shared'
@@ -46,8 +44,6 @@ const POLLS_BEFORE_BLOCKED = 6
  * re-encryption) before it's shown as stuck, whatever it's waiting on
  */
 export const STALL_TIMEOUT_MS = 5 * 60 * 1000
-/** How long re-encryption waits for this device to catch up before giving up */
-export const REENCRYPT_WAIT_TIMEOUT_MS = 60 * 1000
 
 /**
  * Why the update stopped: blockers left once everything has run, another tab taking the account
@@ -97,16 +93,12 @@ export default function MigrateApp() {
   const [reencryption, setReencryption] = useState<ReencryptionProgress | null>(null)
   // The password the user logged in with, kept only until the new one is set, to tell them apart
   const [currentPassword, setCurrentPassword] = useState('')
-  const [reencryptStage, setReencryptStage] = useState<ReencryptStage | null>(null)
   // Re-encryption runs at most once per attempt; anything left is reported as blocked
   const reencryptionStartedRef = useRef(false)
   const reencryptionRunningRef = useRef(false)
   // Cancels the run in flight, so that Try again starts a new one rather than joining a stuck one
   const reencryptionAbortRef = useRef<AbortController | null>(null)
-  const reencryptStageRef = useRef<ReencryptStage | null>(null)
   const reencryptionDoneRef = useRef(0)
-  // Set when the run gave up waiting, which ends the attempt with that reason
-  const reencryptionWaitFailureRef = useRef<BlockedReason | null>(null)
   const { score: newPasswordScore, error: newPasswordStrengthError } = usePasswordStrength(newPassword)
   const syncState = useSyncExternalStore(subscribeSyncState, getSyncState)
   const clientOutdatedWarning = useSyncExternalStore(subscribeClientOutdatedWarning, getClientOutdatedWarning)
@@ -219,17 +211,11 @@ export default function MigrateApp() {
     }
   }, [startSync])
 
-  const updateReencryptStage = useCallback((stage: ReencryptStage | null) => {
-    reencryptStageRef.current = stage
-    setReencryptStage(stage)
-  }, [])
-
   const clearReencryption = useCallback(() => {
     reencryptionAbortRef.current = null
     reencryptionRunningRef.current = false
     setReencryption(null)
-    updateReencryptStage(null)
-  }, [updateReencryptStage])
+  }, [])
 
   /** Stops the run in flight in the worker too, which has changed nothing if it was still waiting */
   const cancelReencryption = useCallback(() => {
@@ -249,29 +235,19 @@ export default function MigrateApp() {
         reencryptionDoneRef.current = done
         setReencryption({ done, total })
       }
-      const { failed } = await reencryptOutdatedItems(account, onProgress, {
-        waitTimeoutMs: REENCRYPT_WAIT_TIMEOUT_MS,
-        signal: controller.signal,
-        onStage: updateReencryptStage,
-      })
+      const { failed } = await reencryptOutdatedItems(account, onProgress, { signal: controller.signal })
       if (failed.length > 0) {
         Sentry.captureMessage('Migration re-encryption failed for some items', { extra: { failed: failed.length } })
       }
     } catch (err) {
       if (controller.signal.aborted) return
-      const waitStage = reencryptionWaitStage(err)
-      if (waitStage) {
-        log.warn('Re-encryption gave up waiting', err)
-        reencryptionWaitFailureRef.current = 'syncStalled'
-      } else {
-        log.warn('Re-encryption failed', err)
-        Sentry.captureException(err)
-      }
+      log.warn('Re-encryption failed', err)
+      Sentry.captureException(err)
     } finally {
       // A cancelled run's state went when it was cancelled, and a new run may own it now
       if (reencryptionAbortRef.current === controller) clearReencryption()
     }
-  }, [account, clearReencryption, updateReencryptStage])
+  }, [account, clearReencryption])
 
   const isRunning = phase.kind === 'running'
   useEffect(() => {
@@ -287,7 +263,6 @@ export default function MigrateApp() {
 
     const block = (status: DataVersionStatus | null, reason: BlockedReason) => {
       cancelled = true
-      const stage = reencryptStageRef.current
       const syncStatus = syncStatusRef.current
       if (reason !== 'blockers') cancelReencryption()
       setPhase({ kind: 'blocked', status, reason })
@@ -299,7 +274,6 @@ export default function MigrateApp() {
             device: status?.device,
             account: status?.account,
             syncStatus,
-            stage,
             diagnostics,
           },
         })
@@ -329,7 +303,6 @@ export default function MigrateApp() {
         status.device,
         status.account,
         status.blockers,
-        reencryptStageRef.current,
         reencryptionDoneRef.current,
       ])
       if (progress !== lastProgress) {
@@ -343,11 +316,6 @@ export default function MigrateApp() {
       if (settled && needsReencryption(status.blockers) && !reencryptionStartedRef.current) {
         // Every item is local once sync has settled, so all of them get re-encrypted
         void reencrypt()
-      }
-      const waitFailure = reencryptionWaitFailureRef.current
-      if (waitFailure) {
-        block(status, waitFailure)
-        return
       }
       idlePolls = settled && !reencryptionRunningRef.current ? idlePolls + 1 : 0
       if (idlePolls >= POLLS_BEFORE_BLOCKED) {
@@ -373,7 +341,6 @@ export default function MigrateApp() {
     // A stuck run would otherwise be shared by the next one, which would wait on it too
     cancelReencryption()
     reencryptionStartedRef.current = false
-    reencryptionWaitFailureRef.current = null
     setPhase({ kind: 'running', status: null })
     try {
       await takeAccountBack()
@@ -523,11 +490,6 @@ export default function MigrateApp() {
                     </>
                   )
                   : <LinearProgress />}
-                {phase.kind === 'running' && reencryptStage === 'waitingForSync' && (
-                  <Typography variant="body2" color="text.secondary">
-                    Waiting for your data to finish syncing…
-                  </Typography>
-                )}
                 {phase.kind === 'running' && phase.status && phase.status.blockers.length > 0 && (
                   <Typography variant="body2" color="text.secondary">
                     Still to update: {describeBlockers(phase.status)}

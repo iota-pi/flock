@@ -52,7 +52,6 @@ export type {
   MigrationRequiredReason,
   ReencryptCallOptions,
   ReencryptResult,
-  ReencryptStage,
   SyncDiagnostics,
   StuckItems,
   StuckReason,
@@ -62,7 +61,6 @@ export type {
   VaultDoc,
   VaultMetadata,
 } from './shared/types'
-export { ReencryptionWaitError, reencryptionWaitStage } from './shared/reencryptionWaitError'
 export type { ManualRecoveryDetail, ManualRecoveryEntry, ManualRecoveryKind } from './shared/manualRecoveryStore'
 export { getOnlineState } from './utils/onlineStatus'
 export { ensurePersistentStorage } from './utils/storageQuota'

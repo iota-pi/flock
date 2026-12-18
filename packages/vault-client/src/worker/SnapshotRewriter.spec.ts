@@ -62,9 +62,9 @@ const payload = (kver?: string) => ({ iv: 'iv', cipher: 'cipher', ...(kver ? { k
 function stalledCatchUp(): { isCaughtUp: boolean; whenCaughtUp: (signal?: AbortSignal) => Promise<void> } {
   return {
     isCaughtUp: false,
-    whenCaughtUp: signal => new Promise((_resolve, reject) => {
+    whenCaughtUp: vi.fn((signal?: AbortSignal) => new Promise<void>((_resolve, reject) => {
       signal?.addEventListener('abort', () => reject(signal.reason), { once: true })
-    }),
+    })),
   }
 }
 
@@ -83,7 +83,6 @@ function setUp({ items = ['item-1', 'item-2'], ...options }: {
   const schedule = new SnapshotSchedule({ state: state as unknown as ItemSyncState, session })
   const catchUp = options.catchUp ?? { isCaughtUp: true, whenCaughtUp: vi.fn().mockResolvedValue(undefined) }
   const apiClient = new SyncApiClient()
-  const onStage = vi.fn()
   let activeKey = NEW_KEY
   const stored = new Map<string, Omit<ManifestEntry, 'itemId'>>(
     items.map(item => [item, { version: 1, heads: payload(OLD_KEY) }]),
@@ -133,7 +132,6 @@ function setUp({ items = ['item-1', 'item-2'], ...options }: {
     session,
     catchUp,
     runPollNow: poll,
-    onStage,
   })
   parts.pusher = new SnapshotPusher({
     accountId: 'test-account',
@@ -155,7 +153,7 @@ function setUp({ items = ['item-1', 'item-2'], ...options }: {
 
   return {
     rewriter: parts.rewriter,
-    state, schedule, session, stored, listManifest, store, fetchManifest, putSnapshots, build, poll, onStage,
+    state, schedule, session, stored, listManifest, store, fetchManifest, putSnapshots, build, poll,
     uploads: () => putSnapshots.mock.calls.map(([input]) => input.snapshots.map((s: { itemId: ItemId }) => s.itemId)),
     setActiveKey: (kver: string) => { activeKey = kver },
   }
@@ -183,7 +181,6 @@ describe('SnapshotRewriter.request', () => {
     expect(state.dirtyCount).toBe(0)
     expect(poll).toHaveBeenCalledTimes(1)
     expect(onProgress.mock.calls).toEqual([[0, 2], [1, 2], [2, 2], [2, 2]])
-    expect(rewriter.stage).toBeNull()
   })
 
   it('rewrites only items whose heads are under an older key, comparing versions as numbers', async () => {
@@ -357,7 +354,6 @@ describe('SnapshotRewriter stopping early', () => {
     expect(poll).toHaveBeenCalledTimes(1)
     expect(upsertManualRecoveryEntry).not.toHaveBeenCalled()
     expect(state.listDirty()).toEqual(['item-1', 'item-2'])
-    expect(rewriter.stage).toBeNull()
 
     await poll()
     expect(state.dirtyCount).toBe(0)
@@ -389,44 +385,33 @@ describe('SnapshotRewriter stopping early', () => {
 })
 
 describe('SnapshotRewriter waits', () => {
-  it('gives up waiting to catch up after the timeout, reporting the stage', async () => {
-    const { rewriter, onStage } = setUp({ catchUp: stalledCatchUp() })
-
-    await expect(rewriter.request({ ...REWRITE, waitTimeoutMs: 10 })).rejects.toMatchObject({
-      name: 'ReencryptionWaitError',
-      stage: 'waitingForSync',
-    })
-
-    expect(onStage.mock.calls).toEqual([['waitingForSync'], [null]])
-  })
-
   it('waits until the device has caught up, so it never replaces a snapshot it has not merged', async () => {
     let finishCatchUp!: () => void
     const catchUp = {
       isCaughtUp: false,
-      whenCaughtUp: () => new Promise<void>(resolve => {
+      whenCaughtUp: vi.fn(() => new Promise<void>(resolve => {
         finishCatchUp = () => {
           catchUp.isCaughtUp = true
           resolve()
         }
-      }),
+      })),
     }
-    const { rewriter, state, fetchManifest, onStage } = setUp({ catchUp })
+    const { rewriter, state, fetchManifest } = setUp({ catchUp })
 
     const running = rewriter.request(REWRITE)
-    await vi.waitFor(() => expect(rewriter.stage).toBe('waitingForSync'))
+    await vi.waitFor(() => expect(catchUp.whenCaughtUp).toHaveBeenCalled())
     expect(fetchManifest).not.toHaveBeenCalled()
     expect(state.dirtyCount).toBe(0)
     finishCatchUp()
 
     expect((await running).succeeded).toEqual(['item-1', 'item-2'])
-    expect(onStage.mock.calls).toEqual([['waitingForSync'], [null], ['reencrypting'], [null]])
   })
 
   it('prepares by waiting as a request would, without rewriting anything', async () => {
     const stalled = setUp({ catchUp: stalledCatchUp() })
-    await expect(stalled.rewriter.prepare({ waitTimeoutMs: 10 })).rejects.toMatchObject({ stage: 'waitingForSync' })
-    expect(stalled.rewriter.stage).toBeNull()
+    const preparing = stalled.rewriter.prepare()
+    stalled.rewriter.cancel()
+    await expect(preparing).rejects.toThrow('Re-encryption cancelled')
 
     const ready = setUp()
     await ready.rewriter.prepare()
@@ -495,7 +480,6 @@ describe('SnapshotRewriter callers', () => {
 
     await expect(first).rejects.toThrow('Re-encryption cancelled')
     await expect(second).rejects.toThrow('Re-encryption cancelled')
-    expect(device.rewriter.stage).toBeNull()
     held.release()
     await vi.waitFor(() => expect(device.state.dirtyCount).toBe(0))
   })
@@ -520,11 +504,11 @@ describe('SnapshotRewriter callers', () => {
     const catchUp = stalledCatchUp()
     const { rewriter } = setUp({ catchUp })
     const first = rewriter.request(REWRITE)
-    await vi.waitFor(() => expect(rewriter.stage).toBe('waitingForSync'))
+    await vi.waitFor(() => expect(catchUp.whenCaughtUp).toHaveBeenCalled())
     rewriter.cancel()
     await expect(first).rejects.toThrow('Re-encryption cancelled')
 
-    catchUp.isCaughtUp = true
+    Object.assign(catchUp, { isCaughtUp: true, whenCaughtUp: async () => {} })
     expect((await rewriter.request(REWRITE)).succeeded).toEqual(['item-1', 'item-2'])
   })
 })

@@ -1780,12 +1780,13 @@ describe('sync log', () => {
       await a.rewindToOldBuild()
       await a.start()
 
+      const whenCaughtUp = vi.spyOn(a.services.puller, 'whenCaughtUp')
       let finished = false
       const run = a.services.snapshotRewriter.request({ belowKeyVersion: await rotateKey(keys) }).then(result => {
         finished = true
         return result
       })
-      await vi.waitFor(() => expect(a.services.snapshotRewriter.stage).toBe('waitingForSync'))
+      await vi.waitFor(() => expect(whenCaughtUp).toHaveBeenCalled())
       expect(finished).toBe(false)
 
       // Not `a.poll()`, which would overlap the polls the rewrite runs as soon as this one catches up
