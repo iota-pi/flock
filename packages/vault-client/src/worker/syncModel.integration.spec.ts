@@ -20,6 +20,7 @@ import {
   quiesce,
   LoseRow,
   ManifestSyncWithFailedFetch,
+  ManifestSyncWithFastClock,
   ExpireLog,
   SetOnline,
   ReplaceFromServer,
@@ -155,6 +156,20 @@ describe('sync model', () => {
       new ExpireLog(),
       new SetOnline(0, true),
       new ManifestSyncWithFailedFetch(0, 0),
+    ])).resolves.toBeUndefined()
+  })
+
+  // The time of that sync was trusted, so nothing but the log ran until real time caught up with it
+  it('keeps running manifest syncs after a clock that was ahead is put right', { timeout: 60_000 }, async () => {
+    await expect(runScenario(2, [
+      new Create(0),
+      new Poll(0),
+      new Poll(1),
+      new Edit(1, 0),
+      new Poll(1),
+      new ManifestSyncWithFastClock(0),
+      new Edit(0, 0),
+      new Poll(0),
     ])).resolves.toBeUndefined()
   })
 

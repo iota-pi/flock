@@ -20,6 +20,11 @@ const HOUR = 60 * 60 * 1000
 const DAY = 24 * HOUR
 const LOG_TTL = SYNC_LOG_TTL_DAYS * DAY
 const DEVICE_NAMES = ['device-a', 'device-b', 'device-c', 'device-d'] as const
+/**
+ * How far ahead a device's wrong clock runs: well past everything the engine waits on, but within the 24 days
+ * a timer can hold. The Repo times its saves by the clock, and a longer wait would make it save at once.
+ */
+const FAST_CLOCK_LEAD = 20 * DAY
 const EDIT_KEY = /^e\d+$/
 /** The settings the devices sync: the edit keys of a run, which has far fewer commands than this */
 const SETTINGS_DOMAIN: SyncDomain = {
@@ -66,6 +71,8 @@ export interface World {
   devices: Device[]
   /** Added to real time, to jump the clock forward */
   clockOffset: number
+  /** How far ahead of the server's clock the devices' is, while one whose clock is wrong runs */
+  deviceClockLead: number
 }
 
 type SyncCommand = fc.AsyncCommand<Model, World>
@@ -526,6 +533,32 @@ export class ManifestSyncWithFailedFetch extends DeviceCommand {
   }
 }
 
+/**
+ * The device runs a manifest sync while its clock is far ahead, and the clock is then put right. The
+ * times it recorded meanwhile mustn't hold off its next periodic manifest sync.
+ */
+export class ManifestSyncWithFastClock extends DeviceCommand {
+  async run(model: Model, world: World): Promise<void> {
+    const device = world.devices[this.device]
+    if (!device.isOnline) return
+    world.deviceClockLead = FAST_CLOCK_LEAD
+    try {
+      await asDevice(model, world, this.device, active => active.manifestSync())
+    } finally {
+      world.deviceClockLead = 0
+    }
+    const dueAt = device.services.manifestSyncManager.getDueAt()
+    if (dueAt !== undefined && dueAt > Date.now() + SYNC_TIMEOUTS.manifestSyncInterval) {
+      throw new Error(`${device.name} won't run a manifest sync until its clock catches up`)
+    }
+    await asDevice(model, world, this.device, active => active.poll())
+  }
+
+  toString(): string {
+    return `manifestSyncWithFastClock(${deviceName(this.device)})`
+  }
+}
+
 type InFlight = 'none' | 'poll' | 'upload' | 'manifestSync'
 
 async function startOperation(device: Device, operation: InFlight): Promise<void> {
@@ -815,6 +848,7 @@ export function commandArbitrary(deviceCount: number): fc.Arbitrary<SyncCommand>
         .map(([d, i, then]) => new ReplaceWithFailedFetch(d, i, then)),
     },
     { weight: 2, arbitrary: fc.tuple(device, item).map(([d, i]) => new ManifestSyncWithFailedFetch(d, i)) },
+    { weight: 1, arbitrary: device.map(d => new ManifestSyncWithFastClock(d)) },
     {
       weight: 2,
       arbitrary: fc.tuple(
@@ -856,8 +890,9 @@ export async function createWorld(deviceCount: number): Promise<{ model: Model; 
     keys: await createAccountKeys(),
     devices: [],
     clockOffset: 0,
+    deviceClockLead: 0,
   }
-  vi.spyOn(Date, 'now').mockImplementation(() => now(world))
+  vi.spyOn(Date, 'now').mockImplementation(() => now(world) + world.deviceClockLead)
   world.server.clock = () => now(world)
   for (let i = 0; i < deviceCount; i += 1) {
     world.devices.push(await new Device(deviceName(i), world.server, world.keys, {

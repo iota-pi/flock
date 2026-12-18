@@ -122,6 +122,14 @@ function strongerMode(a: ManifestMode | undefined, b: ManifestMode): ManifestMod
   return a !== undefined && MODE_STRENGTH[a] >= MODE_STRENGTH[b] ? a : b
 }
 
+/**
+ * A time this device recorded, or 0 if it's later than now. The clock was ahead then and has since been
+ * corrected, so whatever counts from that time would otherwise wait until real time caught up with it.
+ */
+function ignoreFutureTime(time: number, now: number): number {
+  return time > now ? 0 : time
+}
+
 const NOT_SYNCED: ManifestPhaseResult = { added: [], success: false, fetchedManifest: false }
 
 class OpenAsk implements ManifestAsk {
@@ -178,12 +186,15 @@ export class ManifestSyncManager {
   getDueAt(now = Date.now()): number | undefined {
     if (!this.isAlive()) return undefined
     if (this.asks.size > 0) return now
-    return this.periodicDueAt
+    return this.getPeriodicDueAt(now)
   }
 
-  private get periodicDueAt(): number | undefined {
+  private getPeriodicDueAt(now: number): number | undefined {
     if (this.lastCleanAt === undefined) return undefined
-    return Math.max(this.lastCleanAt + MANIFEST_SYNC_MIN_GAP_MS, this.lastAttemptAt + MANIFEST_SYNC_INTERVAL_MS)
+    return Math.max(
+      ignoreFutureTime(this.lastCleanAt, now) + MANIFEST_SYNC_MIN_GAP_MS,
+      ignoreFutureTime(this.lastAttemptAt, now) + MANIFEST_SYNC_INTERVAL_MS,
+    )
   }
 
   /**
@@ -205,8 +216,9 @@ export class ManifestSyncManager {
     for (const ask of joining) {
       mode = strongerMode(mode, ask.options.mode)
     }
-    const periodicDueAt = this.periodicDueAt
-    if (stage === 'afterRead' && mode === undefined && periodicDueAt !== undefined && Date.now() >= periodicDueAt) {
+    const now = Date.now()
+    const periodicDueAt = this.getPeriodicDueAt(now)
+    if (stage === 'afterRead' && mode === undefined && periodicDueAt !== undefined && now >= periodicDueAt) {
       mode = 'due'
     }
     if (mode === undefined) return null
@@ -305,11 +317,12 @@ export class ManifestSyncManager {
   ): Promise<{ skip: boolean; hasKnownItems: boolean; knownItemIds: ItemId[] }> {
     checkAlive(signal, this.isAlive)
     const knownItemIds = await this.deps.indexManager.listItemIds()
+    const now = Date.now()
     // Read once per session, at its first phase, and kept since
-    const lastManifestSyncTime = this.lastCleanAt ?? 0
+    const lastManifestSyncTime = ignoreFutureTime(this.lastCleanAt ?? 0, now)
 
     const hasKnownItems = knownItemIds.length > 0
-    const timeSinceLastSync = lastManifestSyncTime > 0 ? Date.now() - lastManifestSyncTime : Infinity
+    const timeSinceLastSync = lastManifestSyncTime > 0 ? now - lastManifestSyncTime : Infinity
     const skip = this.shouldSkipSync(mode, hasKnownItems, timeSinceLastSync)
 
     return { skip, hasKnownItems, knownItemIds }
@@ -487,7 +500,11 @@ export class ManifestSyncManager {
     signal: AbortSignal,
   ): Promise<void> {
     const unconfirmedPulls = this.deps.itemSyncState.listUnconfirmedPulls()
-    const graceStart = Date.now() - PULLED_CHANGES_GRACE_MS
+    const now = Date.now()
+    const isPastGrace = (itemId: ItemId) => {
+      const pulledAt = unconfirmedPulls.get(itemId)
+      return pulledAt !== undefined && ignoreFutureTime(pulledAt, now) <= now - PULLED_CHANGES_GRACE_MS
+    }
     const forgotten = this.forgetDeletedPulls(manifest, unconfirmedPulls)
     const found = await findSnapshotsCoveredLocally({
       manifest,
@@ -509,7 +526,7 @@ export class ManifestSyncManager {
     for (const { itemId, heads, docHeads, isNewer } of found) {
       if (areHeadsEqual(heads, docHeads)) {
         if (unconfirmedPulls.has(itemId)) confirmed.push(itemId)
-      } else if (isNewer || (unconfirmedPulls.get(itemId) ?? Infinity) <= graceStart) {
+      } else if (isNewer || isPastGrace(itemId)) {
         this.deps.snapshotSchedule.markItemDirty(itemId, UPSTREAM_SNAPSHOT_DEBOUNCE_MS)
       }
     }
