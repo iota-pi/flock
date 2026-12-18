@@ -114,7 +114,7 @@ export class ItemSyncState {
   }
 
   /**
-   * The records load at start (`SyncLogPuller.loadState`), before the API answers, so nothing can
+   * The records load at start (`SyncWorkerContext.loadItemRecords`), before the API answers, so nothing can
    * have changed them or marked an item pending yet. A pending mark isn't saved with the rest, so
    * `unsaved` doesn't show it.
    */

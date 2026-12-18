@@ -238,27 +238,72 @@ describe('SyncWorkerContext', () => {
     expect(context.services.indexStore.clear).not.toHaveBeenCalled()
   })
 
-  it('loads the item records with the log state, and queues the flagged items that are not quarantined', async () => {
-    const { itemSyncState, recoveryManager, snapshotSchedule } = context.services
-    const load = vi.spyOn(itemSyncState, 'load').mockResolvedValue(['item-flagged', 'item-quarantined'] as ItemId[])
-    vi.spyOn(recoveryManager, 'listRecoveryItems').mockResolvedValue([
-      { id: 'entry-1', itemId: 'item-quarantined' as ItemId, reason: 'Decryption failed', kind: 'pullDecryption', createdAt: 0 } as any,
-    ])
+  describe('loading the item records', () => {
+    const readRecords = vi.fn<(store: string) => Promise<unknown[]>>()
 
-    await depsOf<SyncLogPullerDeps>(context.services.puller).onLoad!()
+    function createContext() {
+      return new SyncWorkerContext({
+        accountId: 'test-account',
+        keys: createMockKeyProvider(),
+        clientEventHub,
+        apiClient: new SyncApiClient(),
+      })
+    }
 
-    expect(load).toHaveBeenCalledTimes(1)
-    expect(snapshotSchedule.queueRestored).toHaveBeenCalledExactlyOnceWith(['item-flagged'])
-  })
+    beforeEach(() => {
+      mockRecoveryEntries.clear()
+      readRecords.mockReset().mockImplementation(async store => (
+        store === 'items'
+          ? [{ itemId: 'item-flagged', dirty: true }, { itemId: 'item-quarantined', dirty: true }]
+          : []
+      ))
+      vi.spyOn(syncLogDatabaseModule, 'SyncLogDatabase').mockImplementation(class {
+        getAll = readRecords
+        close = vi.fn().mockResolvedValue(undefined)
+      } as any)
+    })
 
-  it('queues every flagged item when the quarantine cannot be read', async () => {
-    const { itemSyncState, recoveryManager, snapshotSchedule } = context.services
-    vi.spyOn(itemSyncState, 'load').mockResolvedValue(['item-flagged'] as ItemId[])
-    vi.spyOn(recoveryManager, 'listRecoveryItems').mockRejectedValue(new Error('unreadable'))
+    it('queues the flagged items that are not quarantined, before polling starts', async () => {
+      mockRecoveryEntries.set('item-quarantined', { itemId: 'item-quarantined', kind: 'pullDecryption' })
+      const ctx = createContext()
+      await ctx.initialize()
 
-    await depsOf<SyncLogPullerDeps>(context.services.puller).onLoad!()
+      const { queueRestored } = ctx.services.snapshotSchedule
+      expect(queueRestored).toHaveBeenCalledExactlyOnceWith(['item-flagged'])
+      expect(queueRestored).toHaveBeenCalledBefore(vi.mocked(ctx.services.orchestrator.start))
+    })
 
-    expect(snapshotSchedule.queueRestored).toHaveBeenCalledExactlyOnceWith(['item-flagged'])
+    it('queues every flagged item when the quarantine cannot be read', async () => {
+      vi.mocked(manualRecoveryStoreModule.readManualRecoveryEntries).mockRejectedValue(new Error('unreadable'))
+      const ctx = createContext()
+      await ctx.initialize()
+
+      expect(ctx.services.snapshotSchedule.queueRestored)
+        .toHaveBeenCalledExactlyOnceWith(['item-flagged', 'item-quarantined'])
+    })
+
+    it.each(['items', 'parked'])('fails the start without polling when the %s store cannot be read once', async failing => {
+      const read = readRecords.getMockImplementation()!
+      let failed = false
+      readRecords.mockImplementation(async store => {
+        if (store === failing && !failed) {
+          failed = true
+          throw new Error('read failed')
+        }
+        return read(store)
+      })
+      const ctx = createContext()
+
+      await expect(ctx.initialize()).rejects.toThrow('read failed')
+      expect(ctx.services.orchestrator.start).not.toHaveBeenCalled()
+      expect(ctx.services.syncLogDatabase.close).toHaveBeenCalledTimes(1)
+
+      // As the main thread's retry does
+      const retry = createContext()
+      await retry.initialize()
+      expect(retry.services.orchestrator.start).toHaveBeenCalledTimes(1)
+      expect(retry.services.itemSyncState.listFlagged()).toContain('item-flagged')
+    })
   })
 
   it('shuts down cleanly without clearLocalData', async () => {
@@ -1217,6 +1262,7 @@ describe('SyncWorkerContext', () => {
       'IndexDocument',
       'DocStore',
       'SnapshotPusher',
+      'ItemRecords',
       'SyncLogPuller',
       'SyncOrchestrator',
       'SnapshotRewriter',

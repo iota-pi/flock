@@ -58,8 +58,6 @@ export interface SyncLogPullerDeps {
    * page, and the items are reported again with the next one.
    */
   onRemoteChangesApplied?: (itemIds: ItemId[]) => Promise<void>
-  /** Loads the rest of the state the session syncs from */
-  onLoad?: () => Promise<void>
 }
 
 /** What the rows of one page share */
@@ -115,8 +113,8 @@ export class SyncLogPuller {
   }
 
   /**
-   * Loads where the log was left, which an earlier session may have moved, and the rest of the state
-   * (`onLoad`). Each is loaded even if the other fails.
+   * Loads where the log was left, which an earlier session may have moved. If that fails, it reads
+   * from the start of the log, which only runs catch-up again.
    */
   async loadState(): Promise<void> {
     if (this.deps.session.isShutdown) return
@@ -126,11 +124,6 @@ export class SyncLogPuller {
       this.notifyChanged()
     } catch (error) {
       log.error('Failed to load the log cursor', error)
-    }
-    try {
-      await this.deps.onLoad?.()
-    } catch (error) {
-      log.error('Failed to load the log state', error)
     }
   }
 
