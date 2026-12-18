@@ -237,7 +237,7 @@ export default function MigrateApp() {
     clearReencryption()
   }, [clearReencryption])
 
-  const reencrypt = useCallback(async (blockers: string[]) => {
+  const reencrypt = useCallback(async () => {
     reencryptionStartedRef.current = true
     reencryptionRunningRef.current = true
     reencryptionDoneRef.current = 0
@@ -249,7 +249,7 @@ export default function MigrateApp() {
         reencryptionDoneRef.current = done
         setReencryption({ done, total })
       }
-      const { failed } = await reencryptOutdatedItems(account, blockers, onProgress, {
+      const { failed } = await reencryptOutdatedItems(account, onProgress, {
         waitTimeoutMs: REENCRYPT_WAIT_TIMEOUT_MS,
         signal: controller.signal,
         onStage: updateReencryptStage,
@@ -342,7 +342,7 @@ export default function MigrateApp() {
       const settled = status.device >= MIN_DEVICE_DATA_VERSION && syncStatusRef.current === 'idle'
       if (settled && needsReencryption(status.blockers) && !reencryptionStartedRef.current) {
         // Every item is local once sync has settled, so all of them get re-encrypted
-        void reencrypt(status.blockers)
+        void reencrypt()
       }
       const waitFailure = reencryptionWaitFailureRef.current
       if (waitFailure) {

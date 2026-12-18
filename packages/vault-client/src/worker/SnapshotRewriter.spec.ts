@@ -33,6 +33,9 @@ const vault = {
 }
 const keys = createMockKeyProvider(vault)
 
+/** With the empty manifest the mock serves by default, this rewrites every item */
+const REWRITE = { belowKeyVersion: '2' }
+
 /** Fills in what the server always returns: a successful batch stores every snapshot, at version 1 */
 async function withSnapshotResults(input: any, response: any) {
   const resolved = await response
@@ -187,6 +190,7 @@ function failingFor(badItem: string) {
 beforeEach(() => {
   vi.clearAllMocks()
   setApiAuthToken('mock-token')
+  mockFetchManifest.mockReset().mockResolvedValue({ success: true, manifest: [] })
   spyOnVaultTrpc({
     putSnapshots: (...args: any[]) => withSnapshotResults(args[0], mockPutSnapshots(...args)),
     fetchManifest: (...args: any[]) => mockFetchManifest(...args),
@@ -226,14 +230,14 @@ describe('SnapshotRewriter.request', () => {
 
   it('throws an error if there is no session token', async () => {
     setApiAuthToken('')
-    await expect(rewriter.request()).rejects.toThrow('No active session token available')
+    await expect(rewriter.request(REWRITE)).rejects.toThrow('No active session token available')
   })
 
   it('handles an empty item list without a poll', async () => {
     mockListItemIds.mockResolvedValue([])
 
     const onProgress = vi.fn()
-    const result = await rewriter.request({ onProgress })
+    const result = await rewriter.request({ ...REWRITE, onProgress })
 
     expect(result).toEqual({ succeeded: [], failed: [] })
     expect(onProgress).toHaveBeenCalledWith(0, 0)
@@ -246,7 +250,7 @@ describe('SnapshotRewriter.request', () => {
     mockPutSnapshots.mockResolvedValue({ success: true })
 
     const onProgress = vi.fn()
-    const result = await rewriter.request({ onProgress })
+    const result = await rewriter.request({ ...REWRITE, onProgress })
 
     expect(result).toEqual({ succeeded: ['item-1', 'item-2'], failed: [] })
     expect(deps.state.flushPendingSave).toHaveBeenCalled()
@@ -265,7 +269,7 @@ describe('SnapshotRewriter.request', () => {
     const builtBefore = deps.state.getDirtyTick('item-1' as ItemId)!
     const { rewriter: marking, poll: pollLater } = createRewriter({ ...deps, runPollNow: async () => {} })
 
-    const request = marking.request()
+    const request = marking.request(REWRITE)
     await vi.waitFor(() => expect(marking.stage).toBe('reencrypting'))
     marking.onSnapshotStored({ itemId: 'item-1' as ItemId, heads: undefined, tick: builtBefore })
     marking.runDue()
@@ -281,7 +285,7 @@ describe('SnapshotRewriter.request', () => {
     mockListItemIds.mockResolvedValue(['item-1'])
     const { rewriter: marking } = createRewriter({ ...deps, runPollNow: async () => {} })
 
-    const request = marking.request()
+    const request = marking.request(REWRITE)
     await vi.waitFor(() => expect(deps.state.isDirty('item-1' as ItemId)).toBe(true))
     deps.schedule.deleteDirtyItem('item-1' as ItemId)
     marking.runDue()
@@ -296,7 +300,7 @@ describe('SnapshotRewriter.request', () => {
     const { rewriter: failing, poll: pollFailing } = createRewriter({ ...deps, builder: failingFor('item-bad') })
     const onProgress = vi.fn()
 
-    const request = failing.request({ onProgress })
+    const request = failing.request({ ...REWRITE, onProgress })
     // The request's own poll is the first
     await vi.waitFor(() => expect(failing.stage).toBe('reencrypting'))
     for (let i = 1; i < MAX_REWRITE_ATTEMPTS; i += 1) {
@@ -321,7 +325,7 @@ describe('SnapshotRewriter.request', () => {
     // Each mock snapshot is about 150 bytes
     const { rewriter: small } = createRewriter({ ...deps, maxPayloadBytes: 100 })
 
-    const result = await small.request()
+    const result = await small.request(REWRITE)
 
     expect(result).toEqual({
       succeeded: [],
@@ -337,7 +341,7 @@ describe('SnapshotRewriter.request', () => {
     const builder = { build: vi.fn().mockResolvedValue({ type: 'deferred' }) }
     const { rewriter: deferring, poll: pollDeferring } = createRewriter({ ...deps, builder })
 
-    const request = deferring.request()
+    const request = deferring.request(REWRITE)
     // The request's own poll is the first
     await vi.waitFor(() => expect(deferring.stage).toBe('reencrypting'))
     for (let i = 1; i < MAX_REWRITE_ATTEMPTS; i += 1) {
@@ -363,7 +367,7 @@ describe('SnapshotRewriter.request', () => {
       mockListItemIds.mockResolvedValue(['item-1', 'item-2'])
       mockPutSnapshots.mockRejectedValue(error)
 
-      await expect(rewriter.request()).rejects.toThrow(message)
+      await expect(rewriter.request(REWRITE)).rejects.toThrow(message)
 
       expect(upsertManualRecoveryEntry).not.toHaveBeenCalled()
       expect(outcomes).toEqual(['failure'])
@@ -376,7 +380,7 @@ describe('SnapshotRewriter.request', () => {
       mockListItemIds.mockResolvedValue(['item-1', 'item-2'])
       mockPutSnapshots.mockRejectedValueOnce(new TypeError('Failed to fetch')).mockResolvedValue({ success: true })
 
-      await expect(rewriter.request()).rejects.toThrow(/network error/)
+      await expect(rewriter.request(REWRITE)).rejects.toThrow(/network error/)
       await poll()
 
       expect(outcomes).toEqual(['failure', 'success'])
@@ -389,7 +393,7 @@ describe('SnapshotRewriter.request', () => {
     mockListItemIds.mockResolvedValue(['item-1'])
     deps.session.setOnline(false)
 
-    await expect(rewriter.request()).rejects.toThrow(/Re-encryption aborted: network error \(offline\)/)
+    await expect(rewriter.request(REWRITE)).rejects.toThrow(/Re-encryption aborted: network error \(offline\)/)
 
     expect(mockPutSnapshots).not.toHaveBeenCalled()
     expect(deps.state.dirtyCount).toBe(0)
@@ -402,7 +406,7 @@ describe('SnapshotRewriter.request', () => {
       runPollNow: async () => { deps.session.setOnline(false) },
     })
 
-    await expect(skipped.request()).rejects.toThrow('could not run')
+    await expect(skipped.request(REWRITE)).rejects.toThrow('could not run')
 
     expect(deps.state.isDirty('item-1' as ItemId)).toBe(true)
     skipped.cancel()
@@ -416,7 +420,7 @@ describe('SnapshotRewriter.request', () => {
       runPollNow: async () => { stopped.onPollStopped(pollFailure) },
     })
 
-    await expect(stopped.request()).rejects.toThrow(/Re-encryption aborted: network error/)
+    await expect(stopped.request(REWRITE)).rejects.toThrow(/Re-encryption aborted: network error/)
 
     expect(deps.state.isDirty('item-1' as ItemId)).toBe(true)
     expect(stopped.stage).toBe('reencrypting')
@@ -453,7 +457,7 @@ describe('SnapshotRewriter at the storage quota', () => {
   it('rejects its callers with the quota, leaving the items dirty, without failing the poll', async () => {
     mockPutSnapshots.mockRejectedValue(quotaError())
 
-    await expect(rewriter.request()).rejects.toThrow(/its quotas/)
+    await expect(rewriter.request(REWRITE)).rejects.toThrow(/its quotas/)
 
     expect(outcomes).toEqual(['success'])
     expect(mockPutSnapshots).toHaveBeenCalledTimes(1)
@@ -465,7 +469,7 @@ describe('SnapshotRewriter at the storage quota', () => {
 
   it('waits out the quota delay without counting its polls, then goes on', async () => {
     mockPutSnapshots.mockRejectedValueOnce(quotaError()).mockResolvedValue({ success: true })
-    await expect(rewriter.request()).rejects.toThrow(/its quotas/)
+    await expect(rewriter.request(REWRITE)).rejects.toThrow(/its quotas/)
 
     for (let i = 0; i < MAX_REWRITE_ATTEMPTS; i += 1) {
       await poll()
@@ -483,9 +487,9 @@ describe('SnapshotRewriter at the storage quota', () => {
 
   it('tries again at once for a new request, as storage may have freed up', async () => {
     mockPutSnapshots.mockRejectedValueOnce(quotaError()).mockResolvedValue({ success: true })
-    await expect(rewriter.request()).rejects.toThrow(/its quotas/)
+    await expect(rewriter.request(REWRITE)).rejects.toThrow(/its quotas/)
 
-    const result = await rewriter.request()
+    const result = await rewriter.request(REWRITE)
 
     expect(result.succeeded).toEqual(items)
     expect(deps.session.outboundQuota.isDeferred()).toBe(false)
@@ -570,14 +574,14 @@ describe('SnapshotRewriter.request below a key version', () => {
 
   it('takes over what a full pass under way has left, though its key is current', async () => {
     mockListItemIds.mockResolvedValue(['item-1', 'item-2'])
+    const { rewriter, poll } = createRewriter({ ...deps, runPollNow: async () => {} })
+
+    const full = rewriter.request(REWRITE)
+    await vi.waitFor(() => expect(rewriter.stage).toBe('reencrypting'))
     serveManifest([
       { itemId: 'item-1', version: 1, heads: heads('3') },
       { itemId: 'item-2', version: 1, heads: heads('3') },
     ])
-    const { rewriter, poll } = createRewriter({ ...deps, runPollNow: async () => {} })
-
-    const full = rewriter.request()
-    await vi.waitFor(() => expect(rewriter.stage).toBe('reencrypting'))
     rewriter.onSnapshotStored({
       itemId: 'item-1' as ItemId,
       heads: undefined,
@@ -610,7 +614,7 @@ describe('SnapshotRewriter.runDue', () => {
     vi.spyOn(console, 'warn').mockImplementation(() => {})
     const catchUp = { isCaughtUp: true, whenCaughtUp: vi.fn().mockResolvedValue(undefined) }
     const { rewriter, poll } = createRewriter({ ...createDeps({ catchUp }), runPollNow: async () => {} })
-    const request = rewriter.request()
+    const request = rewriter.request(REWRITE)
     await vi.waitFor(() => expect(rewriter.stage).toBe('reencrypting'))
     catchUp.isCaughtUp = false
 
@@ -635,7 +639,7 @@ describe('SnapshotRewriter waits', () => {
     const onStage = vi.fn()
     const { rewriter } = createRewriter(createDeps({ catchUp: stalledCatchUp(), onStage }))
 
-    await expect(rewriter.request({ waitTimeoutMs: 10 })).rejects.toMatchObject({
+    await expect(rewriter.request({ ...REWRITE, waitTimeoutMs: 10 })).rejects.toMatchObject({
       name: 'ReencryptionWaitError',
       stage: 'waitingForSync',
     })
@@ -661,7 +665,7 @@ describe('SnapshotRewriter waits', () => {
     const deps = createDeps({ catchUp, onStage })
     const { rewriter } = createRewriter(deps)
 
-    const running = rewriter.request()
+    const running = rewriter.request(REWRITE)
     await vi.waitFor(() => expect(onStage).toHaveBeenCalledWith('waitingForSync'))
     expect(mockListItemIds).not.toHaveBeenCalled()
     expect(deps.state.dirtyCount).toBe(0)
@@ -674,7 +678,7 @@ describe('SnapshotRewriter waits', () => {
   it('stops a waiting request when cancelled', async () => {
     const { rewriter } = createRewriter(createDeps({ catchUp: stalledCatchUp() }))
 
-    const running = rewriter.request()
+    const running = rewriter.request(REWRITE)
     await vi.waitFor(() => expect(rewriter.stage).toBe('waitingForSync'))
     rewriter.cancel()
 
@@ -685,13 +689,13 @@ describe('SnapshotRewriter waits', () => {
   it('lets a request start again after a cancelled one', async () => {
     const catchUp = stalledCatchUp()
     const { rewriter } = createRewriter(createDeps({ catchUp }))
-    const first = rewriter.request()
+    const first = rewriter.request(REWRITE)
     await vi.waitFor(() => expect(rewriter.stage).toBe('waitingForSync'))
     rewriter.cancel()
     await expect(first).rejects.toThrow()
 
     catchUp.isCaughtUp = true
-    await expect(rewriter.request()).resolves.toEqual({ succeeded: [], failed: [] })
+    await expect(rewriter.request(REWRITE)).resolves.toEqual({ succeeded: [], failed: [] })
   })
 
   it('prepares by waiting as a request would, without rewriting anything', async () => {
@@ -723,7 +727,7 @@ describe('SnapshotRewriter callers', () => {
     const controller = new AbortController()
     controller.abort(new Error('User cancelled'))
 
-    await expect(rewriter.request({ signal: controller.signal })).rejects.toThrow('User cancelled')
+    await expect(rewriter.request({ ...REWRITE, signal: controller.signal })).rejects.toThrow('User cancelled')
 
     expect(mockPutSnapshots).not.toHaveBeenCalled()
     expect(deps.state.dirtyCount).toBe(0)
@@ -739,9 +743,9 @@ describe('SnapshotRewriter callers', () => {
     const onProgress1 = vi.fn()
     const onProgress2 = vi.fn()
 
-    const first = rewriter.request({ onProgress: onProgress1 })
+    const first = rewriter.request({ ...REWRITE, onProgress: onProgress1 })
     await vi.waitFor(() => expect(mockPutSnapshots).toHaveBeenCalledTimes(1))
-    const second = rewriter.request({ onProgress: onProgress2 })
+    const second = rewriter.request({ ...REWRITE, onProgress: onProgress2 })
     await vi.waitFor(() => expect(mockListItemIds).toHaveBeenCalledTimes(2))
     releaseFirst()
 
@@ -764,8 +768,8 @@ describe('SnapshotRewriter callers', () => {
     })
     const controller = new AbortController()
 
-    const first = rewriter.request()
-    const second = rewriter.request({ signal: controller.signal })
+    const first = rewriter.request(REWRITE)
+    const second = rewriter.request({ ...REWRITE, signal: controller.signal })
     await vi.waitFor(() => expect(mockPutSnapshots).toHaveBeenCalled())
     controller.abort(new Error('Caller 2 cancelled'))
 
@@ -781,7 +785,7 @@ describe('SnapshotRewriter callers', () => {
     }))
     const { rewriter: cancelling, outcomes } = createRewriter(deps)
 
-    const running = cancelling.request()
+    const running = cancelling.request(REWRITE)
     await vi.waitFor(() => expect(mockPutSnapshots).toHaveBeenCalledTimes(1))
     cancelling.cancel()
     releaseUpload()

@@ -311,7 +311,7 @@ export class SyncWorkerContext {
   private registerLifecycleServices(services: SyncWorkerServices): void {
     const {
       activeTabLock, repoManager, syncLogDatabase, storageRecoveryService, indexManager,
-      docStore, snapshotPusher, itemSyncState, puller, orchestrator, snapshotRewriter, snapshotFormatUpgrade, syncProgress,
+      docStore, snapshotPusher, itemSyncState, puller, orchestrator, snapshotRewriter, syncProgress,
     } = services
 
     // Teardown runs in LIFO order (reverse registration order).
@@ -362,9 +362,6 @@ export class SyncWorkerContext {
         onStop: () => syncProgress.stop(),
       },
     ]
-    if (snapshotFormatUpgrade) {
-      registrations.push({ name: 'SnapshotFormatUpgrade', onStop: () => snapshotFormatUpgrade.stop() })
-    }
 
     for (const registration of registrations) {
       this.lifecycle.register(registration)

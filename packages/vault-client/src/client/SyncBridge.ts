@@ -3,7 +3,7 @@ import type * as Comlink from 'comlink'
 import { hasVaultKey, reloadKeyringFromStorage, syncKeyringFromServer } from '../keys/vault'
 import { handleSessionExpired, getVaultSession, onLateSession } from '../keys/session'
 import type { ManualRecoveryEntry } from '../shared/manualRecoveryStore'
-import type { ReencryptCallOptions, ReencryptResult, SyncDiagnostics, VaultDoc, VaultMetadata } from '../shared/types'
+import type { ReencryptCallOptions, ReencryptResult, ReencryptScope, SyncDiagnostics, VaultDoc, VaultMetadata } from '../shared/types'
 import type { SyncApi } from '../worker/syncProtocol'
 import { WorkerLifecycleManager, type WorkerShutdownOptions } from './WorkerLifecycleManager'
 import { SyncEventProcessor } from './SyncEventProcessor'
@@ -420,20 +420,18 @@ export class SyncBridgeService<TDoc extends VaultDoc = VaultDoc, TMeta extends V
   }
 
   reencryptAllItems(
-    onProgress?: (done: number, total: number) => void,
-    options: ReencryptCallOptions = {},
+    onProgress: (done: number, total: number) => void,
+    options: ReencryptCallOptions & ReencryptScope,
   ): Promise<ReencryptResult> {
     return this.execute(api => this.callReencryption(api, options, async () => {
-      const unsubscribe = onProgress
-        ? this.eventProcessor.subscribeReencryptProgress(onProgress)
-        : undefined
+      const unsubscribe = this.eventProcessor.subscribeReencryptProgress(onProgress)
       try {
         return await api.reencryptAllItems({
           waitTimeoutMs: options.waitTimeoutMs,
           belowKeyVersion: options.belowKeyVersion,
         })
       } finally {
-        unsubscribe?.()
+        unsubscribe()
       }
     }))
   }

@@ -40,6 +40,7 @@ export {
   resumeReencryption,
   type ReencryptionTarget,
 } from './keys/reencrypt'
+export { isReencryptionPending } from './keys/reencryptPending'
 export { hasApiAuthToken } from './keys/runtime'
 export { ApiHttpError, getTrackedFetch } from './keys/trackedFetch'
 export { configureVaultEndpoint, createVaultLinks, initVaultTrpcClient } from './keys/vaultTrpcClient'
@@ -50,6 +51,7 @@ export type {
   DataVersionStatus,
   MigrationRequiredReason,
   ReencryptCallOptions,
+  ReencryptResult,
   ReencryptStage,
   SyncDiagnostics,
   StuckItems,

@@ -8,7 +8,7 @@ import { keyVersionNumber } from '../keys/Keyring'
 import { errorMessage } from '../utils/errorMessage'
 import { fireAndForget } from '../utils/fireAndForget'
 import type { ItemId } from '@vault/shared'
-import type { ReencryptOptions, ReencryptResult, ReencryptStage } from '../shared/types'
+import type { ReencryptOptions, ReencryptResult, ReencryptScope, ReencryptStage } from '../shared/types'
 import { ReencryptionWaitError } from '../shared/reencryptionWaitError'
 import { createLogger } from '../utils/logger'
 import type { SyncSessionState } from './SyncSessionState'
@@ -27,7 +27,7 @@ const log = createLogger('SnapshotRewriter')
 export const MAX_REWRITE_ATTEMPTS = MAX_CONSECUTIVE_SNAPSHOT_FAILURES
 
 /** One call's options for `SnapshotRewriter.request` */
-export interface RewriteRequestOptions extends ReencryptOptions {
+export interface RewriteRequestOptions extends ReencryptOptions, ReencryptScope {
   onProgress?: (done: number, total: number) => void
   /** Stops this caller waiting. The rewrite goes on for any other caller; `cancel` stops it. */
   signal?: AbortSignal
@@ -81,9 +81,9 @@ interface Pass {
 }
 
 /**
- * Rewrites items' snapshots, re-encrypting them under the active data key: every item's, or only those
- * the server may still hold under an older key (`belowKeyVersion`). A request marks the items dirty, due now, and asks for a poll, whose snapshot phase builds and uploads them as it does any
- * dirty item. So a rewrite shares the poll's abort, auth pause and backoff (sync rule 4), its quota
+ * Rewrites the snapshots the server may still hold under an older data key, re-encrypting them under
+ * the active one. A request marks the items dirty, due now, and asks for a poll, whose snapshot phase
+ * builds and uploads them as it does any dirty item. So a rewrite shares the poll's abort, auth pause and backoff (sync rule 4), its quota
  * deferral, and its per-item pipeline, and since dirty flags are saved, a reload mid-pass still
  * uploads what's left. Every build uses the key active then, so marking after a rotation is enough.
  *
@@ -136,12 +136,12 @@ export class SnapshotRewriter {
   }
 
   /**
-   * Rewrites every item, or with `belowKeyVersion` those the server may hold under an older key,
-   * resolving with what was rewritten once the poll that settles the last item has finished. A request
-   * made while another is under way starts the pass again over its own items (a key may have rotated
-   * since) and any the other hasn't rewritten, and both callers get its result.
+   * Rewrites the items the server may hold under a key older than `belowKeyVersion`, resolving with
+   * what was rewritten once the poll that settles the last item has finished. A request made while
+   * another is under way starts the pass again over its own items (a key may have rotated since) and
+   * any the other hasn't rewritten, and both callers get its result.
    */
-  async request(options: RewriteRequestOptions = {}): Promise<ReencryptResult> {
+  async request(options: RewriteRequestOptions): Promise<ReencryptResult> {
     const { onProgress, signal } = options
     checkAlive(signal, true, 'Re-encryption aborted')
     if (!this.deps.session.isOnline) {
@@ -201,26 +201,23 @@ export class SnapshotRewriter {
   }
 
   /**
-   * Every item, or with `belowKeyVersion` all but those the manifest shows need no rewrite: deleted
-   * ones, and those whose heads, which are encrypted along with their snapshot, have that key version
-   * or a newer one. One it can't tell about is listed: a snapshot without heads, or an item the
-   * manifest lacks, whose first upload may be in flight under the old key. So are the items the pass
-   * under way hasn't rewritten, since this request's pass replaces it.
+   * Every item but those the manifest shows need no rewrite: deleted ones, and those whose heads,
+   * which are encrypted along with their snapshot, have that key version or a newer one. One it can't
+   * tell about is listed: a snapshot without heads, or an item the manifest lacks, whose first upload
+   * may be in flight under the old key. So are the items the pass under way hasn't rewritten, since
+   * this request's pass replaces it.
    */
-  private async listItemsToRewrite(belowKeyVersion: string | undefined, signal: AbortSignal): Promise<ItemId[]> {
-    let upToDate = new Set<ItemId>()
-    if (belowKeyVersion !== undefined) {
-      const { accountId, apiClient } = this.deps
-      const { manifest } = await apiClient.fetchManifest({ account: accountId }, { signal }).catch((error: unknown) => {
-        throw signal.aborted ? error : waiterError(error, 'Nothing more was re-encrypted.')
-      })
-      const minVersion = keyVersionNumber(belowKeyVersion)
-      upToDate = new Set(
-        manifest
-          .filter(({ isDeleted, heads }) => isDeleted || (heads && keyVersionNumber(heads.kver) >= minVersion))
-          .map(entry => entry.itemId),
-      )
-    }
+  private async listItemsToRewrite(belowKeyVersion: string, signal: AbortSignal): Promise<ItemId[]> {
+    const { accountId, apiClient } = this.deps
+    const { manifest } = await apiClient.fetchManifest({ account: accountId }, { signal }).catch((error: unknown) => {
+      throw signal.aborted ? error : waiterError(error, 'Nothing more was re-encrypted.')
+    })
+    const minVersion = keyVersionNumber(belowKeyVersion)
+    const upToDate = new Set(
+      manifest
+        .filter(({ isDeleted, heads }) => isDeleted || (heads && keyVersionNumber(heads.kver) >= minVersion))
+        .map(entry => entry.itemId),
+    )
     const itemIds = await this.deps.indexManager.listItemIds()
     checkAlive(signal, true, 'Re-encryption aborted')
     for (const itemId of this.pass?.pending.keys() ?? []) upToDate.delete(itemId)

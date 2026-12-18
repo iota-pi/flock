@@ -136,11 +136,6 @@ export interface LegacyHooks {
    */
   migrateLocalData?: (accountId: string) => Promise<void>
   /**
-   * Rewrites every snapshot once per device, so snapshots from before ciphertexts were bound to
-   * their document are replaced (see SnapshotFormatUpgrade). Level 1.
-   */
-  upgradeSnapshotFormat?: boolean
-  /**
    * Fetches the manifest on every sync, rather than at most every `manifestSyncMinGap` on a device
    * that has items, so every row on the server is seen and none in a legacy format is missed
    */

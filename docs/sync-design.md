@@ -194,7 +194,7 @@ So an item whose local copy is being replaced or restored gets an `awaitingSnaps
 
 ### Rewrites
 
-`SnapshotRewriter` rewrites every item's snapshot (for a key rotation, or the bound snapshot format) by marking the items dirty, due now. The snapshot phase uploads them like any others, so a rewrite gets the same limits, quarantine, quota deferral and backoff with no queue of its own, and survives a reload. Every build encrypts under the key active at build time, so marking after a rotation is enough.
+`SnapshotRewriter` re-encrypts, after a key rotation, the snapshots the server still holds under an older key. It works by marking the items dirty, due now. The snapshot phase uploads them like any others, so a rewrite gets the same limits, quarantine, quota deferral and backoff with no queue of its own, and survives a reload. Every build encrypts under the key active at build time, so marking after a rotation is enough.
 
 The rewriter only follows the pass, and settles after each snapshot phase:
 
@@ -208,7 +208,7 @@ The rewriter only follows the pass, and settles after each snapshot phase:
 - **Heads stand for their snapshot,** so `SnapshotBuilder` starts encrypting both in one synchronous step, under one key. Builds before 2026-12-18 awaited them in turn, so a rotation between the two could leave heads claiming a newer key than the snapshot's. A resume skips such an item until its next upload.
 - **An item it can't tell about is rewritten:** a snapshot without heads, or an item the manifest lacks, whose first upload may be in flight under the old key.
 - **Only a device's own "pending" mark resumes a run unasked** (`reencryptPending.ts`). Old key versions alone don't: accounts moved off v1 (`rotateOffKeyV1`) keep them on purpose.
-- **The migration app and the bound-format upgrade rewrite everything** when the key isn't what's outdated. An unbound snapshot may be under the active key.
+- **To rewrite everything, rotate first.** There's no mode that ignores key versions. The migration app rotates to replace unbound snapshots, which may be under the active key.
 
 ## Manifest sync
 

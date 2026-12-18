@@ -86,7 +86,7 @@ describe('MigrateApp', () => {
     vi.mocked(startMigration).mockReset().mockResolvedValue({ needsNewPassword: false })
     vi.mocked(changeToArgon2id).mockReset().mockResolvedValue(undefined)
     vi.mocked(beginSync).mockReset().mockResolvedValue(undefined)
-    vi.mocked(reencryptOutdatedItems).mockReset().mockResolvedValue({ failed: [] })
+    vi.mocked(reencryptOutdatedItems).mockReset().mockResolvedValue({ succeeded: [], failed: [] })
     vi.mocked(finishMigration).mockReset().mockResolvedValue(undefined)
     vi.mocked(MigrationBridge.checkDataVersion).mockReset()
   })
@@ -222,7 +222,7 @@ describe('MigrateApp', () => {
     await poll(3)
 
     expect(reencryptOutdatedItems).toHaveBeenCalledTimes(1)
-    expect(reencryptOutdatedItems).toHaveBeenCalledWith('acc1', ['passwordDerivedDataKey'], expect.any(Function), expect.any(Object))
+    expect(reencryptOutdatedItems).toHaveBeenCalledWith('acc1', expect.any(Function), expect.any(Object))
   })
 
   it('re-encrypts every item when snapshots are still unbound', async () => {
@@ -233,7 +233,7 @@ describe('MigrateApp', () => {
     await poll(3)
 
     expect(reencryptOutdatedItems).toHaveBeenCalledTimes(1)
-    expect(reencryptOutdatedItems).toHaveBeenCalledWith('acc1', ['unboundSnapshots'], expect.any(Function), expect.any(Object))
+    expect(reencryptOutdatedItems).toHaveBeenCalledWith('acc1', expect.any(Function), expect.any(Object))
   })
 
   it("doesn't re-encrypt for blockers re-encryption can't clear", async () => {
@@ -302,7 +302,7 @@ describe('MigrateApp', () => {
     /** Re-encryption that waits until it's cancelled, as one stuck behind another tab would */
     function hangReencryption(stage: 'waitingForSync' | null = null) {
       const signals: AbortSignal[] = []
-      vi.mocked(reencryptOutdatedItems).mockImplementation((_account, _blockers, _onProgress, options) => {
+      vi.mocked(reencryptOutdatedItems).mockImplementation((_account, _onProgress, options) => {
         if (options?.signal) signals.push(options.signal)
         if (stage) options?.onStage?.(stage)
         return new Promise((_resolve, reject) => {
@@ -319,7 +319,7 @@ describe('MigrateApp', () => {
 
     it('bounds the re-encryption waits, and says when the sync never settles', async () => {
       vi.mocked(MigrationBridge.checkDataVersion).mockResolvedValue(outdatedKey)
-      vi.mocked(reencryptOutdatedItems).mockImplementation(async (_account, _blockers, _onProgress, options) => {
+      vi.mocked(reencryptOutdatedItems).mockImplementation(async (_account, _onProgress, options) => {
         options?.onStage?.('waitingForSync')
         throw new ReencryptionWaitError('waitingForSync')
       })
@@ -329,7 +329,6 @@ describe('MigrateApp', () => {
 
       expect(reencryptOutdatedItems).toHaveBeenCalledWith(
         'acc1',
-        ['passwordDerivedDataKey'],
         expect.any(Function),
         expect.objectContaining({ waitTimeoutMs: REENCRYPT_WAIT_TIMEOUT_MS, signal: expect.any(AbortSignal) }),
       )

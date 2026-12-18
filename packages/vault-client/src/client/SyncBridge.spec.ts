@@ -933,8 +933,8 @@ describe('SyncBridge', () => {
       expect(restoreResult).toEqual(['doc-1'])
 
       const onProgress = vi.fn()
-      await SyncBridge.reencryptAllItems(onProgress)
-      expect(mockSyncApi.reencryptAllItems).toHaveBeenCalledTimes(1)
+      await SyncBridge.reencryptAllItems(onProgress, { belowKeyVersion: '3' })
+      expect(mockSyncApi.reencryptAllItems).toHaveBeenCalledWith({ belowKeyVersion: '3' })
 
       const entries: ManualRecoveryEntry[] = [
         {
