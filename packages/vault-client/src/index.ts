@@ -34,7 +34,12 @@ export {
   type DeriveLegacyKey,
 } from './keys/crypto'
 export type { KdfParams } from './keys/kdf'
-export { reencryptAllItems, resumePendingReencryption, type ReencryptionTarget } from './keys/reencrypt'
+export {
+  reencryptAllItems,
+  resumePendingReencryption,
+  resumeReencryption,
+  type ReencryptionTarget,
+} from './keys/reencrypt'
 export { hasApiAuthToken } from './keys/runtime'
 export { ApiHttpError, getTrackedFetch } from './keys/trackedFetch'
 export { configureVaultEndpoint, createVaultLinks, initVaultTrpcClient } from './keys/vaultTrpcClient'

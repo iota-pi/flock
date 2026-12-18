@@ -194,14 +194,21 @@ So an item whose local copy is being replaced or restored gets an `awaitingSnaps
 
 ### Rewrites
 
-`SnapshotRewriter` rewrites every item's snapshot (for a key rotation, or the bound snapshot format) by marking every item dirty, due now. The snapshot phase uploads them like any others, so a rewrite gets the same limits, quarantine, quota deferral and backoff with no queue of its own, and survives a reload. Every build encrypts under the key active at build time, so marking after a rotation is enough.
+`SnapshotRewriter` rewrites every item's snapshot (for a key rotation, or the bound snapshot format) by marking the items dirty, due now. The snapshot phase uploads them like any others, so a rewrite gets the same limits, quarantine, quota deferral and backoff with no queue of its own, and survives a reload. Every build encrypts under the key active at build time, so marking after a rotation is enough.
 
 The rewriter only follows the pass, and settles after each snapshot phase:
 
 - An item counts as rewritten once the server stores a snapshot **built at or after the tick the pass marked it at**. A build already in flight may hold the old key.
 - An item the snapshot phase gave up on, or that is still dirty after `MAX_REWRITE_ATTEMPTS` polls, is reported in `failed`. The latter stays dirty, so a later poll still rewrites it.
-- A new request during a pass starts it over, as the key may have rotated since. A poll that fails rejects the callers rather than leaving them to wait out the backoff; the items stay dirty.
+- A new request during a pass starts it over, as the key may have rotated since, and takes on whatever the pass hadn't rewritten. A poll that fails rejects the callers rather than leaving them to wait out the backoff; the items stay dirty.
 - The key rotation coordinator (`reencryptAllItems` in `keys/reencrypt.ts`) calls `prepare` first, so it can stop before rotating on a device that can't push.
+
+**Progress is read from the server.** Starting, resuming and retrying a re-encryption are one operation (`resumeReencryption`): rewrite everything below the active key version (`belowKeyVersion`). Only starting rotates first. The manifest returns each snapshot's heads with their key version, so an item already under the active key is skipped, as is a deleted one.
+
+- **Heads stand for their snapshot,** so `SnapshotBuilder` starts encrypting both in one synchronous step, under one key. Builds before 2026-12-18 awaited them in turn, so a rotation between the two could leave heads claiming a newer key than the snapshot's. A resume skips such an item until its next upload.
+- **An item it can't tell about is rewritten:** a snapshot without heads, or an item the manifest lacks, whose first upload may be in flight under the old key.
+- **Only a device's own "pending" mark resumes a run unasked** (`reencryptPending.ts`). Old key versions alone don't: accounts moved off v1 (`rotateOffKeyV1`) keep them on purpose.
+- **The migration app and the bound-format upgrade rewrite everything** when the key isn't what's outdated. An unbound snapshot may be under the active key.
 
 ## Manifest sync
 

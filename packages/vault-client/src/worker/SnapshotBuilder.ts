@@ -139,8 +139,12 @@ export class SnapshotBuilder {
       return { type: 'error', reason: 'Failed to serialize document binary' }
     }
 
-    const encryptedDoc = await this.keys.encryptBytes(binary, itemId)
-    const encryptedHeads = heads.length > 0 ? await encryptSnapshotHeads(this.keys, itemId, heads) : undefined
+    // Started together, so a rotation can't come between them: a re-encryption takes the heads' key
+    // version, which the manifest returns, as the snapshot's
+    const [encryptedDoc, encryptedHeads] = await Promise.all([
+      this.keys.encryptBytes(binary, itemId),
+      heads.length > 0 ? encryptSnapshotHeads(this.keys, itemId, heads) : undefined,
+    ])
 
     return {
       type: 'success',

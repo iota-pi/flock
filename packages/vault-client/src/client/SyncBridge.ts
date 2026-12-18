@@ -428,7 +428,10 @@ export class SyncBridgeService<TDoc extends VaultDoc = VaultDoc, TMeta extends V
         ? this.eventProcessor.subscribeReencryptProgress(onProgress)
         : undefined
       try {
-        return await api.reencryptAllItems({ waitTimeoutMs: options.waitTimeoutMs })
+        return await api.reencryptAllItems({
+          waitTimeoutMs: options.waitTimeoutMs,
+          belowKeyVersion: options.belowKeyVersion,
+        })
       } finally {
         unsubscribe?.()
       }
