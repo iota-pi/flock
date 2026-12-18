@@ -733,31 +733,17 @@ describe('ManifestHydrator', () => {
       })
     })
 
-    it('limits concurrent hydration tasks to hydrationConcurrency limit (M-18)', async () => {
-      const items = Array.from({ length: 10 }, (_, i) => ({
+    it('limits concurrent hydration tasks (M-18)', async () => {
+      const items = Array.from({ length: SYNC_BATCH_SIZES.hydrationConcurrency * 2 }, (_, i) => ({
         item: `item-${i}`,
         metadata: { deleted: true },
       }))
       mockApiClient.fetchSnapshotsByIds.mockResolvedValue({ items })
 
-      const concurrencyLimit = 3
-      const customHydrator = new ManifestHydrator({
-        accountId: 'acc-test',
-        apiClient: mockApiClient,
-        docStore: mockDocStore,
-        indexManager: mockIndexManager,
-        itemSyncState: mockItemSyncState,
-        snapshotSchedule: mockSnapshotSchedule,
-        keys,
-        storeItems: storeItemsSpy,
-        session: { isShutdown: false },
-        hydrationConcurrency: concurrencyLimit,
-      })
-
       let activeCount = 0
       let peakConcurrency = 0
-      const originalHydrate = customHydrator.hydrateRemoteItem.bind(customHydrator)
-      vi.spyOn(customHydrator, 'hydrateRemoteItem').mockImplementation(async (...args) => {
+      const originalHydrate = hydrator.hydrateRemoteItem.bind(hydrator)
+      vi.spyOn(hydrator, 'hydrateRemoteItem').mockImplementation(async (...args) => {
         activeCount += 1
         peakConcurrency = Math.max(peakConcurrency, activeCount)
         await new Promise(resolve => setTimeout(resolve, 15))
@@ -767,14 +753,14 @@ describe('ManifestHydrator', () => {
 
       const missingIds = items.map(entry => entry.item as ItemId)
 
-      const result = await customHydrator.fetchAndHydrateRemoteItems({
+      const result = await hydrator.fetchAndHydrateRemoteItems({
         missingIds,
         knownSet: new Set(),
         tombstoneSet: new Set(),
       })
 
       expect(result.hasFailures).toBe(false)
-      expect(peakConcurrency).toBe(concurrencyLimit)
+      expect(peakConcurrency).toBe(SYNC_BATCH_SIZES.hydrationConcurrency)
       expect(storeItemsSpy).toHaveBeenCalled()
     })
 

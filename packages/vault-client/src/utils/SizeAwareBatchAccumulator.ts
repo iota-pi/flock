@@ -17,10 +17,6 @@ export class SizeAwareBatchAccumulator<T> {
     this.maxBatchBytes = options.maxBatchBytes ?? DEFAULT_MAX_BATCH_BYTES
   }
 
-  get items(): readonly T[] {
-    return this.currentBatch
-  }
-
   get size(): number {
     return this.currentBatch.length
   }
@@ -45,10 +41,5 @@ export class SizeAwareBatchAccumulator<T> {
     this.currentBatch = []
     this.currentBatchBytes = 0
     return batch
-  }
-
-  clear(): void {
-    this.currentBatch = []
-    this.currentBatchBytes = 0
   }
 }

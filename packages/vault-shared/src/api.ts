@@ -5,7 +5,6 @@ import { ItemIdSchema, type ItemId } from './ids'
 import {
   MAX_ACCOUNT_ID_LENGTH,
   MAX_AUTH_TOKEN_LENGTH,
-  MAX_CIPHER_FIELD_LENGTH,
   MAX_KEYRING_LENGTH,
   MAX_LOG_CIPHER_LENGTH,
   MAX_LOG_PUSH_ROWS,
@@ -121,16 +120,10 @@ export const FetchSnapshotsByIdsInputSchema = z.object({
   maxResponseChars: z.number().int().min(1),
 })
 
-const SyncEncryptedMessageSchema = (
-  CryptoResultSchema.extend({
-    version: z.string().min(1).max(MAX_CIPHER_FIELD_LENGTH).optional(),
-  })
-)
-
 const SyncLogMessageSchema = z.object({
   itemId: ItemIdSchema,
   // Capped so an oversized row is refused here (400) rather than failing in DynamoDB (500)
-  encryptedMessage: SyncEncryptedMessageSchema.extend({
+  encryptedMessage: CryptoResultSchema.extend({
     cipher: z.string().min(1).max(MAX_LOG_CIPHER_LENGTH),
   }),
 })

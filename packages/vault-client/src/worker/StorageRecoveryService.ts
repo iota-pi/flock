@@ -1,4 +1,3 @@
-import type { ItemId } from '@vault/shared'
 import { isQuotaError } from '../utils/storageQuota'
 import { resetQuotaExceededStatus, registerQuotaReporter } from '../utils/storageManager'
 import type { ClientEventHub } from './SyncEventHub'
@@ -27,7 +26,7 @@ export interface StorageRecoveryServiceDeps {
   clientEventHub: ClientEventHub
   outbox: Pick<ChangeOutbox, 'markAll'>
   docStore: Pick<AutomergeDocStore, 'flushToStorage'>
-  itemSyncState: Pick<ItemSyncState, 'save' | 'listDirty'>
+  itemSyncState: Pick<ItemSyncState, 'save' | 'listPending' | 'listDirty'>
   snapshotPusher: Pick<SnapshotPusher, 'flushPendingSnapshots'>
   /** Any store in the sync metadata database, written to probe whether storage has room again */
   metadataStore: Pick<ScopedMetadataStore<unknown>, 'testStorageAvailable'>
@@ -35,12 +34,6 @@ export interface StorageRecoveryServiceDeps {
 
 export class StorageRecoveryService {
   private unregisterQuotaReporter: (() => void) | null = null
-  /**
-   * Items edited in this tab since the last successful retry. An edit's doc and pending mark can both
-   * fail to save while storage is full, and only acknowledged pushes queue snapshots, so
-   * the dirty queue alone would miss them.
-   */
-  private readonly editedItems = new Set<ItemId>()
 
   constructor(private readonly deps: StorageRecoveryServiceDeps) {}
 
@@ -55,18 +48,13 @@ export class StorageRecoveryService {
   /** Unregisters the global storage handler */
   stop(): void {
     this.unregisterQuotaReporter?.()
-    this.editedItems.clear()
-  }
-
-  /** Records an edit in this tab, whose doc a later `retrySave` saves again */
-  recordEdit(itemId: ItemId): void {
-    this.editedItems.add(itemId)
   }
 
   /**
-   * Saves what failed to save while storage was full, once it has room again: the documents edited in
-   * this tab and those queued for a snapshot, then the items' sync records. Their pending marks may
-   * have failed too, so they're written again.
+   * Saves what failed to save while storage was full, once it has room again: the documents that are
+   * pending or queued for a snapshot, then the items' sync records. That covers every edit that may be
+   * unsaved: its pending mark is set in memory even if the write fails, and clears only once its doc is
+   * stored. The marks may have failed too, so they're written again.
    */
   async retrySave(): Promise<RetrySaveResult> {
     try {
@@ -74,9 +62,9 @@ export class StorageRecoveryService {
         this.deps.metadataStore.testStorageAvailable(),
         'Storage quota is still exceeded. Please free up more space on your device.',
       )
-      const edited = Array.from(this.editedItems)
-      const dirtyIds = Array.from(new Set([...edited, ...this.deps.itemSyncState.listDirty()]))
-      for (const itemId of dirtyIds) {
+      const { itemSyncState } = this.deps
+      const itemIds = Array.from(new Set([...itemSyncState.listPending(), ...itemSyncState.listDirty()]))
+      for (const itemId of itemIds) {
         try {
           await this.deps.docStore.flushToStorage([itemId])
         } catch (saveErr) {
@@ -86,10 +74,10 @@ export class StorageRecoveryService {
           log.warn(`Failed to save doc for item ${itemId} during retrySave`, saveErr)
         }
       }
-      await rethrowQuota(this.deps.outbox.markAll(dirtyIds), 'Storage quota is still exceeded while saving changes.')
+      await rethrowQuota(this.deps.outbox.markAll(itemIds), 'Storage quota is still exceeded while saving changes.')
 
       await rethrowQuota(
-        this.deps.itemSyncState.save(),
+        itemSyncState.save(),
         'Storage quota is still exceeded while saving sync records.',
       )
       if (this.deps.session.isOnline) {
@@ -100,9 +88,6 @@ export class StorageRecoveryService {
         )
       }
 
-      for (const itemId of edited) {
-        this.editedItems.delete(itemId)
-      }
       resetQuotaExceededStatus()
       this.deps.clientEventHub.emit({ type: 'quotaResolved' })
       return { success: true }

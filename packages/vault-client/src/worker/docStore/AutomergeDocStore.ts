@@ -10,13 +10,12 @@ import {
   areHeadsEqual,
 } from '../utils/automerge'
 import { isPlainObject } from '../utils/objectUtils'
-import { findWithTimeout } from './findWithTimeout'
 import { KeyedSingleFlightGuard } from '../../utils/SingleFlightGuard'
 import { KeyedAsyncMutex } from '../../utils/AsyncMutex'
 import { SYNC_TIMEOUTS } from '../../shared/syncConfig'
 import { createLogger } from '../../utils/logger'
 import { errorMessage } from '../../utils/errorMessage'
-import { checkAlive } from '../../utils/abort'
+import { checkAlive, withTimeout } from '../../utils/abort'
 
 const log = createLogger('AutomergeDocStore')
 
@@ -149,12 +148,22 @@ export class AutomergeDocStore implements ItemLockCoordinator {
     await this.deps.repo.flush(itemIds.map(itemId => this.resolveDocumentId(itemId).documentId))
   }
 
+  /**
+   * Looks the document up, giving up after `timeoutMs`. `repo.find` can stay pending forever: for a
+   * document whose local records fail to decrypt, and for one missing from storage, which no peer
+   * answers for. A lookup that times out or fails finds no handle.
+   */
   private async timedFind(
     url: AutomergeUrl,
     timeoutMs: number,
   ): Promise<RepoDocHandle> {
-    const lookup = await findWithTimeout<RepoDoc>(this.deps.repo, url, timeoutMs)
-    return lookup.type === 'found' ? lookup.handle : undefined
+    return withTimeout(timeoutMs, async signal => {
+      try {
+        return await this.deps.repo.find<RepoDoc>(url, { signal })
+      } catch {
+        return undefined
+      }
+    })
   }
 
   async findHandle(

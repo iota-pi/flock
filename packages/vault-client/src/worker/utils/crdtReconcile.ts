@@ -1,7 +1,5 @@
 import * as Automerge from '@automerge/automerge/slim'
 
-export type AutomergeListItem = { id?: string; [key: string]: unknown }
-
 /**
  * Where an object sits in the Automerge doc being changed, and which keys hold merged text, so those
  * fields can be edited with `Automerge.updateText`. Absent for plain objects outside a change.

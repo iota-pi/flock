@@ -692,17 +692,15 @@ export class SyncWorkerContext {
 /** Binds the events that components raise for ones built after them, once every component exists */
 function bindSignals(signals: SyncSignals, services: SyncWorkerServices): void {
   const {
-    orchestrator, accountSettings, manifestSyncManager, storageRecoveryService, itemRecoveryService, changeOutbox,
+    orchestrator, accountSettings, manifestSyncManager, itemRecoveryService, changeOutbox,
   } = services
 
   /** Marks an item pending, resolving once the mark is stored, so its changes are pushed */
   const markPending = async (itemId: ItemId): Promise<void> => {
-    // Recorded first, so that once storage has room, `retrySave` writes a mark that failed here
-    storageRecoveryService.recordEdit(itemId)
     try {
       await changeOutbox.mark(itemId)
     } catch (error) {
-      // A full disk is reported to the user, and the change stands in memory until `retrySave`
+      // A full disk is reported to the user, and the change and its mark stand in memory until `retrySave`
       if (!isQuotaError(error)) throw error
       log.warn(`Failed to mark ${itemId} pending while storage is full`, error)
     }

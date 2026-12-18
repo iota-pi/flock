@@ -416,8 +416,8 @@ export class SnapshotPusher {
       const versions = new Map(response.results.map(r => [r.itemId, r.version]))
       const stored = batch.filter(item => versions.has(item.snapshot.itemId))
       if (stored.length > 0) this.recordStoredSnapshots(stored, versions)
-      success = response.success && response.persisted === batch.length
       rejected = batch.filter(item => !versions.has(item.snapshot.itemId))
+      success = rejected.length === 0
     } catch (error) {
       if (signal.aborted || isAbortError(error)) throw error
       if (classifySyncError(error).status === 429) {

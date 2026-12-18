@@ -122,7 +122,7 @@ describe('ManifestSyncManager', () => {
 
     const trackedItems = vi.fn().mockReturnValue([])
     const mockSnapshotSchedule = {
-      deleteDirtyItem: vi.fn().mockReturnValue(true),
+      deleteDirtyItem: vi.fn(),
       markItemDirty: vi.fn(),
       markItemsDirtyNow: vi.fn(),
       requestNow: vi.fn(),

@@ -99,7 +99,6 @@ export interface ManifestHydratorDeps {
    */
   onLocalChangesFound?: (itemId: ItemId) => Promise<void>
   onKeyVersionMissing?: (kver: string) => void
-  hydrationConcurrency?: number
   decodeLegacyItem?: LegacyHooks['decodeLegacyItem']
   /**
    * Called once per batch that contains legacy rows when there is no `decodeLegacyItem` hook. Such
@@ -217,11 +216,9 @@ export class ManifestHydrator {
     let hasHydrationFailures = false
     let hasMigrationRequired = false
 
-    const hydrationConcurrency = this.deps.hydrationConcurrency ?? SYNC_BATCH_SIZES.hydrationConcurrency
-
     const results = await mapWithConcurrency(
       fetchedItems,
-      hydrationConcurrency,
+      SYNC_BATCH_SIZES.hydrationConcurrency,
       // hydrateRemoteItem catches its own errors, so only an abort from checkAlive rejects here
       item => {
         checkAlive(signal, () => this.isAlive())
