@@ -52,6 +52,9 @@ const mockHasIndex = vi.fn(async () => false)
 
 const mockPendingCount = vi.fn(async () => 0)
 
+/** What the mocked sync log database holds in a store */
+const mockReadRecords = vi.fn(async (_: string): Promise<unknown[]> => [])
+
 // Captured before any test replaces it
 const realOpenLocalStorage = openLocalStorageModule.openLocalStorage
 
@@ -113,7 +116,7 @@ beforeEach(() => {
     SyncLogDatabase: class MockSyncLogDatabase {
       static countPending = mockPendingCount
       get = vi.fn().mockResolvedValue(undefined)
-      getAll = vi.fn().mockResolvedValue([])
+      getAll = mockReadRecords
       put = vi.fn().mockResolvedValue(undefined)
       update = vi.fn().mockResolvedValue(undefined)
       delete = vi.fn().mockResolvedValue(undefined)
@@ -239,8 +242,6 @@ describe('SyncWorkerContext', () => {
   })
 
   describe('loading the item records', () => {
-    const readRecords = vi.fn<(store: string) => Promise<unknown[]>>()
-
     function createContext() {
       return new SyncWorkerContext({
         accountId: 'test-account',
@@ -252,15 +253,15 @@ describe('SyncWorkerContext', () => {
 
     beforeEach(() => {
       mockRecoveryEntries.clear()
-      readRecords.mockReset().mockImplementation(async store => (
+      mockReadRecords.mockImplementation(async store => (
         store === 'items'
           ? [{ itemId: 'item-flagged', dirty: true }, { itemId: 'item-quarantined', dirty: true }]
           : []
       ))
-      vi.spyOn(syncLogDatabaseModule, 'SyncLogDatabase').mockImplementation(class {
-        getAll = readRecords
-        close = vi.fn().mockResolvedValue(undefined)
-      } as any)
+    })
+
+    afterEach(() => {
+      mockReadRecords.mockReset()
     })
 
     it('queues the flagged items that are not quarantined, before polling starts', async () => {
@@ -283,9 +284,9 @@ describe('SyncWorkerContext', () => {
     })
 
     it.each(['items', 'parked'])('fails the start without polling when the %s store cannot be read once', async failing => {
-      const read = readRecords.getMockImplementation()!
+      const read = mockReadRecords.getMockImplementation()!
       let failed = false
-      readRecords.mockImplementation(async store => {
+      mockReadRecords.mockImplementation(async store => {
         if (store === failing && !failed) {
           failed = true
           throw new Error('read failed')
