@@ -12,6 +12,7 @@ import type { StoreItemsOptions } from './ItemOperations'
 import { checkAlive, isAbortError } from '../utils/abort'
 import { classifySyncError, isRequestFailure } from '../utils/errorClassifier'
 import { mapWithConcurrency } from '@vault/shared'
+import { difference } from 'lodash-es'
 import { SYNC_BATCH_SIZES, SYNC_TIMEOUTS } from '../shared/syncConfig'
 import type { LegacyHooks } from './domain'
 import type { SyncSessionState } from './SyncSessionState'
@@ -150,11 +151,15 @@ export class ManifestHydrator {
    * Fetches the items' snapshots and merges them in. Throws if a request fails as a whole (see
    * `isRequestFailure`) or a quarantine can't be recorded or cleared; items that can't be fetched or
    * hydrated only set `hasFailures`.
+   *
+   * `unmerged` lists the items whose snapshot didn't reach their doc in storage, such as one whose key
+   * hasn't come or that the server left out. It leaves out a snapshot that won't decrypt: that one is
+   * quarantined, and no device could read it, so an upload may replace it.
    */
   async fetchAndHydrateRemoteItems(
     params: FetchAndHydrateParams,
     signal?: AbortSignal,
-  ): Promise<{ added: ItemId[]; hasFailures: boolean }> {
+  ): Promise<{ added: ItemId[]; unmerged: ItemId[]; hasFailures: boolean }> {
     const queue = [...params.missingIds]
     const fetchedItems: FetchedItem[] = []
     let hasBatchFailures = false
@@ -206,6 +211,7 @@ export class ManifestHydrator {
     const serverHeads: Array<[ItemId, string[]]> = []
     /** The items whose server copy merged, or is deleted */
     const settled: ItemId[] = []
+    const undecryptable: ItemId[] = []
     // Run last, so a recovery store that can't be written doesn't keep the other items from being stored
     const failureReports: Array<() => Promise<void>> = []
     let hasHydrationFailures = false
@@ -250,6 +256,7 @@ export class ManifestHydrator {
           break
         case 'decryption_failure':
           hasHydrationFailures = true
+          undecryptable.push(result.itemId)
           log.warn(
             `Item ${result.itemId} could not be decrypted; quarantining to manual recovery`,
           )
@@ -312,7 +319,7 @@ export class ManifestHydrator {
     } catch (error) {
       log.error('Failed to store hydrated docs; will fetch them again at the next sync', { error })
       await runInOrder(failureReports)
-      return { added: [], hasFailures: true }
+      return { added: [], unmerged: difference(params.missingIds, undecryptable), hasFailures: true }
     }
 
     for (const [itemId, heads] of serverHeads) {
@@ -341,6 +348,7 @@ export class ManifestHydrator {
 
     return {
       added: hydratedIds,
+      unmerged: difference(params.missingIds, settled, undecryptable),
       hasFailures: hasBatchFailures || hasHydrationFailures,
     }
   }

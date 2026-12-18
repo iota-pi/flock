@@ -476,6 +476,28 @@ describe('ItemSyncState', () => {
       expect(later.listAwaitingSnapshot()).toEqual([ITEM_1])
     })
 
+    it('keep their base versions and local copies when a manifest sync marks them', async () => {
+      const state = createState()
+      await state.importBaseVersions([[ITEM_1, 3]])
+
+      await state.awaitSnapshots([ITEM_1, ITEM_2])
+
+      expect(state.listAwaitingSnapshot()).toEqual([ITEM_1, ITEM_2])
+      expect(await stored()).toEqual([
+        { itemId: ITEM_1, baseVersion: 3, awaitingSnapshot: expect.any(Number) },
+        { itemId: ITEM_2, awaitingSnapshot: expect.any(Number) },
+      ])
+    })
+
+    it('wait in this session though the marks can\'t be stored', async () => {
+      const state = createState()
+      vi.spyOn(db, 'update').mockRejectedValueOnce(new Error('quota'))
+
+      await expect(state.awaitSnapshots([ITEM_1])).rejects.toThrow('quota')
+
+      expect(state.isAwaitingSnapshot(ITEM_1)).toBe(true)
+    })
+
     it('go on waiting when this device uploads a snapshot or saves the record', async () => {
       const state = await awaiting()
       state.raiseBaseVersion(ITEM_1, 3)

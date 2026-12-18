@@ -1,5 +1,5 @@
 import * as Automerge from '@automerge/automerge/slim'
-import { MAX_INCREMENTAL_MESSAGE_BYTES, type ItemId } from '@vault/shared'
+import { MAX_INCREMENTAL_MESSAGE_BYTES, SYNC_LOG_TTL_DAYS, type ItemId } from '@vault/shared'
 import type { Keyring } from '../keys/Keyring'
 import { SYNC_TIMEOUTS } from '../shared/syncConfig'
 import { FakeVaultServer } from './__test__/FakeVaultServer'
@@ -22,9 +22,12 @@ type Failure = typeof ITEM_FAILURES[number] | 'unreachable'
 const RECOVERIES = ['replace', 'restoreMissing'] as const
 type Recovery = typeof RECOVERIES[number]
 
+const DAY = 24 * 60 * 60 * 1000
+
 /**
- * An item whose local copy is gone, whose snapshot can't be fetched, and which the log restores
- * without a change only that snapshot holds. A snapshot of what the log restored mustn't replace it.
+ * An item whose local doc lacks a change only the server's snapshot holds, which can't be fetched. Either
+ * the local copy is gone and the log restores it without that change, or another device made the change
+ * while this one was away. A snapshot of the local doc mustn't replace the server's.
  */
 describe('holding a snapshot until the server\'s has merged', () => {
   let server: FakeVaultServer
@@ -372,5 +375,117 @@ describe('holding a snapshot until the server\'s has merged', () => {
     await a.manifestSync()
 
     expect(a.services.snapshotSchedule.nextDueAt).toBeLessThanOrEqual(Date.now() + SYNC_TIMEOUTS.upstreamSnapshotDebounce)
+  })
+
+  describe('when a manifest sync can\'t merge a newer snapshot', () => {
+    /**
+     * A was away for longer than the log keeps rows, with an edit it hasn't pushed. Meanwhile B, which
+     * never comes back, edited the item and uploaded its snapshot, now the only copy of that edit.
+     */
+    async function itemEditedWhileAway() {
+      const a = await startDevice('device-a')
+      const b = await startDevice('device-b')
+      const itemId = await a.create('item-1', { title: 'first' })
+      await a.sync()
+      await b.sync()
+      a.setOnline(false)
+      await a.edit(itemId, { mine: 'from A' })
+      await b.edit(itemId, { theirs: 'from B' })
+      await b.sync()
+      await b.stop()
+      server.expireLog()
+      const later = Date.now() + (SYNC_LOG_TTL_DAYS + 1) * DAY
+      vi.spyOn(Date, 'now').mockReturnValue(later)
+      a.setOnline(true)
+      return { a, itemId, version: server.items.get(itemId)!.version }
+    }
+
+    it.each(ITEM_FAILURES.filter(failure => failure !== 'undecryptable'))(
+      'keeps it through catch-up and later syncs (%s), then merges it and uploads both edits',
+      async failure => {
+        const { a, itemId, version } = await itemEditedWhileAway()
+        const restoreFetches = failFetches(a, failure)
+
+        expect(await a.poll()).toBe('success')
+        expect(a.services.puller.isCaughtUp).toBe(true)
+        expect(await a.pending()).toEqual([])
+        // Enough syncs to quarantine an item that won't merge, which is still held then
+        await uploadAll(a)
+        await uploadAll(a)
+
+        expect(server.items.get(itemId)!.version).toBe(version)
+        expect(a.services.itemSyncState.isDirty(itemId)).toBe(true)
+        expect(await a.quarantined()).toEqual(failure === 'unmergeable' ? [itemId] : [])
+
+        restoreFetches()
+        if (failure === 'unmergeable') await a.services.itemRecoveryService.retryRecoveryItem(itemId)
+        await uploadAll(a)
+        expect(await a.read(itemId)).toMatchObject({ mine: 'from A', theirs: 'from B' })
+        expect(await readFromServer(itemId)).toMatchObject({ mine: 'from A', theirs: 'from B' })
+        expect(await a.quarantined()).toEqual([])
+      },
+    )
+
+    it('holds the item through a crash', async () => {
+      const { a, itemId, version } = await itemEditedWhileAway()
+      failFetches(a, 'missing key')
+      await a.poll()
+      await a.flushDocs([itemId])
+
+      await a.crash()
+      await a.start()
+      await a.edit(itemId, { mine: 'again' })
+      await uploadAll(a)
+
+      expect(server.items.get(itemId)!.version).toBe(version)
+    })
+
+    it('replaces a snapshot that won\'t decrypt, which no device could read', async () => {
+      const { a, itemId, version } = await itemEditedWhileAway()
+      failFetches(a, 'undecryptable')
+
+      await a.poll()
+      expect(await a.quarantined()).toEqual([itemId])
+      await a.uploadSnapshots()
+
+      expect(server.items.get(itemId)!.version).toBe(version + 1)
+      expect(await a.quarantined()).toEqual([])
+    })
+
+    it('doesn\'t hold an item quarantined for that snapshot when a full resync can\'t fetch it', async () => {
+      const { a, itemId } = await itemEditedWhileAway()
+      const restoreFetches = failFetches(a, 'undecryptable')
+      await a.poll()
+      restoreFetches()
+      failFetches(a, 'left out')
+
+      a.services.manifestSyncManager.ask({ mode: 'force' })
+      await a.poll()
+
+      expect(a.services.itemSyncState.isAwaitingSnapshot(itemId)).toBe(false)
+    })
+
+    it('holds an item the device didn\'t have, which the log created without all the snapshot holds', async () => {
+      const b = await startDevice('device-b')
+      const itemId = await b.create('item-1', { title: 'first' })
+      await b.poll()
+      const blob = randomBytes(MAX_INCREMENTAL_MESSAGE_BYTES + 1024)
+      await changeTooLargeForTheLog(b, itemId, 'blob', blob)
+      await b.sync()
+      await b.stop()
+      const { version } = server.items.get(itemId)!
+
+      const a = await startDevice('device-a')
+      const restoreFetches = failFetches(a, 'missing key')
+      await a.poll()
+      expect((await a.read(itemId))?.title).toBe('first')
+      await a.edit(itemId, { title: 'second' })
+      await uploadAll(a)
+      expect(server.items.get(itemId)!.version).toBe(version)
+
+      restoreFetches()
+      await uploadAll(a)
+      expect(await readFromServer(itemId)).toMatchObject({ title: 'second', blob })
+    })
   })
 })

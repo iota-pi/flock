@@ -477,6 +477,55 @@ export class ReplaceWithFailedFetch extends DeviceCommand {
   }
 }
 
+/**
+ * A manifest sync (maybe catch-up's) can't fetch one item's snapshot, and the user edits the item. The
+ * sync showed the device that snapshot, so the device must upload nothing less over it. Quiescing then
+ * checks that the device gets it once the fetch works.
+ */
+export class ManifestSyncWithFailedFetch extends DeviceCommand {
+  constructor(device: number, readonly item: number) {
+    super(device)
+  }
+
+  check(model: Readonly<Model>): boolean {
+    return super.check(model) && model.items.length > 0
+  }
+
+  async run(model: Model, world: World): Promise<void> {
+    const device = world.devices[this.device]
+    const itemId = pickItem(model, this.item)
+    if (!device.isOnline) return
+    world.server.unfetchable = itemId
+    try {
+      const { manifestSyncManager } = device.services
+      const ask = manifestSyncManager.ask({ mode: 'now' })
+      await asDevice(model, world, this.device, active => active.poll())
+      // A sync that failed as a whole, as with a lost response, hasn't shown the device the snapshot
+      if (!ask.close().fetchedManifest) return
+      // Read only now, since the sync first uploads the device's own snapshot
+      const snapshot = await readSnapshot(world, itemId)
+      if ((await device.liveIds()).includes(itemId)) {
+        const key = `e${model.nextEdit}`
+        model.nextEdit += 1
+        await as(world, device, () => device.edit(itemId, { [key]: model.nextEdit }))
+        record(model, this.device, { kind: 'edit', itemId, key })
+      }
+      await asDevice(model, world, this.device, active => active.uploadSnapshots())
+      if (!snapshot || world.server.items.get(itemId)?.deleted) return
+      const after = await readSnapshot(world, itemId)
+      if (!after || !Automerge.hasHeads(after, Automerge.getHeads(snapshot))) {
+        throw new Error(`${device.name} replaced a snapshot of ${itemId} it couldn't fetch with one that lacks some of it`)
+      }
+    } finally {
+      world.server.unfetchable = null
+    }
+  }
+
+  toString(): string {
+    return `manifestSyncWithFailedFetch(${deviceName(this.device)}, item#${this.item})`
+  }
+}
+
 type InFlight = 'none' | 'poll' | 'upload' | 'manifestSync'
 
 async function startOperation(device: Device, operation: InFlight): Promise<void> {
@@ -765,6 +814,7 @@ export function commandArbitrary(deviceCount: number): fc.Arbitrary<SyncCommand>
       arbitrary: fc.tuple(device, item, fc.constantFrom<'nothing' | 'restart' | 'crash'>('nothing', 'restart', 'crash'))
         .map(([d, i, then]) => new ReplaceWithFailedFetch(d, i, then)),
     },
+    { weight: 2, arbitrary: fc.tuple(device, item).map(([d, i]) => new ManifestSyncWithFailedFetch(d, i)) },
     {
       weight: 2,
       arbitrary: fc.tuple(
