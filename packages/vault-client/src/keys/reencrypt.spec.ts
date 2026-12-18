@@ -62,7 +62,7 @@ describe('reencryptAllItems coordinator', () => {
       order.push('rotate')
       activeVersion = '3'
     })
-    const options = { waitTimeoutMs: 1000 }
+    const options = { signal: new AbortController().signal }
 
     await reencryptAllItems(SyncBridge, 'test-account', undefined, options)
 

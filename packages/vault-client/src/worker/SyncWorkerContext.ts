@@ -599,11 +599,9 @@ export class SyncWorkerContext {
 
   /** What this session is waiting on, for a migration app to report when it stalls */
   getSyncDiagnostics(): SyncDiagnostics {
-    const { puller, snapshotRewriter } = this.services
     return {
       isOnline: this.session.isOnline,
-      caughtUp: puller.isCaughtUp,
-      reencryptStage: snapshotRewriter.stage,
+      caughtUp: this.services.puller.isCaughtUp,
     }
   }
 

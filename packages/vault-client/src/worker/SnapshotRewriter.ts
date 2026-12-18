@@ -3,11 +3,10 @@ import type { ItemId } from '@vault/shared'
 import type { AutomergeIndexManager } from './docStore/AutomergeIndexManager'
 import type { SyncApiClient } from './SyncApiClient'
 import type { SyncLogPuller } from './SyncLogPuller'
-import { AbortError, checkAlive, isAbortError, untilAborted, withTimeout } from '../utils/abort'
+import { AbortError, checkAlive, untilAborted } from '../utils/abort'
 import { AsyncMutex } from '../utils/AsyncMutex'
 import { keyVersionNumber } from '../keys/Keyring'
-import type { ReencryptOptions, ReencryptResult, ReencryptScope, ReencryptStage } from '../shared/types'
-import { ReencryptionWaitError } from '../shared/reencryptionWaitError'
+import type { ReencryptResult, ReencryptScope } from '../shared/types'
 import { createLogger } from '../utils/logger'
 import type { SyncSessionState } from './SyncSessionState'
 import type { ItemSyncState } from './ItemSyncState'
@@ -25,7 +24,7 @@ const log = createLogger('SnapshotRewriter')
 export const MAX_REWRITE_POLLS = MAX_CONSECUTIVE_SNAPSHOT_FAILURES
 
 /** One call's options for `SnapshotRewriter.request` */
-export interface RewriteRequestOptions extends ReencryptOptions, ReencryptScope {
+export interface RewriteRequestOptions extends ReencryptScope {
   onProgress?: (done: number, total: number) => void
   /** Stops this request. Items it has marked stay dirty, so their snapshots still go up. */
   signal?: AbortSignal
@@ -42,14 +41,12 @@ export interface SnapshotRewriterOptions {
   /** Rewrites need to be online, and a new one lifts the outbound quota deferral (`OutboundQuota`) */
   session: SyncSessionState
   /**
-   * Whether catch-up's manifest sync has merged the server's snapshots. A rewrite before then could
+   * Waits until catch-up's manifest sync has merged the server's snapshots. A rewrite before then could
    * replace a snapshot with one that lacks what only that snapshot holds.
    */
-  catchUp: Pick<SyncLogPuller, 'isCaughtUp' | 'whenCaughtUp'>
+  catchUp: Pick<SyncLogPuller, 'whenCaughtUp'>
   /** Runs a poll now, or right after the one in flight, resolving with whether it succeeded */
   runPollNow: () => Promise<boolean>
-  /** Called whenever the rewrite's stage changes, and with null once it stops */
-  onStage?: (stage: ReencryptStage | null) => void
 }
 
 /** The rewrite polling now */
@@ -77,14 +74,8 @@ export class SnapshotRewriter {
   /** Requests take turns, so one made during another finds only what that one left */
   private readonly turns = new AsyncMutex()
   private run: Run | null = null
-  private currentStage: ReencryptStage | null = null
 
   constructor(private readonly deps: SnapshotRewriterOptions) {}
-
-  /** What the rewrite is doing, or null when none is waiting or under way */
-  get stage(): ReencryptStage | null {
-    return this.currentStage
-  }
 
   /**
    * Stops every request, rejecting its caller. One still waiting has changed nothing. Items already
@@ -102,8 +93,8 @@ export class SnapshotRewriter {
    * that has to change something before the rewrite (such as rotating the key) calls this first, so
    * that a device that can't push stops before that change.
    */
-  async prepare(options: ReencryptOptions & { signal?: AbortSignal } = {}): Promise<void> {
-    await this.untilCancelled(options.signal, signal => this.waitUntilRewritesCanRun(signal, options.waitTimeoutMs))
+  async prepare(): Promise<void> {
+    await this.untilCancelled(undefined, signal => this.waitUntilRewritesCanRun(signal))
   }
 
   /**
@@ -127,7 +118,7 @@ export class SnapshotRewriter {
   private async rewrite(options: RewriteRequestOptions, signal: AbortSignal): Promise<ReencryptResult> {
     // Cancelled while it waited its turn
     checkAlive(signal)
-    await this.waitUntilRewritesCanRun(signal, options.waitTimeoutMs)
+    await this.waitUntilRewritesCanRun(signal)
     const minVersion = keyVersionNumber(options.belowKeyVersion)
     const itemIds = await this.listOutdated(minVersion, signal)
 
@@ -137,7 +128,6 @@ export class SnapshotRewriter {
     if (itemIds.length === 0) return { succeeded: [], failed: [] }
 
     this.run = { minVersion, unconfirmed, reportProgress }
-    this.setStage('reencrypting')
     try {
       this.deps.schedule.markItemsDirtyNow(itemIds)
       this.deps.state.flushPendingSave()
@@ -146,7 +136,6 @@ export class SnapshotRewriter {
       await this.pollUntilUploaded(unconfirmed, signal)
     } finally {
       this.run = null
-      this.setStage(null)
     }
 
     // Read only for what's unconfirmed: the manifest can be a moment behind the uploads that were
@@ -218,44 +207,10 @@ export class SnapshotRewriter {
   /**
    * A rewrite runs in the session's polls, once the device has caught up: a device that hasn't read
    * the log for longer than its TTL (or has reset its sync state) merges the server's snapshots
-   * first. Offline there's nothing to wait for. With `timeoutMs`, the wait gives up with a
-   * `ReencryptionWaitError`.
+   * first. Offline there's nothing to wait for.
    */
-  private async waitUntilRewritesCanRun(signal: AbortSignal, timeoutMs?: number): Promise<void> {
-    if (!this.deps.session.isOnline || this.deps.catchUp.isCaughtUp) return
-    this.setStage('waitingForSync')
-    try {
-      await this.waitUntilCaughtUp(signal, timeoutMs)
-    } finally {
-      this.setStage(this.run ? 'reencrypting' : null)
-    }
-  }
-
-  private async waitUntilCaughtUp(signal: AbortSignal, timeoutMs: number | undefined): Promise<void> {
-    const wait = (waitSignal?: AbortSignal) => this.deps.catchUp.whenCaughtUp(waitSignal)
-    if (timeoutMs === undefined) {
-      await wait(signal)
-      return
-    }
-    try {
-      await withTimeout(timeoutMs, wait, { signal })
-    } catch (error) {
-      // Only the timeout aborts without the caller's signal
-      if (!signal.aborted && isAbortError(error)) {
-        throw new ReencryptionWaitError('waitingForSync')
-      }
-      throw error
-    }
-  }
-
-  private setStage(stage: ReencryptStage | null): void {
-    if (this.currentStage === stage) return
-    this.currentStage = stage
-    try {
-      this.deps.onStage?.(stage)
-    } catch {
-      // Ignore
-    }
+  private async waitUntilRewritesCanRun(signal: AbortSignal): Promise<void> {
+    if (this.deps.session.isOnline) await this.deps.catchUp.whenCaughtUp(signal)
   }
 }
 

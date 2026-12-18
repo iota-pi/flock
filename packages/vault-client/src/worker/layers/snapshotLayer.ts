@@ -30,7 +30,6 @@ export function buildSnapshotLayer(context: LayerContext, deps: SnapshotLayerDep
     session,
     catchUp: puller,
     runPollNow: () => signals.raise.pollNow(),
-    onStage: stage => clientEventHub.emit({ type: 'reencryptStage', stage }),
   })
 
   const snapshotPusher = new SnapshotPusher({

@@ -1,4 +1,4 @@
-import type { DataVersionStatus, ReencryptOptions, ReencryptResult, ReencryptScope, SyncDiagnostics, UnsyncedChanges, VaultDoc, VaultMetadata } from '../shared/types'
+import type { DataVersionStatus, ReencryptResult, ReencryptScope, SyncDiagnostics, UnsyncedChanges, VaultDoc, VaultMetadata } from '../shared/types'
 import type { ManualRecoveryEntry } from '../shared/manualRecoveryStore'
 import type { ItemId } from '@vault/shared'
 
@@ -53,9 +53,9 @@ export interface SyncApi<TDoc extends VaultDoc = VaultDoc, TMeta extends VaultMe
   updateVaultKey: (vaultKey: string) => Promise<void>
   updateAuthToken: (token: string | null) => Promise<void>
   failAuthTokenRefresh: () => Promise<void>
-  reencryptAllItems: (options: ReencryptOptions & ReencryptScope) => Promise<ReencryptResult>
+  reencryptAllItems: (options: ReencryptScope) => Promise<ReencryptResult>
   /** Waits until a re-encryption could push, without rewriting anything (see SnapshotRewriter.prepare) */
-  prepareReencryption: (options?: ReencryptOptions) => Promise<void>
+  prepareReencryption: () => Promise<void>
   /** Stops the re-encryption in flight and clears what it has queued */
   cancelReencryption: () => Promise<void>
   /** What the session is waiting on, for a migration app to report when it stalls */

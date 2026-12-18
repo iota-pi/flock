@@ -128,7 +128,7 @@ describe('migration', () => {
   describe('reencryptOutdatedItems', () => {
     const fresh = { succeeded: ['item-1' as ItemId], failed: [] }
     const onProgress = vi.fn()
-    const options = { waitTimeoutMs: 1000 }
+    const options = { signal: new AbortController().signal }
 
     beforeEach(() => {
       vi.mocked(reencryptAllItems).mockResolvedValue(fresh)
