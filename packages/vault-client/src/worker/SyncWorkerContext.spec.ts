@@ -8,7 +8,6 @@ import type { ItemId } from '@vault/shared'
 import type { DocumentId } from '@automerge/automerge-repo/slim'
 import { clearSyncMetadataStorage } from '../shared/syncMetadataStorage'
 import { MigrationRequiredError } from './DataVersionTracker'
-import { SnapshotFormatUpgrade } from './SnapshotFormatUpgrade'
 import { AbortError } from '../utils/abort'
 import { SYNC_TIMEOUTS } from '../shared/syncConfig'
 import * as syncResetModule from './syncReset'
@@ -1123,24 +1122,6 @@ describe('SyncWorkerContext', () => {
       })
       await ctx.initialize()
       expect(mockReadDeviceDataVersion).not.toHaveBeenCalled()
-    })
-  })
-
-  describe('snapshot format upgrade', () => {
-    it('is off unless the app opts in', () => {
-      expect(context.services.snapshotFormatUpgrade).toBeNull()
-    })
-
-    it('is created when the app opts in', async () => {
-      const ctx = new SyncWorkerContext({
-        accountId: 'test-account-upgrade',
-        keys: createMockKeyProvider(),
-        clientEventHub,
-        apiClient: new SyncApiClient(),
-        legacy: { upgradeSnapshotFormat: true },
-      })
-      await ctx.initialize()
-      expect(ctx.services.snapshotFormatUpgrade).toBeInstanceOf(SnapshotFormatUpgrade)
     })
   })
 

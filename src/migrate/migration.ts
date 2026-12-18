@@ -1,13 +1,15 @@
 import {
-  getActiveKeyVersion,
   getSecurityParams,
   hasUsedArgon2id,
+  isReencryptionPending,
   lockVaultKeys,
   loginVault,
   reencryptAllItems,
+  resumeReencryption,
   upgradeKeyDerivation,
   type DataVersionStatus,
   type ReencryptCallOptions,
+  type ReencryptResult,
 } from '@vault/client'
 import { createLogger } from 'src/utils/logger'
 import {
@@ -94,9 +96,8 @@ export async function beginSync(account: string): Promise<void> {
 }
 
 /**
- * Blockers that re-encrypting every item clears: it writes each snapshot again under the active key,
- * bound to its item. A device rewrites unbound snapshots only once (`SnapshotFormatUpgrade`), so
- * snapshots an older build uploaded after that stay unbound until this runs.
+ * Blockers that re-encrypting every item clears: it writes each snapshot again under a new key, bound
+ * to its item
  */
 const REENCRYPTION_BLOCKERS = ['passwordDerivedDataKey', 'unboundSnapshots']
 
@@ -105,20 +106,21 @@ export function needsReencryption(blockers: string[]): boolean {
 }
 
 /**
- * Re-encrypts every item with the active data key. While the password-derived key v1 is still
- * active, rotates to a random key first (once the worker could push, so a stall leaves the key as it
- * was); after an interrupted run, only re-encrypts what's left.
+ * Re-encrypts every item: resumes the run this device left unfinished, or otherwise rotates to a new
+ * random key first (once the worker could push, so a stall leaves the key as it was). After a rotation
+ * every snapshot is below the active key version, including an unbound one under the key before it.
  */
 export async function reencryptOutdatedItems(
   account: string,
-  blockers: string[],
   onProgress: (done: number, total: number) => void,
   options: ReencryptCallOptions = {},
-): Promise<{ failed: Array<{ itemId: string, error: string }> }> {
-  if (blockers.includes('passwordDerivedDataKey') && getActiveKeyVersion() === '1') {
-    return reencryptAllItems(MigrationBridge, account, onProgress, options)
+): Promise<ReencryptResult> {
+  if (isReencryptionPending(account)) {
+    const resumed = await resumeReencryption(MigrationBridge, account, onProgress, options)
+    // With nothing left to do, the run had finished, or stopped before it rotated, and the blocker needs a new one
+    if (resumed.succeeded.length + resumed.failed.length > 0) return resumed
   }
-  return MigrationBridge.reencryptAllItems(onProgress, options)
+  return reencryptAllItems(MigrationBridge, account, onProgress, options)
 }
 
 export function isMigrationComplete(status: DataVersionStatus): boolean {

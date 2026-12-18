@@ -19,7 +19,6 @@ exposeSyncWorker({
     decodeLegacyItem: decodeLegacyCipherItem,
     legacySettings: flockLegacySettings,
     migrateLocalData: migrateLegacyLocalData,
-    upgradeSnapshotFormat: true,
     // A device that synced today would otherwise skip the manifest, and with it any legacy rows
     fetchManifestEverySync: true,
     // With no `minDataVersion`, the sync reset runs here, and the device level waits for it to finish

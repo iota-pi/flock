@@ -2,7 +2,6 @@ import { fireAndForget } from '../../utils/fireAndForget'
 import { DataVersionTracker } from '../DataVersionTracker'
 import type { ForegroundTracker } from '../ForegroundTracker'
 import { ManifestSyncManager } from '../ManifestSyncManager'
-import { SnapshotFormatUpgrade } from '../SnapshotFormatUpgrade'
 import { SyncOrchestrator, type SyncOrchestratorDeps } from '../SyncOrchestrator'
 import { SyncPoller } from '../SyncPoller'
 import type { InboundLayer } from './inboundLayer'
@@ -29,7 +28,6 @@ export interface PollingLayerDeps extends
 /** What runs the other layers as the phases of a poll, and decides when to poll */
 export interface PollingLayer {
   dataVersionTracker: DataVersionTracker
-  snapshotFormatUpgrade: SnapshotFormatUpgrade | null
   manifestSyncManager: ManifestSyncManager
   poller: SyncPoller
   orchestrator: SyncOrchestrator
@@ -49,17 +47,6 @@ export function buildPollingLayer(context: LayerContext, deps: PollingLayerDeps)
     raiseAccountDataVersion: () => apiClient.raiseDataVersion({ account: accountId }),
     maxDeviceVersion: deps.maxDeviceVersion,
   })
-
-  const snapshotFormatUpgrade = legacy.upgradeSnapshotFormat
-    ? new SnapshotFormatUpgrade({
-      accountId,
-      onUpgraded: () => fireAndForget(
-        dataVersionTracker.onSnapshotsUpgraded(),
-        'SyncWorkerContext:raiseAccountDataVersion',
-      ),
-      rewriteSnapshots: signal => snapshotRewriter.request({ signal }),
-    })
-    : null
 
   const manifestSyncManager = new ManifestSyncManager({
     accountId,
@@ -81,7 +68,6 @@ export function buildPollingLayer(context: LayerContext, deps: PollingLayerDeps)
     uploadHeadlessSnapshots: legacy.uploadHeadlessSnapshots,
     reapplyLostDeletes: legacy.reapplyLostDeletes,
     onSyncedWithoutFailures: () => {
-      snapshotFormatUpgrade?.onSyncedWithoutFailures()
       fireAndForget(dataVersionTracker.onSyncedWithoutFailures(), 'SyncWorkerContext:recordDeviceDataVersion')
     },
     onSnapshotCovered: createServerHeadsAdvancer({ docStore, itemSyncState }),
@@ -114,5 +100,5 @@ export function buildPollingLayer(context: LayerContext, deps: PollingLayerDeps)
     getSnapshotDueAt: () => snapshotSchedule.nextDueAt,
   })
 
-  return { dataVersionTracker, snapshotFormatUpgrade, manifestSyncManager, poller, orchestrator }
+  return { dataVersionTracker, manifestSyncManager, poller, orchestrator }
 }

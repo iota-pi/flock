@@ -3,7 +3,7 @@ import { MAX_INCREMENTAL_MESSAGE_BYTES, type ItemId } from '@vault/shared'
 import type { Keyring } from '../keys/Keyring'
 import { SYNC_TIMEOUTS } from '../shared/syncConfig'
 import { FakeVaultServer } from './__test__/FakeVaultServer'
-import { createAccountKeys, Device, installLocalStorage } from './__test__/syncLogHarness'
+import { createAccountKeys, Device, installLocalStorage, rotateKey } from './__test__/syncLogHarness'
 import { toDocumentIdFromItemId } from './utils/automerge'
 
 function randomBytes(length: number): Uint8Array {
@@ -330,7 +330,7 @@ describe('holding a snapshot until the server\'s has merged', () => {
   it('reports a held item as not rewritten, and rewrites it once it has merged', async () => {
     const { a, itemId, blob, version, restoreFetches } = await heldItem()
     const other = await a.create('item-2', { title: 'other' })
-    const rewrite = a.services.snapshotRewriter.request()
+    const rewrite = a.services.snapshotRewriter.request({ belowKeyVersion: await rotateKey(keys) })
     await vi.waitFor(() => expect(a.services.snapshotRewriter.stage).toBe('reencrypting'))
     await vi.waitFor(async () => {
       await a.services.orchestrator.pollNow()

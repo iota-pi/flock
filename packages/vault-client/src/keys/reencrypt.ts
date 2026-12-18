@@ -1,7 +1,7 @@
 import { rotateVaultKey, exportKeyringData, getActiveKeyVersion } from './vault'
 import { createLogger } from '../utils/logger'
-import type { ReencryptCallOptions, ReencryptResult } from '../shared/types'
-import { reencryptPendingKey } from './reencryptPending'
+import type { ReencryptCallOptions, ReencryptResult, ReencryptScope } from '../shared/types'
+import { isReencryptionPending, reencryptPendingKey } from './reencryptPending'
 
 const log = createLogger('reencrypt')
 
@@ -10,7 +10,7 @@ type ProgressListener = (done: number, total: number) => void
 /** The parts of the sync bridge that re-encryption drives */
 export interface ReencryptionTarget {
   updateVaultKey(vaultKey: string): Promise<void>
-  reencryptAllItems(onProgress?: ProgressListener, options?: ReencryptCallOptions): Promise<ReencryptResult>
+  reencryptAllItems(onProgress: ProgressListener, options: ReencryptCallOptions & ReencryptScope): Promise<ReencryptResult>
   /** Waits until a re-encryption could push, without rewriting anything */
   prepareReencryption(options?: ReencryptCallOptions): Promise<void>
 }
@@ -31,7 +31,7 @@ export async function reencryptAllItems(
 
   // Set before rotating, so a crash right after the server takes the new key still resumes
   const pendingKey = reencryptPendingKey(account)
-  const wasPending = localStorage.getItem(pendingKey) === 'true'
+  const wasPending = isReencryptionPending(account)
   localStorage.setItem(pendingKey, 'true')
   try {
     await rotateVaultKey(account)
@@ -80,7 +80,7 @@ export async function resumeReencryption(
  * accounts moved off key v1 (`rotateOffKeyV1`) also have items under an older key, which stay as they are.
  */
 export async function resumePendingReencryption(syncBridge: ReencryptionTarget, account: string): Promise<void> {
-  if (localStorage.getItem(reencryptPendingKey(account)) !== 'true') return
+  if (!isReencryptionPending(account)) return
   log.info(`Resuming interrupted re-encryption for ${account}...`)
   try {
     await resumeReencryption(syncBridge, account)
