@@ -20,7 +20,7 @@ export interface DecryptKeyResolutionOptions {
   timeoutMs?: number
   onKeyVersionMissing?: (kver: string) => void
   timedOutKeys?: Set<string>
-  skipWait?: boolean | ((kver: string) => boolean)
+  skipWait?: boolean
 }
 
 export async function decryptWithKeyResolution(
@@ -32,11 +32,7 @@ export async function decryptWithKeyResolution(
   const timeoutMs = options?.timeoutMs ?? SYNC_TIMEOUTS.keyWait
 
   if (!keys.hasKey(resolvedKver)) {
-    const shouldSkip =
-      options?.timedOutKeys?.has(resolvedKver) ||
-      (typeof options?.skipWait === 'function' ? options.skipWait(resolvedKver) : Boolean(options?.skipWait))
-
-    if (shouldSkip) {
+    if (options?.skipWait || options?.timedOutKeys?.has(resolvedKver)) {
       options?.timedOutKeys?.add(resolvedKver)
       throw new MissingKeyError(resolvedKver, `Key version ${resolvedKver} missing and wait skipped`)
     }

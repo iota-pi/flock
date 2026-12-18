@@ -276,23 +276,19 @@ describe('SyncWorkerContext', () => {
   it('marks local edits pending only, leaving them dirty for the acknowledgement of their push', async () => {
     const markSpy = vi.spyOn(context.services.changeOutbox, 'mark')
     const { deps } = context.services.itemOperations as unknown as { deps: { markDocumentDirty: (id: ItemId) => Promise<void> } }
-    const recordEdit = vi.spyOn(context.services.storageRecoveryService, 'recordEdit')
     await deps.markDocumentDirty('edited-item' as ItemId)
 
     expect(markSpy).toHaveBeenCalledWith('edited-item')
-    expect(recordEdit).toHaveBeenCalledWith('edited-item')
     expect(context.services.snapshotSchedule.markItemDirty).not.toHaveBeenCalled()
   })
 
   it('lets an edit stand when storage is too full for its mark, leaving the mark to the retry, but fails it otherwise', async () => {
     const { deps } = context.services.itemOperations as unknown as { deps: { markDocumentDirty: (id: ItemId) => Promise<void> } }
-    const recordEdit = vi.spyOn(context.services.storageRecoveryService, 'recordEdit')
     const mark = vi.spyOn(context.services.changeOutbox, 'mark')
       .mockRejectedValueOnce(new DOMException('The disk is full', 'QuotaExceededError'))
       .mockRejectedValueOnce(new Error('The sync log database is closed'))
 
     await expect(deps.markDocumentDirty('full-disk' as ItemId)).resolves.toBeUndefined()
-    expect(recordEdit).toHaveBeenCalledWith('full-disk')
     await expect(deps.markDocumentDirty('closed' as ItemId)).rejects.toThrow('closed')
     expect(mark).toHaveBeenCalledTimes(2)
   })

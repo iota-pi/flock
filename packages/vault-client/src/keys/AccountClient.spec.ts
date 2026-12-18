@@ -176,7 +176,6 @@ describe('AccountClient', () => {
     vi.mocked(getVaultTrpcClient().accounts.getKeyring.query).mockResolvedValue({
       success: true,
       keyring: 'encrypted-keyring-data',
-      randomDataKeys: true,
     })
 
     const keyring = await getKeyring('acc-1')
