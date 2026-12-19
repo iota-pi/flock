@@ -131,7 +131,7 @@ const rows: Row[] = [
   },
   {
     // C5: otherwise every manifest sync of an account at its quota sends a batch to be refused
-    name: 'outbound writes deferred, then the manifest pre-upload: not due before the deferral ends',
+    name: 'outbound writes deferred, then a manifest sync makes the items due: not due before the deferral ends',
     steps: [...failedUpload, [0, requestNow]],
     deferredUntil: UNTIL,
     nextDueAt: UNTIL,

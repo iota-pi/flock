@@ -266,7 +266,7 @@ export class ItemSyncState {
    * Clears the items' awaiting marks, once their docs hold the server's snapshot or it has none. A
    * stored mark another session has set since stays. If the write fails, the items go on waiting, and
    * the next manifest sync tries again. One still dirty goes up with the next upload: hydration makes
-   * that due soon if the doc holds more than the snapshot, and every manifest sync uploads first.
+   * that due soon if the doc holds more than the snapshot, and a manifest sync makes it due in its own poll.
    */
   async stopAwaitingSnapshots(itemIds: ItemId[]): Promise<void> {
     const ticks = new Map(itemIds.filter(itemId => this.isAwaitingSnapshot(itemId))

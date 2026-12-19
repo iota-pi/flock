@@ -96,7 +96,6 @@ describe('ManifestSyncManager', () => {
     docStore: any
     indexManager: any
     snapshotSchedule: any
-    snapshotPusher: any
     itemSyncState: any
   }
 
@@ -127,9 +126,6 @@ describe('ManifestSyncManager', () => {
       markItemsDirtyNow: vi.fn(),
       requestNow: vi.fn(),
     } as any
-    const mockSnapshotPusher = {
-      pushDue: vi.fn().mockResolvedValue(undefined),
-    } as any
 
     storeItemsSpy = vi.fn().mockResolvedValue(undefined)
     migrateLegacySettingsSpy = vi.fn().mockResolvedValue(undefined)
@@ -140,7 +136,6 @@ describe('ManifestSyncManager', () => {
       docStore: mockDocStore,
       indexManager: mockIndexManager,
       snapshotSchedule: mockSnapshotSchedule,
-      snapshotPusher: mockSnapshotPusher,
       keys,
       storeItems: storeItemsSpy,
       migrateLegacySettings: migrateLegacySettingsSpy,
@@ -1055,79 +1050,52 @@ describe('ManifestSyncManager', () => {
   })
 
   describe('manifest diffing', () => {
-    it('uploads pending snapshots before evaluating manifest diffs', async () => {
+    // Otherwise an upload could replace a newer snapshot this device is about to merge
+    it('makes dirty items due only once it has merged the server\'s snapshots and held what it could not', async () => {
       depsObj.itemSyncState.dirtyCount = 1
       mockListItemIds.mockResolvedValue(['item-1'])
-      mockGetLastManifestSyncTime.mockResolvedValue(0)
-      depsObj.itemSyncState.trackedItems.mockReturnValue([['item-1', 100]])
-      mockFetchManifest.mockResolvedValue({
-        manifest: [{ itemId: 'item-1' }],
-      })
+      mockFetchManifest.mockResolvedValue({ manifest: [{ itemId: 'item-2', version: 1 }] })
+      mockFetchSnapshotsByIds.mockResolvedValue({ items: [], deferred: ['item-2'] })
 
       await sync(manifestSyncManager)
 
-      expect(depsObj.snapshotSchedule.requestNow).toHaveBeenCalledExactlyOnceWith()
-      expect(depsObj.snapshotPusher.pushDue).toHaveBeenCalledTimes(1)
-      // Otherwise the manifest misses the flushed items and they are pushed a second time
-      expect(depsObj.snapshotPusher.pushDue.mock.invocationCallOrder[0])
-        .toBeLessThan(mockFetchManifest.mock.invocationCallOrder[0])
+      const { requestNow } = depsObj.snapshotSchedule
+      const { awaitSnapshots } = depsObj.itemSyncState
+      expect(requestNow).toHaveBeenCalledExactlyOnceWith()
+      expect(awaitSnapshots).toHaveBeenCalledExactlyOnceWith(['item-2'])
+      expect(mockFetchSnapshotsByIds).toHaveBeenCalledBefore(requestNow)
+      expect(awaitSnapshots).toHaveBeenCalledBefore(requestNow)
     })
 
     // Otherwise every manifest sync of an account at its quota sends one more batch to be refused
-    it('leaves a quota deferral in place, so its pre-upload has nothing due', async () => {
+    it('leaves a quota deferral in place, so nothing is due until it ends', async () => {
       depsObj.itemSyncState.dirtyCount = 1
       const schedule = new SnapshotSchedule({ state: depsObj.itemSyncState, session: depsObj.session })
       depsObj.session.outboundQuota.defer()
-      let dueAtUpload: boolean | undefined
-      depsObj.snapshotPusher.pushDue.mockImplementation(async () => {
-        dueAtUpload = schedule.isDue()
-        return { persisted: 0, total: 0, success: true }
-      })
       mockFetchManifest.mockResolvedValue({ manifest: [] })
 
       await sync(createManager({ ...depsObj, snapshotSchedule: schedule } as any))
 
-      expect(depsObj.snapshotPusher.pushDue).toHaveBeenCalledTimes(1)
-      expect(dueAtUpload).toBe(false)
+      expect(schedule.isDue()).toBe(false)
+      expect(schedule.nextDueAt).toBeGreaterThan(Date.now())
     })
 
-    it('uploads nothing when no item is dirty', async () => {
+    it('makes nothing due when no item is dirty, or a later edit\'s snapshot would go up at once', async () => {
       mockListItemIds.mockResolvedValue(['item-1'])
       mockFetchManifest.mockResolvedValue({ manifest: [] })
 
       await sync(manifestSyncManager)
 
-      expect(depsObj.snapshotPusher.pushDue).not.toHaveBeenCalled()
+      expect(depsObj.snapshotSchedule.requestNow).not.toHaveBeenCalled()
     })
 
-    it('continues gracefully if uploading pending snapshots throws', async () => {
-      const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    it('makes nothing due when the manifest can\'t be fetched', async () => {
       depsObj.itemSyncState.dirtyCount = 1
-      depsObj.snapshotPusher.pushDue.mockRejectedValue(new Error('Flush failed'))
-
-      mockListItemIds.mockResolvedValue(['item-1'])
-      mockGetLastManifestSyncTime.mockResolvedValue(0)
-      depsObj.itemSyncState.trackedItems.mockReturnValue([['item-1', 100]])
-      mockFetchManifest.mockResolvedValue({
-        manifest: [{ itemId: 'item-1' }],
-      })
-
-      await expect(sync(manifestSyncManager)).resolves.toMatchObject({ added: [], success: true })
-      expect(warnSpy).toHaveBeenCalledWith(
-        expect.stringContaining('Failed to flush pending snapshots before sync'),
-        expect.any(Error)
-      )
-      warnSpy.mockRestore()
-    })
-
-    it('fails when the upload before the manifest fails as a whole', async () => {
-      depsObj.itemSyncState.dirtyCount = 1
-      depsObj.snapshotPusher.pushDue.mockRejectedValue(new TypeError('Failed to fetch'))
-      mockListItemIds.mockResolvedValue(['item-1'])
-      mockGetLastManifestSyncTime.mockResolvedValue(0)
+      mockFetchManifest.mockRejectedValue(new TypeError('Failed to fetch'))
 
       await expect(sync(manifestSyncManager)).rejects.toThrow('Failed to fetch')
-      expect(mockFetchManifest).not.toHaveBeenCalled()
+
+      expect(depsObj.snapshotSchedule.requestNow).not.toHaveBeenCalled()
     })
 
     it('skips fetching when the server version matches the local base version', async () => {

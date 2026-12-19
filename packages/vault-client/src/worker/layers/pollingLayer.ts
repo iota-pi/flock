@@ -54,7 +54,6 @@ export function buildPollingLayer(context: LayerContext, deps: PollingLayerDeps)
     docStore,
     indexManager,
     snapshotSchedule,
-    snapshotPusher,
     keys,
     recoveryManager,
     apiClient,
