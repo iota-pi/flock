@@ -9,7 +9,7 @@ import { LogCursorStore } from '../stores/LogCursorStore'
 import { SyncLogPuller } from '../SyncLogPuller'
 import { isIndexDocument } from '../utils/automerge'
 import type { LayerContext } from './layerContext'
-import { createServerHeadsAdvancer, type StorageLayer } from './storageLayer'
+import type { StorageLayer } from './storageLayer'
 
 export interface InboundLayerDeps extends Pick<
   StorageLayer,
@@ -58,7 +58,6 @@ export function buildInboundLayer(context: LayerContext, deps: InboundLayerDeps)
     onRepeatedHydrationError: (itemId, _error, serverVersion) => (
       recoveryManager.quarantine(itemId, 'unknown', { code: 'hydrationFailed' }, { serverVersion })
     ),
-    onItemSnapshotHydrated: createServerHeadsAdvancer({ docStore, itemSyncState }),
     onItemsSettled: itemIds => recoveryManager.resolveQuarantines(itemIds, isServerCopyQuarantine),
     onLocalChangesFound: itemId => signals.raise.unsentChanges(itemId),
   })

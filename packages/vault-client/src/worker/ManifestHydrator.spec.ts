@@ -31,7 +31,6 @@ describe('ManifestHydrator', () => {
   let mockSnapshotSchedule: any
   let storeItemsSpy: any
   let onDecryptionFailureSpy: any
-  let onItemSnapshotHydratedSpy: any
   let onItemsSettledSpy: any
 
   beforeEach(() => {
@@ -44,20 +43,20 @@ describe('ManifestHydrator', () => {
     mockDocStore = {
       hydrateAutomergeDocumentBinary: vi.fn(),
       flushToStorage: vi.fn().mockResolvedValue(undefined),
+      readLoadedDoc: vi.fn(),
     }
     mockIndexManager = {
       addItemIds: vi.fn().mockResolvedValue(undefined),
       removeItemIds: vi.fn().mockResolvedValue(undefined),
     }
     mockItemSyncState = {
-      importBaseVersions: vi.fn().mockResolvedValue(undefined),
+      recordMerged: vi.fn().mockResolvedValue(undefined),
     }
     mockSnapshotSchedule = {
       markItemDirty: vi.fn(),
     }
     storeItemsSpy = vi.fn().mockResolvedValue(undefined)
     onDecryptionFailureSpy = vi.fn()
-    onItemSnapshotHydratedSpy = vi.fn()
     onItemsSettledSpy = vi.fn()
 
     hydrator = new ManifestHydrator({
@@ -71,7 +70,6 @@ describe('ManifestHydrator', () => {
       storeItems: storeItemsSpy,
       session: { isShutdown: false },
       onDecryptionFailure: onDecryptionFailureSpy,
-      onItemSnapshotHydrated: onItemSnapshotHydratedSpy,
       onItemsSettled: onItemsSettledSpy,
     })
   })
@@ -164,11 +162,10 @@ describe('ManifestHydrator', () => {
         status: 'success',
         itemId: 'item-binary',
         hydratedId: 'item-binary',
-        versionUpdate: ['item-binary', 1],
-        serverHeads: ['head-1'],
+        merged: { itemId: 'item-binary', version: 1, heads: ['head-1'] },
       })
-      // Reported once the batch's docs are stored
-      expect(onItemSnapshotHydratedSpy).not.toHaveBeenCalled()
+      // Recorded once the batch's docs are stored
+      expect(mockItemSyncState.recordMerged).not.toHaveBeenCalled()
     })
 
     it('returns no server heads when incomingHeads is missing', async () => {
@@ -191,9 +188,9 @@ describe('ManifestHydrator', () => {
         status: 'success',
         itemId: 'item-no-heads',
         hydratedId: 'item-no-heads',
-        versionUpdate: ['item-no-heads', 1],
+        merged: { itemId: 'item-no-heads', version: 1 },
       })
-      expect(onItemSnapshotHydratedSpy).not.toHaveBeenCalled()
+      expect(mockItemSyncState.recordMerged).not.toHaveBeenCalled()
     })
 
     it('returns structured success with markDirty when Automerge document has local changes', async () => {
@@ -218,8 +215,7 @@ describe('ManifestHydrator', () => {
         status: 'success',
         itemId: 'item-binary-changes',
         hydratedId: 'item-binary-changes',
-        versionUpdate: ['item-binary-changes', 3],
-        serverHeads: ['head-1'],
+        merged: { itemId: 'item-binary-changes', version: 3, heads: ['head-1'] },
       })
       expect(mockSnapshotSchedule.markItemDirty).toHaveBeenCalledWith('item-binary-changes', 2000)
     })
@@ -240,7 +236,7 @@ describe('ManifestHydrator', () => {
         status: 'success',
         itemId: 'item-deleted-meta',
         snapshot: { id: 'item-deleted-meta', deleted: true },
-        versionUpdate: ['item-deleted-meta', 5],
+        merged: { itemId: 'item-deleted-meta', version: 5 },
       })
       expect(mockDecryptBytes).not.toHaveBeenCalled()
       expect(mockDecryptObject).not.toHaveBeenCalled()
@@ -319,7 +315,7 @@ describe('ManifestHydrator', () => {
         status: 'success',
         itemId: 'item-legacy',
         legacySnapshot: { id: 'item-legacy', type: 'person', name: 'Alice' },
-        versionUpdate: ['item-legacy', 4],
+        merged: { itemId: 'item-legacy', version: 4 },
       })
     })
 
@@ -436,7 +432,7 @@ describe('ManifestHydrator', () => {
         new Set(['item-legacy' as ItemId]),
       )
 
-      expect(result).toEqual({ status: 'success', itemId: 'item-legacy', versionUpdate: ['item-legacy', 4] })
+      expect(result).toEqual({ status: 'success', itemId: 'item-legacy', merged: { itemId: 'item-legacy', version: 4 } })
       expect(mockIndexManager.removeItemIds).toHaveBeenCalledWith(['item-legacy'])
       expect(mockSnapshotSchedule.markItemDirty).toHaveBeenCalledWith('item-legacy', expect.any(Number))
     })
@@ -464,7 +460,7 @@ describe('ManifestHydrator', () => {
         [{ id: 'item-1', deleted: true }],
         { markDirty: false },
       )
-      expect(mockItemSyncState.importBaseVersions).toHaveBeenCalledWith([['item-1', 1]])
+      expect(mockItemSyncState.recordMerged).toHaveBeenCalledWith([{ itemId: 'item-1', version: 1 }])
     })
 
     describe('storing hydrated docs (rule 1)', () => {
@@ -489,7 +485,7 @@ describe('ManifestHydrator', () => {
         const order: string[] = []
         mockDocStore.flushToStorage.mockImplementation(async () => { order.push('flush') })
         mockIndexManager.addItemIds.mockImplementation(async () => { order.push('index') })
-        mockItemSyncState.importBaseVersions.mockImplementation(async () => { order.push('versions') })
+        mockItemSyncState.recordMerged.mockImplementation(async () => { order.push('versions') })
 
         const result = await hydrator.fetchAndHydrateRemoteItems(params())
 
@@ -509,7 +505,7 @@ describe('ManifestHydrator', () => {
         await expect(hydrator.fetchAndHydrateRemoteItems(params())).rejects.toThrow('store failed')
 
         expect(mockIndexManager.addItemIds).toHaveBeenCalledWith(['item-new', 'item-known'])
-        expect(mockItemSyncState.importBaseVersions).not.toHaveBeenCalled()
+        expect(mockItemSyncState.recordMerged).not.toHaveBeenCalled()
       })
 
       it('stores the other items before failing for a quarantine it can\'t record', async () => {
@@ -520,17 +516,22 @@ describe('ManifestHydrator', () => {
 
         expect(onDecryptionFailureSpy).toHaveBeenCalledTimes(1)
         expect(mockIndexManager.addItemIds).toHaveBeenCalledTimes(1)
-        expect(mockItemSyncState.importBaseVersions).toHaveBeenCalledTimes(1)
+        expect(mockItemSyncState.recordMerged).toHaveBeenCalledTimes(1)
       })
 
-      it('reports the snapshots\' server heads once the docs are stored', async () => {
+      it('records the snapshots\' heads and the docs that hold them, in one call', async () => {
+        const doc = { title: 'merged' }
+        mockDocStore.readLoadedDoc.mockReturnValue(doc)
         mockDocStore.hydrateAutomergeDocumentBinary.mockResolvedValue({ hasLocalChanges: false, incomingHeads: ['head-1'] })
 
         await hydrator.fetchAndHydrateRemoteItems(params())
 
-        expect(onItemSnapshotHydratedSpy.mock.calls).toEqual([['item-new', ['head-1']], ['item-known', ['head-1']]])
+        expect(mockItemSyncState.recordMerged.mock.calls).toEqual([[[
+          { itemId: 'item-new', version: 1, heads: ['head-1'], doc },
+          { itemId: 'item-known', version: 1, heads: ['head-1'], doc },
+        ]]])
         expect(mockDocStore.flushToStorage.mock.invocationCallOrder[0])
-          .toBeLessThan(onItemSnapshotHydratedSpy.mock.invocationCallOrder[0])
+          .toBeLessThan(mockItemSyncState.recordMerged.mock.invocationCallOrder[0])
       })
 
       it('records nothing, and fails the sync, when the docs can\'t be stored', async () => {
@@ -540,10 +541,9 @@ describe('ManifestHydrator', () => {
         const result = await hydrator.fetchAndHydrateRemoteItems(params())
 
         expect(result).toEqual({ added: [], unmerged: ['item-new', 'item-known'], hasFailures: true })
-        expect(onItemSnapshotHydratedSpy).not.toHaveBeenCalled()
         expect(onItemsSettledSpy).not.toHaveBeenCalled()
         expect(mockIndexManager.addItemIds).not.toHaveBeenCalled()
-        expect(mockItemSyncState.importBaseVersions).not.toHaveBeenCalled()
+        expect(mockItemSyncState.recordMerged).not.toHaveBeenCalled()
       })
     })
 
@@ -589,7 +589,7 @@ describe('ManifestHydrator', () => {
 
       expect(result.hasFailures).toBe(true)
       expect(onDecryptionFailureSpy).not.toHaveBeenCalled()
-      expect(mockItemSyncState.importBaseVersions).not.toHaveBeenCalled()
+      expect(mockItemSyncState.recordMerged).not.toHaveBeenCalled()
     })
 
     describe('an item that keeps failing with an error', () => {
@@ -780,7 +780,7 @@ describe('ManifestHydrator', () => {
           controller.abort()
         }
         await new Promise(resolve => setTimeout(resolve, 20))
-        return { status: 'success', itemId: 'item-0' as ItemId }
+        return { status: 'success', itemId: 'item-0' as ItemId, merged: { itemId: 'item-0' as ItemId, version: 1 } }
       })
 
       await expect(

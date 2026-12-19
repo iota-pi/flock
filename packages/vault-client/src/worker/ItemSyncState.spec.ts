@@ -83,52 +83,52 @@ describe('ItemSyncState', () => {
       }
     }
 
-    it('takes the snapshot\'s heads for an item with none', () => {
+    it('takes the snapshot\'s heads for an item with none', async () => {
       const state = createState()
       const { doc, other } = histories()
 
-      state.advanceServerHeads(ITEM_1, other, doc)
+      await state.recordMerged([{ itemId: ITEM_1, version: 1, heads: other, doc }])
 
       expect(state.getServerHeads(ITEM_1)).toEqual(other)
     })
 
-    it('never moves them back to a snapshot they are already past', () => {
+    it('never moves them back to a snapshot they are already past', async () => {
       const state = createState()
       const { doc, base, pushed } = histories()
       state.setServerHeads(ITEM_1, pushed)
 
-      state.advanceServerHeads(ITEM_1, base, doc)
+      await state.recordMerged([{ itemId: ITEM_1, version: 1, heads: base, doc }])
 
       expect(state.getServerHeads(ITEM_1)).toEqual(pushed)
     })
 
-    it('moves them to a snapshot past them', () => {
+    it('moves them to a snapshot past them', async () => {
       const state = createState()
       const { doc, base, pushed } = histories()
       state.setServerHeads(ITEM_1, base)
 
-      state.advanceServerHeads(ITEM_1, pushed, doc)
+      await state.recordMerged([{ itemId: ITEM_1, version: 1, heads: pushed, doc }])
 
       expect(state.getServerHeads(ITEM_1)).toEqual(pushed)
     })
 
-    it('takes the frontier of both when they have diverged, so a push sends nothing either holds', () => {
+    it('takes the frontier of both when they have diverged, so a push sends nothing either holds', async () => {
       const state = createState()
       const { doc, pushed, other } = histories()
       state.setServerHeads(ITEM_1, pushed)
 
-      state.advanceServerHeads(ITEM_1, other, doc)
+      await state.recordMerged([{ itemId: ITEM_1, version: 1, heads: other, doc }])
 
       expect(state.getServerHeads(ITEM_1).sort()).toEqual([...pushed, ...other].sort())
       expect(state.isCovered(ITEM_1, doc)).toBe(true)
     })
 
-    it('keeps its heads when there is no loaded doc to compare them in', () => {
+    it('keeps its heads when there is no loaded doc to compare them in', async () => {
       const state = createState()
       const { base, pushed } = histories()
       state.setServerHeads(ITEM_1, pushed)
 
-      state.advanceServerHeads(ITEM_1, base, undefined)
+      await state.recordMerged([{ itemId: ITEM_1, version: 1, heads: base }])
 
       expect(state.getServerHeads(ITEM_1)).toEqual(pushed)
     })
@@ -433,7 +433,7 @@ describe('ItemSyncState', () => {
       await state.save()
       expect(await storedRecord(ITEM_1)).toEqual({ itemId: ITEM_1, serverHeads: ['a'], awaitingSnapshot: expect.any(Number) })
 
-      await state.importBaseVersions([[ITEM_1, 1]])
+      await state.recordMerged([{ itemId: ITEM_1, version: 1 }])
       expect(await storedRecord(ITEM_1)).toEqual({ itemId: ITEM_1, serverHeads: ['a'], baseVersion: 1 })
     })
 
@@ -448,15 +448,68 @@ describe('ItemSyncState', () => {
       expect(state.isAwaitingSnapshot(ITEM_1)).toBe(false)
     })
 
-    it('imports base versions and saves them, logging a failure', async () => {
+    it('records base versions and saves them, logging a failure', async () => {
       const state = createState()
       vi.spyOn(db, 'update').mockRejectedValueOnce(new Error('quota'))
 
-      await expect(state.importBaseVersions([[ITEM_1, 3]])).resolves.toBeUndefined()
-      await state.importBaseVersions([[ITEM_2, 4]])
+      await expect(state.recordMerged([{ itemId: ITEM_1, version: 3 }])).resolves.toBeUndefined()
+      await state.recordMerged([{ itemId: ITEM_2, version: 4 }])
 
       expect(state.listBaseVersions()).toEqual(new Map([[ITEM_1, 3], [ITEM_2, 4]]))
       expect(await stored()).toEqual([{ itemId: ITEM_1, baseVersion: 3 }, { itemId: ITEM_2, baseVersion: 4 }])
+    })
+  })
+
+  describe('recording merged snapshots', () => {
+    /** An item that waits for the server's snapshot, with a pulled change no snapshot has confirmed */
+    async function waitingItem() {
+      const state = createState(() => 100)
+      await state.resetBaseVersion(ITEM_1)
+      state.recordPulledChange(ITEM_1)
+      await state.save()
+      return state
+    }
+
+    it('writes the heads, version, confirmed pull and end of the wait in one transaction', async () => {
+      const state = await waitingItem()
+      const update = vi.spyOn(db, 'update')
+
+      await state.recordMerged([
+        { itemId: ITEM_1, version: 3, heads: ['a'], isPullConfirmed: true },
+        { itemId: ITEM_2, version: 1 },
+      ])
+
+      expect(update).toHaveBeenCalledTimes(1)
+      expect(await stored()).toEqual([
+        { itemId: ITEM_1, serverHeads: ['a'], baseVersion: 3 },
+        { itemId: ITEM_2, baseVersion: 1 },
+      ])
+      expect(state.isAwaitingSnapshot(ITEM_1)).toBe(false)
+      expect(state.listUnconfirmedPulls().size).toBe(0)
+    })
+
+    it('keeps a pull the snapshot doesn\'t confirm', async () => {
+      const state = await waitingItem()
+
+      await state.recordMerged([{ itemId: ITEM_1, version: 3 }])
+
+      expect(await stored()).toEqual([{ itemId: ITEM_1, baseVersion: 3, pulledAt: 100 }])
+    })
+
+    it('changes nothing in storage and goes on waiting when the write fails', async () => {
+      const state = await waitingItem()
+      const before = await stored()
+      vi.spyOn(db, 'update').mockRejectedValueOnce(new Error('quota'))
+
+      await state.recordMerged([{ itemId: ITEM_1, version: 3, heads: ['a'] }])
+
+      expect(await stored()).toEqual(before)
+      expect(state.isAwaitingSnapshot(ITEM_1)).toBe(true)
+      // The next save writes the rest, and only merging the snapshot again ends the wait
+      await state.save()
+      expect(await storedRecord(ITEM_1)).toMatchObject({ baseVersion: 3, serverHeads: ['a'], awaitingSnapshot: expect.any(Number) })
+      await state.recordMerged([{ itemId: ITEM_1, version: 3, heads: ['a'] }])
+      expect(await storedRecord(ITEM_1)).not.toHaveProperty('awaitingSnapshot')
     })
   })
 
@@ -478,7 +531,7 @@ describe('ItemSyncState', () => {
 
     it('keep their base versions and local copies when a manifest sync marks them', async () => {
       const state = createState()
-      await state.importBaseVersions([[ITEM_1, 3]])
+      await state.recordMerged([{ itemId: ITEM_1, version: 3 }])
 
       await state.awaitSnapshots([ITEM_1, ITEM_2])
 
@@ -513,7 +566,7 @@ describe('ItemSyncState', () => {
       await state.resetBaseVersion(ITEM_2)
       state.markDirty(ITEM_1)
 
-      await state.importBaseVersions([[ITEM_1, 3], [ITEM_2, 1]])
+      await state.recordMerged([{ itemId: ITEM_1, version: 3 }, { itemId: ITEM_2, version: 1 }])
 
       expect(state.listAwaitingSnapshot()).toEqual([])
       expect(state.listDirty()).toEqual([ITEM_1])
@@ -537,7 +590,7 @@ describe('ItemSyncState', () => {
       await newer.load()
       await newer.resetBaseVersion(ITEM_1)
 
-      await frozen.importBaseVersions([[ITEM_1, 3]])
+      await frozen.recordMerged([{ itemId: ITEM_1, version: 3 }])
 
       const later = createState()
       await later.load()

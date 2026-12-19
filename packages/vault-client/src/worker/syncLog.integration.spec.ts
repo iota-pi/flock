@@ -410,14 +410,14 @@ describe('sync log', () => {
       await a.poll()
       const version = server.items.get(itemId)!.version
       const state = a.services.itemSyncState
-      const importBaseVersions = state.importBaseVersions.bind(state)
-      const spy = vi.spyOn(state, 'importBaseVersions').mockImplementation(async updates => {
-        await importBaseVersions(updates)
+      const recordMerged = state.recordMerged.bind(state)
+      const spy = vi.spyOn(state, 'recordMerged').mockImplementation(async merged => {
+        await recordMerged(merged)
         fence(a.name)
       })
 
       await a.manifestSync()
-      expect(spy).toHaveBeenCalledWith([[itemId, version]])
+      expect(spy).toHaveBeenCalledWith([expect.objectContaining({ itemId, version })])
       await a.crash()
       await a.start()
 
