@@ -93,11 +93,6 @@ export interface PollContext {
   isOperational: boolean
   cadence: PollCadence
   snapshotDueAt: number | undefined
-  /**
-   * The device has caught up (`SyncLogPuller.isCaughtUp`). Until then a poll uploads no snapshots,
-   * so due ones don't bring polls forward: a poll that can't upload them would run again at once.
-   */
-  isCaughtUp: boolean
   /** When the poll's manifest phase next has work */
   manifestDueAt: number | undefined
   /** Returns [0, 1), for jitter and for picking intervals from a range */
@@ -134,10 +129,6 @@ function jitter(delayMs: number, ctx: PollContext): number {
 
 function dueDelay(dueAt: number | undefined, ctx: PollContext): number | undefined {
   return dueAt === undefined ? undefined : Math.max(0, dueAt - ctx.now)
-}
-
-function snapshotDueDelay(ctx: PollContext): number | undefined {
-  return ctx.isCaughtUp ? dueDelay(ctx.snapshotDueAt, ctx) : undefined
 }
 
 /** A flush to honour once polling starts, from the phase before it */
@@ -230,7 +221,7 @@ function onPollFinished(
   // A gap never counts as immediate: it waits its own delay, when that's sooner than the cadence
   const gapDelay = result === 'success' ? event.gapRepollDelay : undefined
   // Snapshot uploads and manifest syncs wait out failure backoff with everything else
-  const snapshotDelay = result === 'failure' ? undefined : snapshotDueDelay(ctx)
+  const snapshotDelay = result === 'failure' ? undefined : dueDelay(ctx.snapshotDueAt, ctx)
   const manifestDelay = result === 'failure' ? undefined : dueDelay(ctx.manifestDueAt, ctx)
   const regular = regularDelay(attempt, ctx)
   const isFirst = (delay: number | undefined, ...others: (number | undefined)[]): delay is number =>
@@ -300,9 +291,9 @@ export function transitionPoll(state: PollState, event: PollEvent, ctx: PollCont
 
     case 'snapshotDue': {
       const wait = movableWait(state, ctx)
-      const dueDelay = snapshotDueDelay(ctx)
-      if (!wait || dueDelay === undefined || ctx.now + dueDelay >= wait.until) return unchanged(state)
-      return waitFor(state, ctx, dueDelay, 'snapshot')
+      const delay = dueDelay(ctx.snapshotDueAt, ctx)
+      if (!wait || delay === undefined || ctx.now + delay >= wait.until) return unchanged(state)
+      return waitFor(state, ctx, delay, 'snapshot')
     }
 
     case 'flush': {
