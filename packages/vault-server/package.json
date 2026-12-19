@@ -14,18 +14,18 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
-    "@aws-sdk/client-dynamodb": "3.1185.0",
-    "@aws-sdk/lib-dynamodb": "3.1185.0",
-    "@trpc/server": "^11.36.5",
+    "@aws-sdk/client-dynamodb": "3.1189.0",
+    "@aws-sdk/lib-dynamodb": "3.1189.0",
+    "@trpc/server": "^11.36.14",
     "@vault/shared": "workspace:*",
     "zod": "^4.6.7"
   },
   "peerDependencies": {
-    "fastify": "^5.12.8"
+    "fastify": "^5.12.9"
   },
   "devDependencies": {
-    "@types/node": "^26.6.11",
-    "fastify": "^5.12.8",
+    "@types/node": "^26.6.12",
+    "fastify": "^5.12.9",
     "typescript": "^6.0.3",
     "vitest": "^5.1.2"
   }
