@@ -19,7 +19,7 @@
   },
   "dependencies": {
     "@automerge/automerge": "^3.5.0",
-    "@automerge/automerge-repo": "2.6.0-alpha.3",
+    "@automerge/automerge-repo": "2.6.0-subduction.49",
     "@trpc/client": "^11.36.5",
     "@trpc/server": "^11.36.5",
     "@vault/shared": "workspace:*",
