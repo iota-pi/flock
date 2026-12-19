@@ -1,7 +1,7 @@
 
 import type { VaultDoc } from '../shared/types'
 import type { AutomergeDocStore, AutomergeIndexManager } from './docStore'
-import type { ItemSyncState } from './ItemSyncState'
+import type { ItemSyncState, MergedSnapshot } from './ItemSyncState'
 import type { SnapshotSchedule } from './SnapshotSchedule'
 import type { CryptoResult } from '../keys/crypto'
 import type { KeyProvider } from '../keys/Keyring'
@@ -31,9 +31,8 @@ export type HydrateItemResult =
     snapshot?: VaultDoc
     /** Content decoded from a legacy format, which has to be uploaded as a snapshot */
     legacySnapshot?: VaultDoc
-    versionUpdate?: [ItemId, number]
-    /** The heads of the snapshot that merged, which the server has, reported once the doc is stored */
-    serverHeads?: string[]
+    /** What to record once the doc is stored */
+    merged: Pick<MergedSnapshot, 'itemId' | 'version' | 'heads'>
   }
   | {
     status: 'decryption_failure'
@@ -76,7 +75,7 @@ export interface ManifestHydratorDeps {
   apiClient: SyncApiClient
   docStore: AutomergeDocStore
   indexManager: Pick<AutomergeIndexManager, 'listItemIds' | 'listTombstoneIds' | 'addItemIds' | 'removeItemIds'>
-  itemSyncState: Pick<ItemSyncState, 'importBaseVersions'>
+  itemSyncState: Pick<ItemSyncState, 'recordMerged'>
   snapshotSchedule: Pick<SnapshotSchedule, 'markItemDirty'>
   keys: KeyProvider
   storeItems: (items: VaultDoc[], options?: StoreItemsOptions) => Promise<void>
@@ -85,11 +84,9 @@ export interface ManifestHydratorDeps {
    * of the batch is stored; a failure fails the fetch, so the poll fails and the item is fetched again.
    */
   onDecryptionFailure?: (itemId: ItemId, error: unknown, serverVersion?: number) => Promise<void>
-  /** Called with a merged snapshot's heads once the doc is stored, so the server heads never get ahead of storage */
-  onItemSnapshotHydrated?: (itemId: ItemId, heads: string[]) => void
   /**
    * Called with the items whose server copy merged and is stored (or is deleted), to clear the
-   * quarantines a fetch of that copy resolves. Awaited before their base versions are recorded, and a
+   * quarantines a fetch of that copy resolves. Awaited before they're recorded as merged, and a
    * failure fails the fetch, so the items are fetched, and their quarantines cleared, again.
    */
   onItemsSettled?: (itemIds: ItemId[]) => Promise<void>
@@ -206,8 +203,7 @@ export class ManifestHydrator {
     const snapshots: VaultDoc[] = []
     const legacySnapshots: VaultDoc[] = []
     const hydratedIds: ItemId[] = []
-    const versionUpdates: [ItemId, number][] = []
-    const serverHeads: Array<[ItemId, string[]]> = []
+    const merged: Array<Pick<MergedSnapshot, 'itemId' | 'version' | 'heads'>> = []
     /** The items whose server copy merged, or is deleted */
     const settled: ItemId[] = []
     const undecryptable: ItemId[] = []
@@ -244,12 +240,7 @@ export class ManifestHydrator {
           if (result.legacySnapshot) {
             legacySnapshots.push(result.legacySnapshot)
           }
-          if (result.versionUpdate) {
-            versionUpdates.push(result.versionUpdate)
-          }
-          if (result.serverHeads) {
-            serverHeads.push([result.itemId, result.serverHeads])
-          }
+          merged.push(result.merged)
           break
         case 'decryption_failure':
           hasHydrationFailures = true
@@ -306,11 +297,7 @@ export class ManifestHydrator {
     // The docs must be in storage before the index lists them, their base versions say this device
     // has the snapshot, or their server heads move. Otherwise a crash before the Repo's throttled save
     // leaves an item whose snapshot is never fetched again (rule 1), or heads whose changes it lacks.
-    const changedIds = [...new Set<ItemId>([
-      ...hydratedIds,
-      ...versionUpdates.map(([itemId]) => itemId),
-      ...serverHeads.map(([itemId]) => itemId),
-    ])]
+    const changedIds = [...new Set(merged.map(({ itemId }) => itemId))]
     try {
       await this.deps.docStore.flushToStorage(changedIds)
     } catch (error) {
@@ -319,26 +306,19 @@ export class ManifestHydrator {
       return { added: [], unmerged: difference(params.missingIds, undecryptable), hasFailures: true }
     }
 
-    for (const [itemId, heads] of serverHeads) {
-      try {
-        this.deps.onItemSnapshotHydrated?.(itemId, heads)
-      } catch (error) {
-        // Best-effort: the doc is already stored, so a failed notification mustn't fail the sync
-        log.warn(`Couldn't record the server heads of ${itemId}`, error)
-      }
-    }
-
     if (hydratedIds.length > 0) {
       await this.deps.indexManager.addItemIds(hydratedIds)
     }
 
-    // Before the base versions, which would stop manifest sync fetching the items again if this fails
+    // Before recording the base versions, which would stop manifest sync fetching the items again if this fails
     if (settled.length > 0) {
       await this.deps.onItemsSettled?.(settled)
     }
 
-    if (versionUpdates.length > 0) {
-      await this.deps.itemSyncState.importBaseVersions(versionUpdates)
+    if (merged.length > 0) {
+      await this.deps.itemSyncState.recordMerged(
+        merged.map(snapshot => ({ ...snapshot, doc: this.deps.docStore.readLoadedDoc(snapshot.itemId) })),
+      )
     }
 
     await runInOrder(failureReports)
@@ -364,7 +344,7 @@ export class ManifestHydrator {
           status: 'success',
           itemId,
           snapshot: { id: item.item, deleted: true },
-          versionUpdate: [itemId, serverVersion],
+          merged: { itemId, version: serverVersion },
         }
       }
 
@@ -448,8 +428,7 @@ export class ManifestHydrator {
       status: 'success',
       itemId,
       hydratedId: isDeleted ? undefined : itemId,
-      versionUpdate: [itemId, serverVersion],
-      ...(hydrationResult?.incomingHeads && { serverHeads: hydrationResult.incomingHeads }),
+      merged: { itemId, version: serverVersion, heads: hydrationResult?.incomingHeads },
     }
   }
 
@@ -483,14 +462,14 @@ export class ManifestHydrator {
       return {
         status: 'success',
         itemId,
-        versionUpdate: [snapshotId, serverVersion],
+        merged: { itemId: snapshotId, version: serverVersion },
       }
     }
     return {
       status: 'success',
       itemId,
       legacySnapshot: snapshot as VaultDoc,
-      versionUpdate: [snapshotId, serverVersion],
+      merged: { itemId: snapshotId, version: serverVersion },
     }
   }
 

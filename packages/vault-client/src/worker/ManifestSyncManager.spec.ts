@@ -107,6 +107,7 @@ describe('ManifestSyncManager', () => {
     const mockDocStore = {
       hydrateAutomergeDocumentBinary: mockHydrateAutomergeDocumentBinary,
       flushToStorage: vi.fn().mockResolvedValue(undefined),
+      readLoadedDoc: vi.fn(),
       getAutomergeItem: vi.fn().mockResolvedValue({ deleted: true }),
     } as any
 
@@ -152,7 +153,7 @@ describe('ManifestSyncManager', () => {
         listBaseVersions: vi.fn().mockImplementation(() => new Map(
           ((trackedItems() ?? []) as Array<[ItemId, number]>).map(([id]) => [id, 1]),
         )),
-        importBaseVersions: vi.fn().mockResolvedValue(undefined),
+        recordMerged: vi.fn().mockResolvedValue(undefined),
         listUnconfirmedPulls: vi.fn().mockReturnValue(new Map()),
         confirmPulledChanges: vi.fn().mockResolvedValue(undefined),
         isDirty: vi.fn().mockReturnValue(false),
@@ -502,7 +503,7 @@ describe('ManifestSyncManager', () => {
       await new ManifestHydrator(depsObj as any).fetchSnapshots(['item-1' as ItemId])
 
       expect(mockHydrateAutomergeDocumentBinary).toHaveBeenCalledWith('item-1', new Uint8Array([1, 2, 3]), { knownToExist: true })
-      expect(depsObj.itemSyncState.importBaseVersions).toHaveBeenCalledWith([['item-1', 3]])
+      expect(depsObj.itemSyncState.recordMerged).toHaveBeenCalledWith([{ itemId: 'item-1', version: 3, heads: ['head'] }])
     })
   })
 
@@ -895,7 +896,7 @@ describe('ManifestSyncManager', () => {
 
       expect(mockUpdateLastManifestSyncTime).not.toHaveBeenCalled()
       expect(mockAddItemIds).not.toHaveBeenCalled()
-      expect(depsObj.itemSyncState.importBaseVersions).not.toHaveBeenCalled()
+      expect(depsObj.itemSyncState.recordMerged).not.toHaveBeenCalled()
       expect(result).toMatchObject({ added: [], success: false })
       expect(warnSpy).toHaveBeenCalledWith(
         expect.stringContaining('Some batches or items failed to sync; lastManifestSyncTime not updated')
@@ -941,7 +942,7 @@ describe('ManifestSyncManager', () => {
         3,
       )
       // The version MUST NOT be recorded, which would stop the item being fetched again
-      expect(depsObj.itemSyncState.importBaseVersions).not.toHaveBeenCalled()
+      expect(depsObj.itemSyncState.recordMerged).not.toHaveBeenCalled()
       // Hydration failure prevents updating lastManifestSyncTime
       expect(mockUpdateLastManifestSyncTime).not.toHaveBeenCalled()
       expect(result).toMatchObject({ added: [], success: false })
@@ -1200,12 +1201,11 @@ describe('ManifestSyncManager', () => {
       cipher: new TextEncoder().encode(JSON.stringify(heads)),
       kver: '1',
     }) as any
-    let onSnapshotCovered: ReturnType<typeof vi.fn>
 
     beforeEach(() => {
-      onSnapshotCovered = vi.fn()
       depsObj.docStore.findHandle = vi.fn().mockResolvedValue({ isReady: () => true, doc: () => localDoc })
-      manifestSyncManager = createManager({ ...depsObj, onSnapshotCovered } as any)
+      depsObj.docStore.readLoadedDoc.mockReturnValue(localDoc)
+      manifestSyncManager = createManager(depsObj as any)
       mockListItemIds.mockResolvedValue(['item-1'])
       depsObj.itemSyncState.trackedItems.mockReturnValue([['item-1', 100]])
       mockFetchSnapshotsByIds.mockResolvedValue({ items: [] })
@@ -1222,8 +1222,12 @@ describe('ManifestSyncManager', () => {
       expect(result).toMatchObject({ added: [], success: true })
       expect(mockFetchSnapshotsByIds).not.toHaveBeenCalled()
       expect(mockDecryptBytes).toHaveBeenCalledWith(expect.anything(), 'item-1', 'heads')
-      expect(depsObj.itemSyncState.importBaseVersions).toHaveBeenCalledWith([['item-1', 3]])
-      expect(onSnapshotCovered).toHaveBeenCalledWith('item-1', heads)
+      expect(depsObj.docStore.flushToStorage).toHaveBeenCalledWith(['item-1'])
+      expect(depsObj.docStore.flushToStorage.mock.invocationCallOrder[0])
+        .toBeLessThan(depsObj.itemSyncState.recordMerged.mock.invocationCallOrder[0])
+      expect(depsObj.itemSyncState.recordMerged).toHaveBeenCalledWith([
+        { itemId: 'item-1', version: 3, heads, doc: localDoc, isPullConfirmed: false },
+      ])
     })
 
     it('fetches the snapshot when the local doc lacks its heads', async () => {
@@ -1235,7 +1239,7 @@ describe('ManifestSyncManager', () => {
       await sync(manifestSyncManager)
 
       expect(mockFetchSnapshotsByIds).toHaveBeenCalled()
-      expect(onSnapshotCovered).not.toHaveBeenCalled()
+      expect(depsObj.itemSyncState.recordMerged).not.toHaveBeenCalled()
     })
 
     it('fetches the snapshot when its heads fail to decrypt', async () => {
@@ -1290,6 +1294,26 @@ describe('ManifestSyncManager', () => {
         await sync(manifestSyncManager)
 
         expect(depsObj.snapshotSchedule.markItemDirty.mock.calls.length > 0).toBe(isQueued)
+      })
+
+      it.each([
+        ['with a newer snapshot that holds them, in the same call', 1],
+        ['on their own, when the snapshot isn\'t newer', 3],
+      ])('confirms them %s', async (_, baseVersion) => {
+        const heads = Automerge.getHeads(localDoc)
+        depsObj.itemSyncState.listBaseVersions.mockReturnValue(new Map([['item-1', baseVersion]]))
+        depsObj.itemSyncState.listUnconfirmedPulls.mockReturnValue(new Map([['item-1', Date.now()]]))
+        mockFetchManifest.mockResolvedValue({
+          manifest: [{ itemId: 'item-1', version: 3, heads: headsPayload(heads) }],
+        })
+
+        await sync(manifestSyncManager)
+
+        const isNewer = baseVersion < 3
+        expect(depsObj.itemSyncState.recordMerged.mock.calls).toEqual(isNewer
+          ? [[[{ itemId: 'item-1', version: 3, heads, doc: localDoc, isPullConfirmed: true }]]]
+          : [])
+        expect(depsObj.itemSyncState.confirmPulledChanges).toHaveBeenCalledWith(isNewer ? [] : ['item-1'])
       })
 
       it('forgets the record once the manifest shows the item deleted', async () => {
@@ -1464,9 +1488,9 @@ describe('ManifestSyncManager', () => {
       await sync(manifestSyncManager)
 
       // Only item-server's version is recorded, never item-offline's
-      expect(depsObj.itemSyncState.importBaseVersions).toHaveBeenCalledTimes(1)
-      expect(depsObj.itemSyncState.importBaseVersions).toHaveBeenCalledWith([
-        ['item-server', 1],
+      expect(depsObj.itemSyncState.recordMerged).toHaveBeenCalledTimes(1)
+      expect(depsObj.itemSyncState.recordMerged).toHaveBeenCalledWith([
+        { itemId: 'item-server', version: 1 },
       ])
     })
 
@@ -1522,8 +1546,8 @@ describe('ManifestSyncManager', () => {
       const result = await sync(manifestSyncManager)
 
       expect(depsObj.snapshotSchedule.markItemDirty).not.toHaveBeenCalled()
-      expect(depsObj.itemSyncState.importBaseVersions).toHaveBeenCalledWith([
-        ['item-clean', 2],
+      expect(depsObj.itemSyncState.recordMerged).toHaveBeenCalledWith([
+        { itemId: 'item-clean', version: 2, heads: ['remote-head-1'] },
       ])
       expect(result).toMatchObject({ added: ['item-clean'], success: true })
     })
@@ -1566,10 +1590,10 @@ describe('ManifestSyncManager', () => {
       }, { signal: expect.any(AbortSignal) })
 
       // Versions for tombstones are recorded so future syncs don't record them again
-      expect(depsObj.itemSyncState.importBaseVersions).toHaveBeenCalledWith(
+      expect(depsObj.itemSyncState.recordMerged).toHaveBeenCalledWith(
         expect.arrayContaining([
-          ['item-tombstone-1', 1],
-          ['item-tombstone-2', 1],
+          { itemId: 'item-tombstone-1', version: 1 },
+          { itemId: 'item-tombstone-2', version: 1 },
         ])
       )
 
@@ -1607,8 +1631,8 @@ describe('ManifestSyncManager', () => {
       expect(depsObj.snapshotSchedule.deleteDirtyItem).toHaveBeenCalledWith('item-local')
 
       // Must record the server's version
-      expect(depsObj.itemSyncState.importBaseVersions).toHaveBeenCalledWith([
-        ['item-local', 1],
+      expect(depsObj.itemSyncState.recordMerged).toHaveBeenCalledWith([
+        { itemId: 'item-local', version: 1 },
       ])
 
       expect(result).toMatchObject({ added: [], success: true })
@@ -1802,8 +1826,8 @@ describe('ManifestSyncManager', () => {
           { markDirty: false },
         )
         expect(depsObj.snapshotSchedule.deleteDirtyItem).toHaveBeenCalledWith('item-tomb-1')
-        expect(depsObj.itemSyncState.importBaseVersions).toHaveBeenCalledWith([
-          ['item-tomb-1', 3],
+        expect(depsObj.itemSyncState.recordMerged).toHaveBeenCalledWith([
+          { itemId: 'item-tomb-1', version: 3 },
         ])
         expect(depsObj.snapshotSchedule.markItemDirty).toHaveBeenCalledWith('item-up-1', 2000)
         expect(depsObj.snapshotSchedule.markItemDirty).toHaveBeenCalledWith('item-up-2', 2000)

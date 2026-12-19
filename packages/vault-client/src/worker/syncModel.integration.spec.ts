@@ -212,13 +212,13 @@ describe('sync model', () => {
       const { setup, a, b, itemId } = await snapshotOnlyItem()
       // B catches up from the snapshot, and dies just after hydration records its version
       const state = b.services.itemSyncState
-      const importBaseVersions = state.importBaseVersions.bind(state)
-      const spy = vi.spyOn(state, 'importBaseVersions').mockImplementation(async updates => {
-        await importBaseVersions(updates)
+      const recordMerged = state.recordMerged.bind(state)
+      const spy = vi.spyOn(state, 'recordMerged').mockImplementation(async merged => {
+        await recordMerged(merged)
         fence(b.name)
       })
       await b.poll()
-      expect(spy).toHaveBeenCalledWith([[itemId, 1]])
+      expect(spy).toHaveBeenCalledWith([expect.objectContaining({ itemId, version: 1 })])
       await b.crash()
       await b.start()
       // The doc reached storage first
