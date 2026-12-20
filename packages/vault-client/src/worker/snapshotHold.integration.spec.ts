@@ -192,8 +192,12 @@ describe('holding a snapshot until the server\'s has merged', () => {
     it('uploads an item the server has no snapshot of, once a manifest shows that', async () => {
       const a = await startDevice('device-a')
       const itemId = await a.create('item-1', { title: 'only in the log' })
+      // So that the first poll can't upload one
+      server.isOverStorageQuota = true
       await a.poll()
       await a.restart()
+      server.isOverStorageQuota = false
+      expect(server.items.has(itemId)).toBe(false)
 
       await recover(a, itemId, recovery)
       await a.manifestSync()
@@ -365,8 +369,8 @@ describe('holding a snapshot until the server\'s has merged', () => {
     await a.services.orchestrator.shutdown()
   })
 
-  it('makes a held item\'s upload due soon after its snapshot merges', async () => {
-    const { a, itemId, restoreFetches } = await heldItem()
+  it('uploads a held item in the poll that merges its snapshot', async () => {
+    const { a, itemId, blob, version, restoreFetches } = await heldItem()
     await a.services.recoveryManager.unquarantine(itemId)
     await a.poll()
     expect(a.services.snapshotSchedule.nextDueAt).toBeUndefined()
@@ -374,7 +378,20 @@ describe('holding a snapshot until the server\'s has merged', () => {
 
     await a.manifestSync()
 
-    expect(a.services.snapshotSchedule.nextDueAt).toBeLessThanOrEqual(Date.now() + SYNC_TIMEOUTS.upstreamSnapshotDebounce)
+    expect(server.items.get(itemId)!.version).toBe(version + 1)
+    expect(await readFromServer(itemId)).toMatchObject({ title: 'second', blob })
+  })
+
+  // Uploading first would replace the only copy of the change with a snapshot that lacks it
+  it('merges a newer snapshot before replacing it, in one poll', async () => {
+    const { a, itemId, blob } = await itemWithServerOnlyChange()
+    const version = server.items.get(itemId)!.version
+
+    await a.manifestSync()
+
+    expect(server.items.get(itemId)!.version).toBe(version + 1)
+    expect(await readFromServer(itemId)).toMatchObject({ title: 'second', blob })
+    expect(a.services.itemSyncState.isDirty(itemId)).toBe(false)
   })
 
   describe('when a manifest sync can\'t merge a newer snapshot', () => {
@@ -399,6 +416,21 @@ describe('holding a snapshot until the server\'s has merged', () => {
       a.setOnline(true)
       return { a, itemId, version: server.items.get(itemId)!.version }
     }
+
+    it('uploads nothing while catch-up\'s manifest can\'t be fetched, keeping what is due for the poll that merges it', async () => {
+      const { a, itemId, version } = await itemEditedWhileAway()
+      a.services.snapshotSchedule.markItemDirty(itemId, 0)
+      const fetchManifest = vi.spyOn(server, 'fetchManifest').mockImplementation(() => { throw new TypeError('Failed to fetch') })
+
+      expect(await a.poll()).toBe('failure')
+      expect(server.items.get(itemId)!.version).toBe(version)
+      expect(a.services.snapshotSchedule.isDue()).toBe(true)
+
+      fetchManifest.mockRestore()
+      expect(await a.poll()).toBe('success')
+      expect(server.items.get(itemId)!.version).toBe(version + 1)
+      expect(await readFromServer(itemId)).toMatchObject({ mine: 'from A', theirs: 'from B' })
+    })
 
     it.each(ITEM_FAILURES.filter(failure => failure !== 'undecryptable'))(
       'keeps it through catch-up and later syncs (%s), then merges it and uploads both edits',

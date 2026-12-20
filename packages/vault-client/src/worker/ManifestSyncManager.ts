@@ -1,14 +1,12 @@
 import type { VaultDoc } from '../shared/types'
 import type { AutomergeDocStore, AutomergeIndexManager } from './docStore'
 import type { SnapshotSchedule } from './SnapshotSchedule'
-import type { SnapshotPusher } from './SnapshotPusher'
 import type { ItemId, ManifestEntry } from '@vault/shared'
 import type { SyncApiClient } from './SyncApiClient'
 import type { StoreItemsOptions } from './ItemOperations'
 import type { RecoveryManager } from './RecoveryManager'
 import type { SyncSessionState } from './SyncSessionState'
 import { checkAlive, isAbortError } from '../utils/abort'
-import { isRequestFailure } from '../utils/errorClassifier'
 import { SYNC_TIMEOUTS } from '../shared/syncConfig'
 import { calculateSyncDeltas, type QuarantinedItem, type SyncDeltas } from './calculateSyncDeltas'
 import type { ManifestHydrator } from './ManifestHydrator'
@@ -33,8 +31,6 @@ export interface ManifestSyncManagerDeps {
   indexManager: AutomergeIndexManager
   /** Queues items owing the server a snapshot, and makes the queued ones due */
   snapshotSchedule: Pick<SnapshotSchedule, 'requestNow' | 'markItemDirty' | 'markItemsDirtyNow' | 'deleteDirtyItem'>
-  /** Uploads the dirty items' snapshots before the manifest is fetched */
-  snapshotPusher: Pick<SnapshotPusher, 'pushDue'>
   keys: KeyProvider
   recoveryManager: RecoveryManager
   apiClient: SyncApiClient
@@ -327,21 +323,14 @@ export class ManifestSyncManager {
   }
 
   /**
-   * Uploads every dirty item's snapshot through the snapshot phase's upload. The manifest sync is
-   * itself a phase of the poll, so nothing else is uploading. A request that fails as a whole fails
-   * the sync (rule 4); anything else is left to the snapshot phase, which uploads them again.
+   * Makes every dirty item due, for the poll's snapshot phase to upload once the server's snapshots
+   * have merged. Not past a quota deferral, or every manifest sync of an account at its quota would
+   * send a batch to be refused.
    */
-  private async flushPendingSnapshotsSafely(signal: AbortSignal): Promise<void> {
-    const { itemSyncState, snapshotSchedule, snapshotPusher } = this.deps
-    if (itemSyncState.dirtyCount === 0) return
-    try {
-      // Not past a quota deferral, or every manifest sync of an account at its quota sends a batch to be refused
-      snapshotSchedule.requestNow()
-      await snapshotPusher.pushDue(signal)
-    } catch (flushErr) {
-      if (signal.aborted || isAbortError(flushErr) || isRequestFailure(flushErr)) throw flushErr
-      log.warn('Failed to flush pending snapshots before sync', flushErr)
-    }
+  private makeDirtyItemsDue(): void {
+    // With nothing dirty, the request would make a later edit's snapshot due at once
+    if (this.deps.itemSyncState.dirtyCount === 0) return
+    this.deps.snapshotSchedule.requestNow()
   }
 
   private async recordSyncCompletion(hasFailures: boolean): Promise<void> {
@@ -364,10 +353,6 @@ export class ManifestSyncManager {
       this.deps.onSyncedWithoutFailures?.()
       return { added: [], success: true, fetchedManifest: false }
     }
-
-    // Flushed first so the manifest includes them; otherwise they look missing and are pushed again
-    await this.flushPendingSnapshotsSafely(signal)
-    checkAlive(signal, this.isAlive)
 
     const manifest = await this.fetchRemoteManifest(signal)
     checkAlive(signal, this.isAlive)
@@ -394,7 +379,7 @@ export class ManifestSyncManager {
       localVersionsMap: localState.localVersionsMap,
     })
 
-    // Step 2: Push local updates
+    // Step 2: Queue local updates
     await this.pushLocalUpdates(deltas)
     checkAlive(signal, this.isAlive)
 
@@ -417,6 +402,9 @@ export class ManifestSyncManager {
       await this.holdUnmergedItems(hydrationResult.unmerged, manifest, localState.quarantinedMap)
       checkAlive(signal, this.isAlive)
     }
+
+    // Step 4: Leave the dirty items to the poll's snapshot phase
+    this.makeDirtyItemsDue()
 
     this.deps.onManifestSynced?.()
 

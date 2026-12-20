@@ -48,7 +48,6 @@ export function buildSnapshotLayer(context: LayerContext, deps: SnapshotLayerDep
     recoveryManager,
     apiClient,
     runPollNow: () => signals.raise.pollNow(),
-    isCaughtUp: () => puller.isCaughtUp,
     hasPendingMarks: () => itemSyncState.listPending().length > 0,
   })
 

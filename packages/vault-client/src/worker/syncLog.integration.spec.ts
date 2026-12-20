@@ -772,7 +772,7 @@ describe('sync log', () => {
 
       server.isOverLogQuota = true
       expect(await a.poll()).toBe('success')
-      // As the manifest pre-upload asks, which waits a deferral out
+      // As a manifest sync asks, which waits a deferral out
       a.services.snapshotSchedule.requestNow()
       expect(await a.poll()).toBe('success')
 
@@ -867,7 +867,6 @@ describe('sync log', () => {
     ])('fails the poll on a 503 with %s for snapshot uploads, quarantining nothing, and uploads once it has passed', async (_, respond) => {
       const a = await startDevice('device-a')
       const itemId = await a.create('item-1', { title: 'first' })
-      await a.poll()
       const letThrough = answerWith('putSnapshots', respond)
 
       for (let i = 0; i < MORE_POLLS_THAN_QUARANTINE_AN_ITEM; i += 1) {
@@ -886,7 +885,6 @@ describe('sync log', () => {
     it('reports a rejected session on a 401 for snapshot uploads, quarantining nothing', async () => {
       const a = await startDevice('device-a')
       await a.create('item-1', { title: 'first' })
-      await a.poll()
       answerWith('putSnapshots', () => gatewayResponse(401, 'Unauthorized'))
 
       for (let i = 0; i < MORE_POLLS_THAN_QUARANTINE_AN_ITEM; i += 1) {
@@ -899,7 +897,6 @@ describe('sync log', () => {
     it.each(['pollLog', 'putSnapshots'] as const)('defers outbound writes on a 429 for %s, quarantining nothing', async procedure => {
       const a = await startDevice('device-a')
       const itemId = await a.create('item-1', { title: 'first' })
-      if (procedure === 'putSnapshots') await a.poll()
       answerWith(procedure, () => gatewayResponse(429, 'Too Many Requests'))
 
       a.services.snapshotSchedule.requestNow()
@@ -1122,6 +1119,8 @@ describe('sync log', () => {
       const a = await startDevice('device-a')
       const b = await startDevice('device-b')
       const itemId = await a.create('item-1', { title: 'only in the log' })
+      // So that no device can upload one
+      server.isOverStorageQuota = true
       await a.poll()
       await b.poll()
       await b.restart()

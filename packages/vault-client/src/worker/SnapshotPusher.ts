@@ -64,11 +64,6 @@ export interface SnapshotPusherOptions {
   /** Runs a poll now, or right after the one in flight, resolving once it has finished */
   runPollNow: () => Promise<unknown>
   /**
-   * Whether the device has caught up (`SyncLogPuller.isCaughtUp`). Until then nothing is uploaded,
-   * since a snapshot could replace one holding what the doc hasn't merged yet.
-   */
-  isCaughtUp: () => boolean
-  /**
    * Whether any item has a pending mark. A pushed mark's acknowledgement makes its item dirty in
    * the same poll, so a flush with nothing dirty yet still has something to upload.
    */
@@ -118,21 +113,20 @@ export class SnapshotPusher {
   }
 
   /**
-   * The poll's snapshot phase, and the manifest phase's upload before it fetches the manifest. Both
-   * run inside the poll, so never at once. Uploads every dirty item's snapshot if they're due.
+   * The poll's snapshot phase, the only place that uploads snapshots. Uploads every dirty item's if
+   * they're due.
    *
    * Throws if a request fails, so the poll fails (sync rule 4), except when the server turns snapshots
    * away for the account's quota (429): that defers them and leaves the poll's result alone, since
    * pulls still work. Items a push leaves dirty after a failure go up at the next poll.
    *
-   * Uploads nothing until the device has caught up, leaving what's due for the snapshot phase of the
-   * poll that does. Catch-up's own manifest sync would otherwise upload before it has merged the
-   * server's snapshots: a device away longer than the log's TTL, or one that has just reset its
-   * sync state, can hold a doc that lacks what only the server's snapshot holds.
+   * It must come after the manifest phases. A device away longer than the log's TTL, or one that has
+   * just reset its sync state, can hold a doc that lacks what only the server's snapshot holds. By
+   * this phase, catch-up's manifest sync has merged that snapshot, held the item or failed the poll.
    */
   async pushDue(signal: AbortSignal): Promise<void> {
     const { schedule, session, state } = this.deps
-    if (!this.deps.isCaughtUp() || !session.isOperational || !schedule.isDue()) return
+    if (!session.isOperational || !schedule.isDue()) return
     schedule.clearDue()
     try {
       const success = await this.uploadItems(state.listDirty(), signal)

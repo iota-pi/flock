@@ -158,10 +158,8 @@ describe('SnapshotPusher in a poll', () => {
     apiClient: SyncApiClient
     keys: KeyProvider
     onDueChanged: () => void
-    isCaughtUp: () => boolean
     hasPendingMarks: () => boolean
   }
-  let caughtUp: boolean
   let pendingMarks: boolean
   let records: ReturnType<typeof createMemoryItemRecords>
 
@@ -184,7 +182,6 @@ describe('SnapshotPusher in a poll', () => {
       emit: vi.fn(),
     }
     onDueChanged = vi.fn()
-    caughtUp = true
     pendingMarks = false
 
     context = {
@@ -198,7 +195,6 @@ describe('SnapshotPusher in a poll', () => {
       apiClient: new SyncApiClient(),
       keys,
       onDueChanged: () => onDueChanged(),
-      isCaughtUp: () => caughtUp,
       hasPendingMarks: () => pendingMarks,
     }
 
@@ -229,21 +225,6 @@ describe('SnapshotPusher in a poll', () => {
     expect(mockPutSnapshots).not.toHaveBeenCalled()
 
     elapse()
-    await poll(snapshots)
-    expect(mockPutSnapshots).toHaveBeenCalledTimes(1)
-  })
-
-  it('uploads nothing until the device has caught up, keeping what is due for the poll that has', async () => {
-    mockPutSnapshots.mockResolvedValue({ success: true, persisted: 1 })
-    snapshots.schedule.markItemDirty('item-1' as ItemId)
-    snapshots.schedule.requestNow()
-    caughtUp = false
-
-    await expect(poll(snapshots)).resolves.toBeUndefined()
-    expect(mockPutSnapshots).not.toHaveBeenCalled()
-
-    caughtUp = true
-    pendingMarks = false
     await poll(snapshots)
     expect(mockPutSnapshots).toHaveBeenCalledTimes(1)
   })

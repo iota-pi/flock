@@ -25,7 +25,7 @@ All of it runs in one loop. `SyncOrchestrator` runs one poll at a time, waiting 
 2. **Push pending changes and read the log.**
 3. **Manifest sync, `afterRead`:** for any other ask, or the periodic one.
 4. **Heal:** `ItemReconciler.runDue`. It comes after both manifest phases, so a manifest sync makes the waiting items due without asking for another poll.
-5. **Upload due snapshots.**
+5. **Upload due snapshots.** It's the only place they're uploaded, and it comes last, so a device merges the server's newer snapshots before it replaces any.
 
 ## Sync log
 
@@ -97,7 +97,7 @@ An entry that can't be applied yet (a failed decryption, a missing key, missing 
 
 ### Rewinding the log
 
-An item whose local copy is gone needs more than its snapshot: the cursor has passed rows whose changes may be in no snapshot yet. So `SyncLogPuller.rewind` takes the device back to a new device's position (cursor 0, no finished pull). Catch-up then runs as usual: a manifest sync, then every row still in the log, with snapshot uploads held until the manifest sync has run (and the item's own for longer: see "Held snapshots"). Applying a row twice changes nothing.
+An item whose local copy is gone needs more than its snapshot: the cursor has passed rows whose changes may be in no snapshot yet. So `SyncLogPuller.rewind` takes the device back to a new device's position (cursor 0, no finished pull). Catch-up then runs as usual: a manifest sync, then every row still in the log, with nothing uploaded until the manifest sync has run (and the item's own for longer: see "Held snapshots"). Applying a row twice changes nothing.
 
 - **The rewind is saved before the copy is removed,** so a crash can't leave the copy gone and the cursor past its rows. If it can't be saved, nothing is removed.
 - **Both run between polls** (`SyncOrchestrator.runBetweenPolls`). A poll between them could move the cursor past the rows again, and one reading a page would take the rewound cursor for a gap.
@@ -161,8 +161,8 @@ Don't add a recheck by the later writer: an earlier one needed a store, a log-he
 - **Dirty items** owe the server a snapshot. A push's acknowledgement marks them. Within a session each has a tick, and an upload clears an item only if its tick hasn't moved, so an edit made during the upload keeps it dirty. Across sessions, the sync record's `dirty` flag carries it: the startup audit (`SnapshotSchedule.queueRestored`) re-queues flagged items after 1 min (`restoredSnapshotDelay`), not a fresh debounce, or a device whose sessions are all short would never upload.
 - **Docs are stored before upload,** so a stored snapshot never raises an item's base version past what a crash would leave its doc with.
 - **Failures.** An item that fails stays dirty for the next poll, which it doesn't bring forward. After `MAX_CONSECUTIVE_SNAPSHOT_FAILURES` (5) it's quarantined. A request that fails fails the poll.
-- **No uploads before catch-up.** `pushDue` does nothing until `SyncLogPuller.isCaughtUp`. A device that has been away could otherwise replace a snapshot that holds what its doc hasn't merged yet.
-- **Flushing** (`flushPendingSnapshots`) makes every dirty item due now and runs a poll. A manifest sync also uploads dirty items first, so the manifest includes them.
+- **No uploads before catch-up.** A device that has been away could otherwise replace a snapshot that holds what its doc hasn't merged yet. The order of the poll's phases sees to it: by the snapshot phase, catch-up's manifest sync has merged the server's snapshots, held the items it couldn't merge (see "Held snapshots"), or failed the poll, which leaves the snapshots due.
+- **Flushing** (`flushPendingSnapshots`) makes every dirty item due now and runs a poll. A manifest sync makes them due too, once it has merged what it could, and the same poll uploads them. Never upload before the manifest is fetched: that can replace a newer snapshot the device is about to merge.
 - **What the user sees.** The sync indicator counts pending marks only, because a dirty item's changes are already in the log. `getUnsyncedChanges`, for removing an account or exporting a backup, counts dirty items too. Marks older than `stuckPendingAge` (a day) show as delayed, with the reason.
 
 ### Snapshot writes are intentionally LWW (no OCC)

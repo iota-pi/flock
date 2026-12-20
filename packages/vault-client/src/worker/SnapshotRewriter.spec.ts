@@ -59,9 +59,8 @@ const id = (name: string) => name as ItemId
 const payload = (kver?: string) => ({ iv: 'iv', cipher: 'cipher', ...(kver ? { kver } : {}) })
 
 /** A device that never catches up, whose wait ends only when its signal aborts */
-function stalledCatchUp(): { isCaughtUp: boolean; whenCaughtUp: (signal?: AbortSignal) => Promise<void> } {
+function stalledCatchUp(): { whenCaughtUp: (signal?: AbortSignal) => Promise<void> } {
   return {
-    isCaughtUp: false,
     whenCaughtUp: vi.fn((signal?: AbortSignal) => new Promise<void>((_resolve, reject) => {
       signal?.addEventListener('abort', () => reject(signal.reason), { once: true })
     })),
@@ -81,7 +80,7 @@ function setUp({ items = ['item-1', 'item-2'], ...options }: {
   const state = new DirtyQueue()
   const session = new SyncSessionState()
   const schedule = new SnapshotSchedule({ state: state as unknown as ItemSyncState, session })
-  const catchUp = options.catchUp ?? { isCaughtUp: true, whenCaughtUp: vi.fn().mockResolvedValue(undefined) }
+  const catchUp = options.catchUp ?? { whenCaughtUp: vi.fn().mockResolvedValue(undefined) }
   const apiClient = new SyncApiClient()
   let activeKey = NEW_KEY
   const stored = new Map<string, Omit<ManifestEntry, 'itemId'>>(
@@ -147,7 +146,6 @@ function setUp({ items = ['item-1', 'item-2'], ...options }: {
     eventHub: new ClientEventHub(),
     maxPayloadBytes: options.maxPayloadBytes,
     runPollNow: poll,
-    isCaughtUp: () => catchUp.isCaughtUp,
     hasPendingMarks: () => false,
   })
 
@@ -388,12 +386,8 @@ describe('SnapshotRewriter waits', () => {
   it('waits until the device has caught up, so it never replaces a snapshot it has not merged', async () => {
     let finishCatchUp!: () => void
     const catchUp = {
-      isCaughtUp: false,
       whenCaughtUp: vi.fn(() => new Promise<void>(resolve => {
-        finishCatchUp = () => {
-          catchUp.isCaughtUp = true
-          resolve()
-        }
+        finishCatchUp = resolve
       })),
     }
     const { rewriter, state, fetchManifest } = setUp({ catchUp })
@@ -508,7 +502,7 @@ describe('SnapshotRewriter callers', () => {
     rewriter.cancel()
     await expect(first).rejects.toThrow('Re-encryption cancelled')
 
-    Object.assign(catchUp, { isCaughtUp: true, whenCaughtUp: async () => {} })
+    Object.assign(catchUp, { whenCaughtUp: async () => {} })
     expect((await rewriter.request(REWRITE)).succeeded).toEqual(['item-1', 'item-2'])
   })
 })
