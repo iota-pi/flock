@@ -393,7 +393,7 @@ export class ReplaceFromServer extends DeviceCommand {
     if (!device.isOnline || !(await device.liveIds()).includes(itemId)) return
     if (!await isHeldByServer(world, device, itemId)) return
     const heads = await device.heads(itemId)
-    // Past any fresh gap, which recovery would wait out, and with no response lost on the way, so that
+    // Past any fresh gap, before which the server would end the page, and with no response lost on the way, so that
     // this one attempt has to restore the item
     world.clockOffset += FRESH_LOG_GAP_MS
     world.server.loseNextResponse = false
@@ -751,6 +751,50 @@ export class PollWithHiddenHead extends DeviceCommand {
   }
 }
 
+/**
+ * Another device pushes two new items in one transaction, and the device polls while a row it hasn't
+ * read isn't visible yet but a later one is, as when only part of a transaction is visible. The later
+ * row may be one this poll pushes. The device must stop before the hidden row.
+ */
+export class PollWithHiddenRow extends DeviceCommand {
+  constructor(device: number, readonly author: number, readonly row: number) {
+    super(device)
+  }
+
+  check(model: Readonly<Model>): boolean {
+    return super.check(model) && this.author < model.deviceCount && this.author !== this.device
+  }
+
+  async run(model: Model, world: World): Promise<void> {
+    await new Create(this.author).run(model, world)
+    await new Create(this.author).run(model, world)
+    await new Poll(this.author).run(model, world)
+    const device = world.devices[this.device]
+    const { puller } = device.services
+    // A row a minute old is visible to every read by now
+    const unread = world.server.rows.filter(({ seq, createdAt }) => (
+      seq > puller.cursor && now(world) - createdAt < FRESH_LOG_GAP_MS
+    ))
+    const isPushing = (await device.pending()).length > 0
+    const hideable = isPushing ? unread : unread.slice(0, -1)
+    if (hideable.length === 0) return
+    const { seq } = hideable[this.row % hideable.length]
+    world.server.hiddenSeqs.add(seq)
+    try {
+      await asDevice(model, world, this.device, active => active.poll())
+    } finally {
+      world.server.hiddenSeqs.clear()
+    }
+    if (puller.cursor >= seq) {
+      throw new Error(`${device.name} read past row ${seq} before it was visible`)
+    }
+  }
+
+  toString(): string {
+    return `pollWithHiddenRow(${deviceName(this.device)}, author ${deviceName(this.author)}, #${this.row})`
+  }
+}
+
 /** Two devices upload snapshots, the second not yet seeing the first one's newest row */
 export class RaceSnapshots implements SyncCommand {
   constructor(readonly first: number, readonly second: number) {}
@@ -861,6 +905,7 @@ export function commandArbitrary(deviceCount: number): fc.Arbitrary<SyncCommand>
     { weight: 1, arbitrary: fc.constant(new ExpireLog()) },
     { weight: 1, arbitrary: fc.nat({ max: 63 }).map(row => new LoseRow(row)) },
     { weight: 1, arbitrary: device.map(d => new PollWithHiddenHead(d)) },
+    { weight: 2, arbitrary: fc.tuple(device, device, item).map(([d, author, row]) => new PollWithHiddenRow(d, author, row)) },
     { weight: 1, arbitrary: fc.tuple(device, device).map(([a, b]) => new RaceSnapshots(a, b)) },
     { weight: 2, arbitrary: fc.tuple(device, fc.boolean()).map(([d, clean]) => new SwitchTab(d, clean)) },
     { weight: 1, arbitrary: fc.constant(new LoseResponse()) },

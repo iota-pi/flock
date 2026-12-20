@@ -20,8 +20,6 @@ export type WaitReason =
   | 'rerun'
   /** The pull queue has more pages */
   | 'morePages'
-  /** A gap in the log may have filled by then */
-  | 'gap'
   /** Snapshot uploads are due */
   | 'snapshot'
   /** A manifest sync is due */
@@ -76,7 +74,7 @@ export type PollEvent =
   | { type: 'timerFired' }
   /** Poll now, even while backing off or paused for auth */
   | { type: 'pollNow' }
-  | { type: 'pollFinished'; result: PollResult; hasImmediatePendingPulls: boolean; gapRepollDelay: number | undefined }
+  | { type: 'pollFinished'; result: PollResult; hasImmediatePendingPulls: boolean }
 
 export type PollEffect =
   | { type: 'startPoll' }
@@ -218,21 +216,15 @@ function onPollFinished(
     if (result === 'success' && event.hasImmediatePendingPulls) return wait(0, 'morePages')
   }
 
-  // A gap never counts as immediate: it waits its own delay, when that's sooner than the cadence
-  const gapDelay = result === 'success' ? event.gapRepollDelay : undefined
   // Snapshot uploads and manifest syncs wait out failure backoff with everything else
   const snapshotDelay = result === 'failure' ? undefined : dueDelay(ctx.snapshotDueAt, ctx)
   const manifestDelay = result === 'failure' ? undefined : dueDelay(ctx.manifestDueAt, ctx)
   const regular = regularDelay(attempt, ctx)
-  const isFirst = (delay: number | undefined, ...others: (number | undefined)[]): delay is number =>
-    delay !== undefined && delay < regular.delayMs && others.every(other => other === undefined || delay <= other)
-  if (isFirst(gapDelay, snapshotDelay, manifestDelay)) {
-    return wait(jitter(gapDelay, ctx), 'gap')
-  }
-  if (isFirst(snapshotDelay, manifestDelay)) {
+  const isSooner = (delay: number | undefined): delay is number => delay !== undefined && delay < regular.delayMs
+  if (isSooner(snapshotDelay) && snapshotDelay <= (manifestDelay ?? Infinity)) {
     return wait(snapshotDelay, 'snapshot')
   }
-  if (isFirst(manifestDelay)) {
+  if (isSooner(manifestDelay)) {
     return wait(manifestDelay, 'manifest')
   }
   return wait(regular.isSpread ? regular.delayMs : jitter(regular.delayMs, ctx), attempt > 0 ? 'backoff' : 'cadence')

@@ -17,13 +17,11 @@ import { SYNC_TIMEOUTS } from '../shared/syncConfig'
 import { createLogger } from '../utils/logger'
 import {
   INITIAL_LOG_PULL_STATE,
-  gapRepollDelay,
-  hasImmediatePendingPulls,
   isBehindLog,
   transitionLogPull,
-  type LogPullEffect,
   type LogPullEvent,
   type LogPullState,
+  type PageEnd,
 } from './logPullState'
 
 const log = createLogger('SyncLogPuller')
@@ -35,6 +33,11 @@ const START_OF_LOG: Readonly<LogPosition> = { cursor: 0, lastPullAt: null }
 export interface LogPage {
   entries: SyncLogEntry[]
   hasMore: boolean
+  /**
+   * The page stops before a missing row that may only not be visible yet, so it isn't the end of the
+   * log, though it may hold no rows. The server never sets `hasMore` with it.
+   */
+  truncated?: true
   serverNow: number
 }
 
@@ -66,8 +69,9 @@ interface PageContext {
 }
 
 /**
- * Reads the account's log in seq order. The cursor never moves past a missing seq while the row may
- * still be in flight, and an entry that can't be applied is parked rather than blocking the cursor.
+ * Reads the account's log in seq order. The server ends a page before a missing row that may still
+ * arrive, so the cursor moves past any gap a page has. An entry that can't be applied is parked rather
+ * than blocking the cursor.
  */
 export class SyncLogPuller {
   /**
@@ -182,11 +186,9 @@ export class SyncLogPuller {
     this.dispatch({ type: 'stop' })
   }
 
-  private dispatch(event: LogPullEvent): LogPullEffect[] {
-    const { state, effects } = transitionLogPull(this.state, event)
-    this.state = state
+  private dispatch(event: LogPullEvent): void {
+    this.state = transitionLogPull(this.state, event)
     this.notifyChanged()
-    return effects
   }
 
   private notifyChanged(): void {
@@ -272,14 +274,9 @@ export class SyncLogPuller {
     return true
   }
 
-  /** Only more pages count: waiting on a gap never polls at once (sync rule 4) */
+  /** Only more pages count: a truncated page waits for the next regular poll (sync rule 4) */
   hasImmediatePendingPulls(): boolean {
-    return hasImmediatePendingPulls(this.state)
-  }
-
-  /** How soon to poll again for a gap, if the log has one */
-  get gapRepollDelay(): number | undefined {
-    return gapRepollDelay(this.state)
+    return this.state.hasMorePages
   }
 
   /**
@@ -294,15 +291,13 @@ export class SyncLogPuller {
     const context: PageContext = { timedOutKeys: new Set<string>() }
     const echoed = new Set<ItemId>()
     let { cursor } = this.position
-    let stoppedAtGap = false
 
     for (const entry of entries) {
       if (entry.seq <= cursor) continue
-      if (entry.seq !== cursor + 1 && !this.passGap(entry, cursor + 1, page.serverNow)) {
-        stoppedAtGap = true
-        break
+      // Catching up expects gaps: its manifest sync recovered what the expired rows held
+      if (entry.seq !== cursor + 1 && !this.state.catchingUp) {
+        this.recoverLostRows(cursor + 1, entry.seq - 1)
       }
-      this.dispatch({ type: 'rowRead' })
       if (this.ownSeqs.has(entry.seq)) {
         // The push read the changes from the doc in memory. If storing it failed, this row is what
         // brings them back after a crash, so the position waits for the doc as for a pulled row.
@@ -317,9 +312,9 @@ export class SyncLogPuller {
     if (this.deps.session.isShutdown) return
     await this.deps.incoming.indexApplied(echoed)
 
-    const isLogEnd = !stoppedAtGap && !page.hasMore
-    this.moveTo({ cursor, lastPullAt: isLogEnd ? page.serverNow : this.position.lastPullAt })
-    this.dispatch({ type: 'pageRead', stoppedAtGap, hasMore: page.hasMore })
+    const end: PageEnd = page.truncated ? 'truncated' : page.hasMore ? 'morePages' : 'logEnd'
+    this.moveTo({ cursor, lastPullAt: end === 'logEnd' ? page.serverNow : this.position.lastPullAt })
+    this.dispatch({ type: 'pageRead', end })
     await this.reportApplied()
   }
 
@@ -341,19 +336,13 @@ export class SyncLogPuller {
     this.unreportedItems.clear()
   }
 
-  /** Decides about the seqs missing from `missingSeq` to `entry`, and returns whether to read past them */
-  private passGap(entry: SyncLogEntry, missingSeq: number, serverNow: number): boolean {
-    const effects = this.dispatch({ type: 'gapFound', missingSeq, nextCreatedAt: entry.createdAt, serverNow })
-    if (!effects.includes('passGap')) return false
-
-    if (effects.includes('recoverLostRows')) {
-      // Can't happen by design, so the manifest sync that recovers from it says something went wrong
-      log.error(`Log rows ${missingSeq}-${entry.seq - 1} are missing; moving past them`)
-      if (!this.isRecoveryAsked) {
-        this.recoveryAsk = this.deps.askManifest({ mode: 'now' })
-      }
+  /** Asks for the manifest sync that recovers what rows missing from the log held */
+  private recoverLostRows(firstSeq: number, lastSeq: number): void {
+    // Can't happen by design, so it's logged as an error
+    log.error(`Log rows ${firstSeq}-${lastSeq} are missing; moving past them`)
+    if (!this.isRecoveryAsked) {
+      this.recoveryAsk = this.deps.askManifest({ mode: 'now' })
     }
-    return true
   }
 
   /** Returns whether the entry's changes reached its doc */

@@ -231,6 +231,59 @@ describe('holding a snapshot until the server\'s has merged', () => {
     return { ...setup, restoreFetches, version: server.items.get(setup.itemId)!.version }
   }
 
+  describe('while a row of the item isn\'t visible yet', () => {
+    /** As `itemWithServerOnlyChange`, with the first of two edits in the log hidden, so a page ends before both */
+    async function itemWithHiddenEdit() {
+      const setup = await itemWithServerOnlyChange()
+      await setup.a.edit(setup.itemId, { title: 'third' })
+      await setup.a.poll()
+      await setup.a.restart()
+      server.hiddenSeqs.add(server.head - 1)
+      return setup
+    }
+
+    it('holds the item through the truncated page and the rows after it, until the snapshot merges', async () => {
+      const { a, itemId, blob } = await itemWithHiddenEdit()
+      const version = server.items.get(itemId)!.version
+      const restoreFetches = failFetches(a, 'left out')
+
+      expect(await recover(a, itemId, 'replace')).toBe('failed')
+      expect((await a.read(itemId))?.title).toBe('first')
+      await uploadAll(a)
+      expect(server.items.get(itemId)!.version).toBe(version)
+
+      server.hiddenSeqs.clear()
+      await a.poll()
+      expect((await a.read(itemId))?.title).toBe('third')
+      await uploadAll(a)
+      expect(server.items.get(itemId)!.version).toBe(version)
+      expect(a.services.itemSyncState.isAwaitingSnapshot(itemId)).toBe(true)
+
+      restoreFetches()
+      await a.services.itemRecoveryService.retryRecoveryItem(itemId)
+      await uploadAll(a)
+      expect(await readFromServer(itemId)).toMatchObject({ title: 'third', blob })
+    })
+
+    it('stops holding once the snapshot merges, and uploads the later rows after the grace', async () => {
+      const { a, itemId, blob } = await itemWithHiddenEdit()
+
+      expect(await recover(a, itemId, 'replace')).toBe('replaced')
+      expect(a.services.itemSyncState.isAwaitingSnapshot(itemId)).toBe(false)
+      await uploadAll(a)
+      // It lacks the edits still to come, but nothing the server's snapshot held
+      expect(await readFromServer(itemId)).toMatchObject({ title: 'first', blob })
+
+      server.hiddenSeqs.clear()
+      await a.poll()
+      expect(await a.read(itemId)).toMatchObject({ title: 'third', blob })
+      const later = Date.now() + SYNC_TIMEOUTS.pulledChangesGrace
+      vi.spyOn(Date, 'now').mockImplementation(() => later)
+      await uploadAll(a)
+      expect(await readFromServer(itemId)).toMatchObject({ title: 'third', blob })
+    })
+  })
+
   it('applies another device\'s delete to a held item', async () => {
     const { a, itemId } = await heldItem()
     const c = await startDevice('device-c')

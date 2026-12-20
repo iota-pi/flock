@@ -8,9 +8,11 @@ import {
   type PollPhase,
   type PollState,
 } from './pollSchedule'
+import { transitionLogPull } from './logPullState'
 import { SYNC_TIMEOUTS } from '../shared/syncConfig'
 
 const NOW = 1_000_000
+const AFTER_TRUNCATED_PAGE = transitionLogPull({ hasMorePages: true, catchingUp: false }, { type: 'pageRead', end: 'truncated' })
 
 /** `random` is 0.5, which puts jitter at +0 (the window's middle) for even windows */
 const ctx: PollContext = {
@@ -35,13 +37,12 @@ const waiting = (inMs: number, reason: Extract<PollPhase, { kind: 'waiting' }>['
 
 function finished(
   result: Extract<PollEvent, { type: 'pollFinished' }>['result'],
-  options: { hasImmediatePendingPulls?: boolean; gapRepollDelay?: number } = {},
+  options: { hasImmediatePendingPulls?: boolean } = {},
 ): PollEvent {
   return {
     type: 'pollFinished',
     result,
     hasImmediatePendingPulls: options.hasImmediatePendingPulls ?? false,
-    gapRepollDelay: options.gapRepollDelay,
   }
 }
 
@@ -92,13 +93,6 @@ describe('transitionPoll', () => {
         effects: [reported('failure')],
       },
       {
-        name: 'rule 4: a gap never counts as immediate, and waits its own delay',
-        from: state(polling()),
-        event: finished('success', { gapRepollDelay: 5000 }),
-        phase: waiting(5000, 'gap'),
-        effects: [reported('success')],
-      },
-      {
         // The poll's push was deferred for a quota (OutboundQuota): it read the log and reports success,
         // with marks left and snapshots due only once the deferral ends
         name: 'rule 4: a deferred push succeeds without an immediate pull, and waits for the cadence',
@@ -109,19 +103,12 @@ describe('transitionPoll', () => {
         effects: [reported('success')],
       },
       {
-        name: 'a gap delay longer than the cadence waits for the cadence',
+        name: 'rule 4: a page truncated before a gap waits for the cadence, even after one with more rows',
         from: state(polling()),
-        event: finished('success', { gapRepollDelay: 60_000 }),
-        phase: waiting(30_000),
+        event: finished('success', { hasImmediatePendingPulls: AFTER_TRUNCATED_PAGE.hasMorePages }),
+        ctx: { cadence: 'active' },
+        phase: waiting(12_500),
         effects: [reported('success')],
-      },
-      {
-        name: 'a gap delay is ignored after a failure',
-        from: state(polling()),
-        event: finished('failure', { gapRepollDelay: 5000 }),
-        phase: waiting(backoffDelay(1), 'backoff'),
-        attempt: 1,
-        effects: [reported('failure')],
       },
       {
         name: 'a success with a flush pending polls again at once',
@@ -207,22 +194,6 @@ describe('transitionPoll', () => {
         effects: [reported('failure')],
       },
       {
-        name: 'a gap no later than due snapshots wins',
-        from: state(polling()),
-        event: finished('success', { gapRepollDelay: 4000 }),
-        ctx: { snapshotDueAt: NOW + 4000 },
-        phase: waiting(4000, 'gap'),
-        effects: [reported('success')],
-      },
-      {
-        name: 'due snapshots sooner than a gap win',
-        from: state(polling()),
-        event: finished('success', { gapRepollDelay: 4000 }),
-        ctx: { snapshotDueAt: NOW + 3000 },
-        phase: waiting(3000, 'snapshot'),
-        effects: [reported('success')],
-      },
-      {
         name: 'a manifest sync due sooner than the cadence brings the poll forward, without jitter',
         from: state(polling()),
         event: finished('success'),
@@ -245,14 +216,6 @@ describe('transitionPoll', () => {
         event: finished('success'),
         ctx: { snapshotDueAt: NOW + 3000, manifestDueAt: NOW + 3000 },
         phase: waiting(3000, 'snapshot'),
-        effects: [reported('success')],
-      },
-      {
-        name: 'a manifest sync sooner than a gap wins',
-        from: state(polling()),
-        event: finished('success', { gapRepollDelay: 4000 }),
-        ctx: { manifestDueAt: NOW + 2000 },
-        phase: waiting(2000, 'manifest'),
         effects: [reported('success')],
       },
       {
