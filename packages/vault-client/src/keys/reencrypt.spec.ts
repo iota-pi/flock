@@ -1,6 +1,6 @@
-import { reencryptAllItems, resumePendingReencryption } from './reencrypt'
+import { reencryptAllItems, resumePendingReencryption, resumeReencryption } from './reencrypt'
 import { REENCRYPT_PENDING_KEY_PREFIX } from './reencryptPending'
-import { rotateVaultKey, exportKeyringData } from './vault'
+import { rotateVaultKey, exportKeyringData, getActiveKeyVersion } from './vault'
 import * as vaultModule from './vault'
 import { spyOnExports } from '../../test/moduleMocks'
 
@@ -16,9 +16,14 @@ const SyncBridge = {
   }),
 }
 
+const PENDING_KEY = `${REENCRYPT_PENDING_KEY_PREFIX}test-account`
+let activeVersion: string
+
 beforeEach(() => {
+  activeVersion = '2'
   spyOnExports(vaultModule, {
-    rotateVaultKey: vi.fn().mockResolvedValue(undefined),
+    rotateVaultKey: vi.fn().mockImplementation(async () => { activeVersion = '3' }),
+    getActiveKeyVersion: vi.fn(() => activeVersion),
     exportKeyringData: vi.fn().mockResolvedValue('mock-keyring-data'),
   })
 })
@@ -40,7 +45,7 @@ describe('reencryptAllItems coordinator', () => {
     expect(rotateVaultKey).toHaveBeenCalledTimes(1)
     expect(exportKeyringData).toHaveBeenCalledTimes(1)
     expect(SyncBridge.updateVaultKey).toHaveBeenCalledWith('mock-keyring-data')
-    expect(SyncBridge.reencryptAllItems).toHaveBeenCalledWith(onProgress, {})
+    expect(SyncBridge.reencryptAllItems).toHaveBeenCalledWith(onProgress, { belowKeyVersion: '3' })
     expect(progressCalls).toEqual([
       [5, 10],
       [10, 10],
@@ -55,14 +60,15 @@ describe('reencryptAllItems coordinator', () => {
     })
     vi.mocked(rotateVaultKey).mockImplementationOnce(async () => {
       order.push('rotate')
+      activeVersion = '3'
     })
-    const options = { waitTimeoutMs: 1000 }
+    const options = { signal: new AbortController().signal }
 
     await reencryptAllItems(SyncBridge, 'test-account', undefined, options)
 
     expect(order).toEqual(['prepare', 'rotate'])
     expect(SyncBridge.prepareReencryption).toHaveBeenCalledWith(options)
-    expect(SyncBridge.reencryptAllItems).toHaveBeenCalledWith(expect.any(Function), options)
+    expect(SyncBridge.reencryptAllItems).toHaveBeenCalledWith(expect.any(Function), { ...options, belowKeyVersion: '3' })
   })
 
   it('changes nothing when the worker cannot push yet', async () => {
@@ -78,7 +84,7 @@ describe('reencryptAllItems coordinator', () => {
   it('throws an error if keyring is missing after rotation', async () => {
     vi.mocked(exportKeyringData).mockResolvedValueOnce('')
 
-    await expect(reencryptAllItems(SyncBridge, 'test-account')).rejects.toThrow('Keyring not found in memory after rotation')
+    await expect(reencryptAllItems(SyncBridge, 'test-account')).rejects.toThrow('Keyring not found in memory')
 
     expect(rotateVaultKey).toHaveBeenCalledTimes(1)
     expect(SyncBridge.updateVaultKey).not.toHaveBeenCalled()
@@ -102,6 +108,48 @@ describe('reencryptAllItems coordinator', () => {
     expect(SyncBridge.reencryptAllItems).not.toHaveBeenCalled()
     // Nothing was rotated, so a later resume must not re-encrypt
     expect(localStorage.getItem(`${REENCRYPT_PENDING_KEY_PREFIX}test-account`)).toBeNull()
+  })
+
+  it('keeps the mark of an earlier interrupted run when rotating fails', async () => {
+    localStorage.setItem(PENDING_KEY, 'true')
+    vi.mocked(rotateVaultKey).mockRejectedValueOnce(new Error('Key rotation failed'))
+
+    await expect(reencryptAllItems(SyncBridge, 'test-account')).rejects.toThrow('Key rotation failed')
+
+    expect(localStorage.getItem(PENDING_KEY)).toBe('true')
+  })
+
+  describe('resumeReencryption', () => {
+    it('gives the worker the active key and rewrites what is below it, without rotating', async () => {
+      const onProgress = vi.fn()
+
+      await resumeReencryption(SyncBridge, 'test-account', onProgress)
+
+      expect(rotateVaultKey).not.toHaveBeenCalled()
+      expect(SyncBridge.updateVaultKey).toHaveBeenCalledWith('mock-keyring-data')
+      expect(SyncBridge.reencryptAllItems).toHaveBeenCalledWith(onProgress, { belowKeyVersion: '2' })
+      expect(localStorage.getItem(PENDING_KEY)).toBeNull()
+    })
+
+    it('marks the run as pending until it finishes', async () => {
+      vi.mocked(SyncBridge.reencryptAllItems).mockRejectedValueOnce(new Error('Network error'))
+
+      await expect(resumeReencryption(SyncBridge, 'test-account')).rejects.toThrow('Network error')
+
+      expect(localStorage.getItem(PENDING_KEY)).toBe('true')
+    })
+
+    it('leaves the mark for a rotation that happened during it', async () => {
+      vi.mocked(SyncBridge.reencryptAllItems).mockImplementationOnce(async () => {
+        activeVersion = '3'
+        return { succeeded: [], failed: [] }
+      })
+
+      await resumeReencryption(SyncBridge, 'test-account')
+
+      expect(getActiveKeyVersion()).toBe('3')
+      expect(localStorage.getItem(PENDING_KEY)).toBe('true')
+    })
   })
 
   describe('resumePendingReencryption', () => {

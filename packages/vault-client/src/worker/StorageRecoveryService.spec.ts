@@ -3,6 +3,8 @@ import { ClientEventHub } from './SyncEventHub'
 import type { ItemId } from '@vault/shared'
 import * as storageManager from '../utils/storageManager'
 import { SyncSessionState } from './SyncSessionState'
+import { ItemSyncState } from './ItemSyncState'
+import { createMemoryItemRecords } from './__test__/testUtils'
 
 describe('StorageRecoveryService', () => {
   let clientEventHub: ClientEventHub
@@ -24,6 +26,7 @@ describe('StorageRecoveryService', () => {
     }
     mockItemSyncState = {
       save: vi.fn().mockResolvedValue(undefined),
+      listPending: vi.fn().mockReturnValue([]),
       listDirty: vi.fn().mockReturnValue(['item-1' as ItemId, 'item-2' as ItemId]),
     }
     mockSnapshotPusher = {
@@ -98,19 +101,41 @@ describe('StorageRecoveryService', () => {
       expect(emitSpy).toHaveBeenCalledWith({ type: 'quotaResolved' })
     })
 
-    it("saves the docs of this tab's edits, which aren't queued for a snapshot, until a retry succeeds", async () => {
-      mockItemSyncState.listDirty.mockReturnValue([])
-      service.recordEdit('edited' as ItemId)
-      mockMetadataStore.testStorageAvailable.mockRejectedValueOnce(new DOMException('Quota exceeded', 'QuotaExceededError'))
+    it('saves each pending or dirty item once', async () => {
+      mockItemSyncState.listPending.mockReturnValue(['edited' as ItemId, 'item-1' as ItemId])
 
-      expect((await service.retrySave()).success).toBe(false)
-      expect(await service.retrySave()).toEqual({ success: true })
-      expect(mockDocStore.flushToStorage).toHaveBeenCalledWith(['edited'])
-      expect(mockOutbox.markAll).toHaveBeenCalledWith(['edited'])
-
-      mockOutbox.markAll.mockClear()
       await service.retrySave()
-      expect(mockOutbox.markAll).toHaveBeenCalledWith([])
+
+      expect(mockDocStore.flushToStorage.mock.calls).toEqual([[['edited']], [['item-1']], [['item-2']]])
+      expect(mockOutbox.markAll).toHaveBeenCalledWith(['edited', 'item-1', 'item-2'])
+    })
+
+    it('saves an edit whose doc and pending mark both failed to save, once storage has room', async () => {
+      const quotaErr = new DOMException('Quota exceeded', 'QuotaExceededError')
+      const edited = 'edited' as ItemId
+      const records = createMemoryItemRecords()
+      const itemSyncState = new ItemSyncState({ db: records.db, session })
+      mockOutbox.markAll.mockImplementation((itemIds: ItemId[]) => itemSyncState.markPending(itemIds))
+      service = new StorageRecoveryService({
+        session,
+        clientEventHub,
+        outbox: mockOutbox,
+        docStore: mockDocStore,
+        itemSyncState,
+        snapshotPusher: mockSnapshotPusher,
+        metadataStore: mockMetadataStore,
+      })
+      records.db.update.mockRejectedValueOnce(quotaErr)
+      await expect(itemSyncState.markPending([edited])).rejects.toBe(quotaErr)
+      expect(records.get(edited)).toBeUndefined()
+
+      mockDocStore.flushToStorage.mockRejectedValueOnce(quotaErr)
+      expect((await service.retrySave()).success).toBe(false)
+      expect(records.get(edited)).toBeUndefined()
+
+      expect(await service.retrySave()).toEqual({ success: true })
+      expect(mockDocStore.flushToStorage).toHaveBeenLastCalledWith([edited])
+      expect(records.get(edited)?.pending).toBeDefined()
     })
 
     it('returns failure when storage probe fails with QuotaExceededError', async () => {

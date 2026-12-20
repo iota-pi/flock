@@ -11,8 +11,8 @@ export interface SyncSignalHandlers {
   workDue: () => void
   /** When the next snapshot upload is due has changed */
   snapshotDue: () => void
-  /** Runs a poll now, or right after the one in flight, resolving once it has finished */
-  pollNow: () => Promise<void>
+  /** Runs a poll now, or right after the one in flight, resolving with whether it succeeded */
+  pollNow: () => Promise<boolean>
   /** The user is active in the tab, or changes came from another device */
   activity: () => void
   /**

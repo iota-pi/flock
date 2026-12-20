@@ -21,6 +21,14 @@ export async function createAccountKeys(): Promise<Keyring> {
   return keyring
 }
 
+/** Makes a new data key the active one, as `rotateVaultKey` does, returning its version */
+export async function rotateKey(keys: Keyring): Promise<string> {
+  const version = String(Number(keys.activeVersion) + 1)
+  keys.addKey(version, await generateVaultKey())
+  keys.setActiveVersion(version)
+  return version
+}
+
 /**
  * Gives a test its own local storage, in which devices are kept apart by their names. Device names
  * must not contain one another, since a crash fences storage by name.

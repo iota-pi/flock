@@ -30,7 +30,7 @@ import { buildRecoveryLayer, type RecoveryLayer } from './layers/recoveryLayer'
 import { DEFAULT_SYNC_DOMAIN, type LegacyHooks, type SyncDomain } from './domain'
 import { withSettingsDocPassthrough, type AccountSettings } from './AccountSettings'
 import { getVaultStorageNames } from '../shared/storageNames'
-import { AbortError, untilAborted, withTimeout } from '../utils/abort'
+import { AbortError, isAbortError, untilAborted, withTimeout } from '../utils/abort'
 import { SYNC_TIMEOUTS } from '../shared/syncConfig'
 import { DSK_KEY, openLocalStorage, type LocalStorage } from './localEncryption/openLocalStorage'
 import { LocalCipher, LocalDataUnreadableError, LocalKeyUnavailableError } from './localEncryption/LocalCipher'
@@ -311,7 +311,7 @@ export class SyncWorkerContext {
   private registerLifecycleServices(services: SyncWorkerServices): void {
     const {
       activeTabLock, repoManager, syncLogDatabase, storageRecoveryService, indexManager,
-      docStore, snapshotPusher, itemSyncState, puller, orchestrator, snapshotRewriter, snapshotFormatUpgrade, syncProgress,
+      docStore, snapshotPusher, itemSyncState, puller, orchestrator, snapshotRewriter, syncProgress,
     } = services
 
     // Teardown runs in LIFO order (reverse registration order).
@@ -345,6 +345,9 @@ export class SyncWorkerContext {
       { name: 'IndexDocument', onStart: () => indexManager.ensureIndexDocument() },
       { name: 'DocStore', onStop: () => docStore.shutdown() },
       { name: 'SnapshotPusher', onStop: () => snapshotPusher.shutdown() },
+      // Before anything syncs. A failure stops the start, which the main thread retries: without its
+      // records, a session would push no pending edits, and could upload over a held snapshot.
+      { name: 'ItemRecords', onStart: () => this.loadItemRecords(services) },
       {
         name: 'SyncLogPuller',
         onStart: () => puller.loadState(),
@@ -362,13 +365,31 @@ export class SyncWorkerContext {
         onStop: () => syncProgress.stop(),
       },
     ]
-    if (snapshotFormatUpgrade) {
-      registrations.push({ name: 'SnapshotFormatUpgrade', onStop: () => snapshotFormatUpgrade.stop() })
-    }
 
     for (const registration of registrations) {
       this.lifecycle.register(registration)
     }
+  }
+
+  /**
+   * Loads what earlier sessions left for each item: its sync record and parked log rows. Then runs the
+   * startup audit, which re-queues the items left flagged, apart from quarantined ones.
+   */
+  private async loadItemRecords(services: SyncWorkerServices): Promise<void> {
+    const { itemSyncState, itemReconciler, recoveryManager, snapshotSchedule } = services
+    const [flagged] = await Promise.all([itemSyncState.load(), itemReconciler.load()])
+    if (flagged.length === 0) return
+    const quarantined = new Set<ItemId>()
+    try {
+      for (const { itemId } of await recoveryManager.listRecoveryItems()) {
+        quarantined.add(itemId)
+      }
+    } catch (error) {
+      if (isAbortError(error)) return
+      // A quarantine that can't be read quarantines nothing, so every flagged item goes up
+      log.error('Failed to read manual recovery entries during startup audit', error)
+    }
+    snapshotSchedule.queueRestored(flagged.filter(itemId => !quarantined.has(itemId)))
   }
 
   /** Marks items for a snapshot without debouncing, so their full state is delivered */
@@ -602,11 +623,9 @@ export class SyncWorkerContext {
 
   /** What this session is waiting on, for a migration app to report when it stalls */
   getSyncDiagnostics(): SyncDiagnostics {
-    const { puller, snapshotRewriter } = this.services
     return {
       isOnline: this.session.isOnline,
-      caughtUp: puller.isCaughtUp,
-      reencryptStage: snapshotRewriter.stage,
+      caughtUp: this.services.puller.isCaughtUp,
     }
   }
 
@@ -697,17 +716,15 @@ export class SyncWorkerContext {
 /** Binds the events that components raise for ones built after them, once every component exists */
 function bindSignals(signals: SyncSignals, services: SyncWorkerServices): void {
   const {
-    orchestrator, accountSettings, manifestSyncManager, storageRecoveryService, itemRecoveryService, changeOutbox,
+    orchestrator, accountSettings, manifestSyncManager, itemRecoveryService, changeOutbox,
   } = services
 
   /** Marks an item pending, resolving once the mark is stored, so its changes are pushed */
   const markPending = async (itemId: ItemId): Promise<void> => {
-    // Recorded first, so that once storage has room, `retrySave` writes a mark that failed here
-    storageRecoveryService.recordEdit(itemId)
     try {
       await changeOutbox.mark(itemId)
     } catch (error) {
-      // A full disk is reported to the user, and the change stands in memory until `retrySave`
+      // A full disk is reported to the user, and the change and its mark stand in memory until `retrySave`
       if (!isQuotaError(error)) throw error
       log.warn(`Failed to mark ${itemId} pending while storage is full`, error)
     }
@@ -716,7 +733,7 @@ function bindSignals(signals: SyncSignals, services: SyncWorkerServices): void {
   signals.bind({
     workDue: () => orchestrator.flush(),
     snapshotDue: () => orchestrator.onSnapshotDue(),
-    pollNow: async () => { await orchestrator.pollNow() },
+    pollNow: () => orchestrator.pollNow(),
     activity: () => orchestrator.onActivity(),
     unsentChanges: markPending,
     localDataMissing: itemId => fireAndForget(

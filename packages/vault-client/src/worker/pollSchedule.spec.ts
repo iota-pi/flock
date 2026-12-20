@@ -20,7 +20,6 @@ const ctx: PollContext = {
   isOperational: true,
   cadence: 'idle',
   snapshotDueAt: undefined,
-  isCaughtUp: true,
   manifestDueAt: undefined,
   random: () => 0.5,
 }
@@ -183,14 +182,6 @@ describe('transitionPoll', () => {
         event: finished('success'),
         ctx: { snapshotDueAt: NOW + 7001 },
         phase: waiting(7001, 'snapshot'),
-        effects: [reported('success')],
-      },
-      {
-        name: 'due snapshots bring no poll forward while the device is not caught up, which would upload none',
-        from: state(polling()),
-        event: finished('success'),
-        ctx: { snapshotDueAt: NOW - 1, isCaughtUp: false },
-        phase: waiting(30_000),
         effects: [reported('success')],
       },
       {
@@ -545,13 +536,6 @@ describe('transitionPoll', () => {
         event: { type: 'snapshotDue' },
         ctx: { snapshotDueAt: NOW + 5000 },
         phase: waiting(60_000, 'backoff'),
-      },
-      {
-        name: 'due snapshots leave the schedule alone while the device is not caught up',
-        from: state(waiting(300_000)),
-        event: { type: 'snapshotDue' },
-        ctx: { snapshotDueAt: NOW - 5000, isCaughtUp: false },
-        phase: waiting(300_000),
       },
       {
         name: 'due snapshots do not lift an auth pause',

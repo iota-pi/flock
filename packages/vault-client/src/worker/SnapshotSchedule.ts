@@ -126,10 +126,9 @@ export class SnapshotSchedule {
   }
 
   /** Takes the item out of the queue, clearing its flag, and nothing stays due once none is left */
-  deleteDirtyItem(itemId: ItemId): boolean {
-    if (this.deps.session.isShutdown || !itemId) return false
-    const deleted = this.deps.state.clearDirty(itemId)
+  deleteDirtyItem(itemId: ItemId): void {
+    if (this.deps.session.isShutdown || !itemId) return
+    this.deps.state.clearDirty(itemId)
     this.apply({ type: 'dequeued' })
-    return deleted
   }
 }

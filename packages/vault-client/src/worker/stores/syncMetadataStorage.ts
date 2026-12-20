@@ -8,7 +8,7 @@ export const SYNC_METADATA_KEYS = {
   INDEX_DOC: 'indexDoc',
   /** The index sealed with the device storage key (see IndexStore) */
   INDEX_DOC_SEALED: 'indexDocSealed',
-  /** Set once this device has rewritten every snapshot bound to its document (see SnapshotFormatUpgrade) */
+  /** No longer used, but reserved: builds before 2026-12-18 set it once they had rewritten every snapshot */
   SNAPSHOTS_DOC_BOUND: 'snapshotsDocBound',
   /** The app's data version this device's local data has been migrated to (see DataVersionTracker) */
   DEVICE_DATA_VERSION: 'deviceDataVersion',

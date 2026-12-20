@@ -8,6 +8,11 @@ export function reencryptPendingKey(account: string): string {
   return `${REENCRYPT_PENDING_KEY_PREFIX}${account}`
 }
 
+/** Whether a re-encryption this device started for the account hasn't finished */
+export function isReencryptionPending(account: string): boolean {
+  return localStorage.getItem(reencryptPendingKey(account)) === 'true'
+}
+
 export function clearPendingReencryption(account: string): void {
   localStorage.removeItem(reencryptPendingKey(account))
 }

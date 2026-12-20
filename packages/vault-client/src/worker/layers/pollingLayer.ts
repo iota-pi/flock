@@ -2,14 +2,13 @@ import { fireAndForget } from '../../utils/fireAndForget'
 import { DataVersionTracker } from '../DataVersionTracker'
 import type { ForegroundTracker } from '../ForegroundTracker'
 import { ManifestSyncManager } from '../ManifestSyncManager'
-import { SnapshotFormatUpgrade } from '../SnapshotFormatUpgrade'
 import { SyncOrchestrator, type SyncOrchestratorDeps } from '../SyncOrchestrator'
 import { SyncPoller } from '../SyncPoller'
 import type { InboundLayer } from './inboundLayer'
 import type { LayerContext } from './layerContext'
 import type { OutboundLayer } from './outboundLayer'
 import type { SnapshotLayer } from './snapshotLayer'
-import { createServerHeadsAdvancer, type StorageLayer } from './storageLayer'
+import type { StorageLayer } from './storageLayer'
 
 export interface PollingLayerDeps extends
   Pick<
@@ -29,7 +28,6 @@ export interface PollingLayerDeps extends
 /** What runs the other layers as the phases of a poll, and decides when to poll */
 export interface PollingLayer {
   dataVersionTracker: DataVersionTracker
-  snapshotFormatUpgrade: SnapshotFormatUpgrade | null
   manifestSyncManager: ManifestSyncManager
   poller: SyncPoller
   orchestrator: SyncOrchestrator
@@ -39,7 +37,7 @@ export function buildPollingLayer(context: LayerContext, deps: PollingLayerDeps)
   const { accountId, session, clientEventHub, apiClient, keys, domain, legacy } = context
   const {
     docStore, indexManager, itemSyncState, recoveryManager, snapshotSchedule, itemOperations, accountSettings,
-    manifestHydrator, itemReconciler, puller, logExchange, changeOutbox, snapshotRewriter, snapshotPusher,
+    manifestHydrator, itemReconciler, puller, logExchange, changeOutbox, snapshotPusher,
     foregroundTracker,
   } = deps
 
@@ -50,24 +48,12 @@ export function buildPollingLayer(context: LayerContext, deps: PollingLayerDeps)
     maxDeviceVersion: deps.maxDeviceVersion,
   })
 
-  const snapshotFormatUpgrade = legacy.upgradeSnapshotFormat
-    ? new SnapshotFormatUpgrade({
-      accountId,
-      onUpgraded: () => fireAndForget(
-        dataVersionTracker.onSnapshotsUpgraded(),
-        'SyncWorkerContext:raiseAccountDataVersion',
-      ),
-      rewriteSnapshots: signal => snapshotRewriter.request({ signal }),
-    })
-    : null
-
   const manifestSyncManager = new ManifestSyncManager({
     accountId,
     session,
     docStore,
     indexManager,
     snapshotSchedule,
-    snapshotPusher,
     keys,
     recoveryManager,
     apiClient,
@@ -81,10 +67,8 @@ export function buildPollingLayer(context: LayerContext, deps: PollingLayerDeps)
     uploadHeadlessSnapshots: legacy.uploadHeadlessSnapshots,
     reapplyLostDeletes: legacy.reapplyLostDeletes,
     onSyncedWithoutFailures: () => {
-      snapshotFormatUpgrade?.onSyncedWithoutFailures()
       fireAndForget(dataVersionTracker.onSyncedWithoutFailures(), 'SyncWorkerContext:recordDeviceDataVersion')
     },
-    onSnapshotCovered: createServerHeadsAdvancer({ docStore, itemSyncState }),
     onManifestSynced: () => itemReconciler.onManifestSynced(),
     itemSyncState,
   })
@@ -97,7 +81,6 @@ export function buildPollingLayer(context: LayerContext, deps: PollingLayerDeps)
     reconciler: itemReconciler,
     runManifestPhase: (stage, signal) => manifestSyncManager.runPhase(stage, signal),
     snapshots: snapshotPusher,
-    rewrites: snapshotRewriter,
   })
 
   const orchestrator = new SyncOrchestrator({
@@ -114,5 +97,5 @@ export function buildPollingLayer(context: LayerContext, deps: PollingLayerDeps)
     getSnapshotDueAt: () => snapshotSchedule.nextDueAt,
   })
 
-  return { dataVersionTracker, snapshotFormatUpgrade, manifestSyncManager, poller, orchestrator }
+  return { dataVersionTracker, manifestSyncManager, poller, orchestrator }
 }

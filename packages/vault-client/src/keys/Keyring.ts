@@ -22,7 +22,8 @@ export interface KeyProvider {
   /** Waits up to `timeoutMs` for the key with this version to be loaded. Returns whether it was. */
   waitForKey(kver: string, timeoutMs?: number): Promise<boolean>
   /**
-   * Encrypts with the active key. Pass the `docId` of the document the bytes belong to, to bind them
+   * Encrypts with the key active at the time of the call, so calls made without awaiting between them
+   * use the same one. Pass the `docId` of the document the bytes belong to, to bind them
    * to it, and `purpose` when they are something other than the document itself.
    */
   encryptBytes(bytes: Uint8Array, docId?: string, purpose?: DocBindingPurpose): Promise<CryptoResult>

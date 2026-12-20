@@ -23,8 +23,8 @@ const log = createLogger('ItemSyncState')
 
 /**
  * A field of an item's sync record, which a save writes only if this tab changed it. The pending and
- * awaiting marks aren't: they're written at once (`markPending`, `resetBaseVersion`), and a save never
- * touches them.
+ * awaiting marks aren't: they're written at once (`markPending`, `resetBaseVersion`, `awaitSnapshots`),
+ * and a save clears only the awaiting marks it's given (`recordMerged`, `stopAwaitingSnapshots`).
  */
 type ItemSyncField = Exclude<keyof ItemSyncRecord, 'itemId' | 'pending' | 'awaitingSnapshot'>
 
@@ -34,6 +34,19 @@ export interface ItemSyncStateDeps {
   db: Pick<SyncLogDatabase, 'getAll' | 'update'>
   session: Pick<SyncSessionState, 'isShutdown'>
   now?: () => number
+}
+
+/** A server snapshot (or its deletion) that the item's stored doc holds, having merged it or had it already */
+export interface MergedSnapshot {
+  itemId: ItemId
+  /** The snapshot's server version */
+  version: number
+  /** The snapshot's heads, when known */
+  heads?: string[]
+  /** The item's loaded doc, to compare `heads` with its server heads in */
+  doc?: Automerge.Doc<unknown>
+  /** Whether the snapshot holds every change this device pulled (S2) */
+  isPullConfirmed?: boolean
 }
 
 /**
@@ -114,7 +127,7 @@ export class ItemSyncState {
   }
 
   /**
-   * The records load at start (`SyncLogPuller.loadState`), before the API answers, so nothing can
+   * The records load at start (`SyncWorkerContext.loadItemRecords`), before the API answers, so nothing can
    * have changed them or marked an item pending yet. A pending mark isn't saved with the rest, so
    * `unsaved` doesn't show it.
    */
@@ -183,7 +196,7 @@ export class ItemSyncState {
    * ancestor of either set is on the server, so the same goes for their frontier. Without a loaded doc
    * to compare them in, existing heads stay, which can only claim less.
    */
-  advanceServerHeads(itemId: ItemId, heads: string[], doc: Automerge.Doc<unknown> | undefined): void {
+  private advanceServerHeads(itemId: ItemId, heads: string[], doc: Automerge.Doc<unknown> | undefined): void {
     if (!this.hasServerHeads(itemId)) {
       this.setServerHeads(itemId, heads)
     } else if (doc) {
@@ -204,15 +217,26 @@ export class ItemSyncState {
   }
 
   /**
-   * Raises base versions and saves them, logging a failure. The caller has stored docs that hold those
-   * snapshots (or their deletion), so the items no longer wait for them.
+   * Records snapshots as merged: their heads are on the server, they raise the items' base versions,
+   * the items no longer wait for them, and they may confirm pulled changes. One transaction writes it
+   * all, after the docs are in storage (rule 1). A failure is logged: the items then go on waiting,
+   * and the next save writes the rest.
    */
-  async importBaseVersions(updates: Array<[ItemId, number]>): Promise<void> {
-    for (const [itemId, version] of updates) {
+  async recordMerged(merged: MergedSnapshot[]): Promise<void> {
+    if (this.stopped) return
+    for (const { itemId, version, heads, doc, isPullConfirmed } of merged) {
+      if (heads) {
+        try {
+          this.advanceServerHeads(itemId, heads, doc)
+        } catch (error) {
+          // The old heads only claim less, so this mustn't keep the rest from being recorded
+          log.warn(`Couldn't record the server heads of ${itemId}`, error)
+        }
+      }
       this.raiseBaseVersion(itemId, version)
+      if (isPullConfirmed) this.forgetPulledChange(itemId)
     }
-    await this.persist()
-    await this.stopAwaitingSnapshots(updates.map(([itemId]) => itemId))
+    await this.persist(this.awaitingTicks(merged.map(({ itemId }) => itemId)))
   }
 
   /**
@@ -234,6 +258,20 @@ export class ItemSyncState {
   }
 
   /**
+   * Marks items as awaiting the server's snapshot, after a manifest sync found one it couldn't merge.
+   * Their local copies stay, so unlike `resetBaseVersion` it keeps their base versions. Throws if it
+   * can't be stored, but the marks then stay in memory, so this session still holds the uploads.
+   */
+  async awaitSnapshots(itemIds: ItemId[]): Promise<void> {
+    if (itemIds.length === 0 || this.stopped) return
+    const awaitingSnapshot = createTick()
+    for (const itemId of itemIds) {
+      this.entry(itemId).awaitingSnapshot = awaitingSnapshot
+    }
+    await updateItemSyncRecords(this.deps.db, itemIds, record => ({ ...record, awaitingSnapshot }))
+  }
+
+  /**
    * Whether the local doc may lack what only the server's snapshot holds, such as a change too large
    * for the log. Uploads are unconditional, so one now could lose that for good: the builder holds the
    * item's snapshot until the server's has merged, or a manifest shows that it has none. The item stays
@@ -249,28 +287,24 @@ export class ItemSyncState {
   }
 
   /**
-   * Clears the items' awaiting marks, once their docs hold the server's snapshot or it has none. A
-   * stored mark another session has set since stays. If the write fails, the items go on waiting, and
+   * Clears the items' awaiting marks, once the server turns out to have no snapshot of them
+   * (`recordMerged` clears them when one has merged). If the write fails, the items go on waiting, and
    * the next manifest sync tries again. One still dirty goes up with the next upload: hydration makes
-   * that due soon if the doc holds more than the snapshot, and every manifest sync uploads first.
+   * that due soon if the doc holds more than the snapshot, and a manifest sync makes it due in its own poll.
    */
   async stopAwaitingSnapshots(itemIds: ItemId[]): Promise<void> {
-    const ticks = new Map(itemIds.filter(itemId => this.isAwaitingSnapshot(itemId))
-      .map(itemId => [itemId, this.items.get(itemId)?.awaitingSnapshot]))
-    if (ticks.size === 0) return
-    try {
-      await this.deps.db.update<ItemSyncRecord>(SYNC_LOG_STORES.items, Array.from(ticks.keys()), (current, key) => {
-        if (!current || current.awaitingSnapshot !== ticks.get(key as ItemId)) return undefined
-        const { awaitingSnapshot: _, ...rest } = current
-        return rest
-      })
-    } catch (error) {
-      log.error('Failed to record merged snapshots; holding back uploads of their items', error)
-      return
+    const ticks = this.awaitingTicks(itemIds)
+    if (ticks.size > 0) await this.persist(ticks)
+  }
+
+  /** The ticks of the items' awaiting marks, for those that have one */
+  private awaitingTicks(itemIds: ItemId[]): Map<ItemId, number> {
+    const ticks = new Map<ItemId, number>()
+    for (const itemId of itemIds) {
+      const tick = this.items.get(itemId)?.awaitingSnapshot
+      if (tick !== undefined) ticks.set(itemId, tick)
     }
-    for (const itemId of ticks.keys()) {
-      delete this.items.get(itemId)?.awaitingSnapshot
-    }
+    return ticks
   }
 
   /** Every item's base version that's known */
@@ -441,10 +475,14 @@ export class ItemSyncState {
   async confirmPulledChanges(itemIds: ItemId[]): Promise<void> {
     if (itemIds.length === 0 || this.stopped) return
     for (const itemId of itemIds) {
-      delete this.entry(itemId).pulledAt
-      this.markUnsaved(itemId, 'pulledAt')
+      this.forgetPulledChange(itemId)
     }
     await this.save()
+  }
+
+  private forgetPulledChange(itemId: ItemId): void {
+    delete this.entry(itemId).pulledAt
+    this.markUnsaved(itemId, 'pulledAt')
   }
 
   /**
@@ -546,9 +584,9 @@ export class ItemSyncState {
   }
 
   /** Like `save`, but logs a failure */
-  private async persist(): Promise<void> {
+  private async persist(endedWaits?: ReadonlyMap<ItemId, number>): Promise<void> {
     try {
-      await this.save()
+      await this.save(endedWaits)
     } catch (error) {
       log.error('Failed to save item sync records', error)
     }
@@ -557,11 +595,14 @@ export class ItemSyncState {
   /**
    * Writes the fields this tab changed, in one transaction, keeping the stored values of the rest.
    * Throws a failure, for callers that must know the records were saved, and the fields stay unsaved.
+   *
+   * The same transaction clears the awaiting marks in `endedWaits`, given as each item's tick. One that
+   * has been set again since, here or by another session, stays.
    */
-  async save(): Promise<void> {
+  async save(endedWaits: ReadonlyMap<ItemId, number> = new Map()): Promise<void> {
     this.saveDebounced.cancel()
     await this.saveMutex.runExclusive(async () => {
-      if (this.unsaved.size === 0) return
+      if (this.unsaved.size === 0 && endedWaits.size === 0) return
       const changed = new Map(this.unsaved)
       this.unsaved.clear()
       // The values as they are now, which a change during the write can't alter
@@ -570,8 +611,14 @@ export class ItemSyncState {
       try {
         await updateItemSyncRecords(
           this.deps.db,
-          Array.from(changed.keys()),
-          record => withChanges(record, values.get(record.itemId)!, changed.get(record.itemId)!),
+          Array.from(new Set([...changed.keys(), ...endedWaits.keys()])),
+          stored => {
+            const { itemId } = stored
+            const fields = changed.get(itemId)
+            const record = fields ? withChanges(stored, values.get(itemId)!, fields) : { ...stored }
+            if (record.awaitingSnapshot === endedWaits.get(itemId)) delete record.awaitingSnapshot
+            return record
+          },
         )
       } catch (error) {
         for (const [itemId, fields] of changed) {
@@ -581,6 +628,10 @@ export class ItemSyncState {
         throw error
       } finally {
         this.saving = new Map()
+      }
+      for (const [itemId, tick] of endedWaits) {
+        const entry = this.items.get(itemId)
+        if (entry?.awaitingSnapshot === tick) delete entry.awaitingSnapshot
       }
     })
   }

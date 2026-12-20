@@ -1,6 +1,6 @@
 import type { Mock, MockInstance } from 'vitest'
 import { SyncOrchestrator, type SyncOrchestratorDeps } from './SyncOrchestrator'
-import type { PollCadence } from './pollSchedule'
+import { backoffDelay, type PollCadence } from './pollSchedule'
 import { SyncSessionState } from './SyncSessionState'
 import { ClientEventHub } from './SyncEventHub'
 import type { PollOutcome } from './SyncPoller'
@@ -60,7 +60,6 @@ describe('SyncOrchestrator', () => {
     mockPuller = {
       loadState: vi.fn().mockResolvedValue(undefined),
       hasImmediatePendingPulls: vi.fn().mockReturnValue(false),
-      isCaughtUp: true,
     }
 
     clientEventHub = new ClientEventHub()
@@ -561,6 +560,19 @@ describe('SyncOrchestrator', () => {
       orchestrator.onSnapshotDue()
 
       expect(await pollsAround(30_000)).toEqual([0, 1])
+    })
+
+    // Rule 4: a failed catch-up stays asked for, and uploads nothing, so both stay due
+    it('backs off after a failed catch-up, though its manifest sync and snapshots are still due', async () => {
+      mockPoller.executePoll.mockResolvedValue('failure')
+      mockManifestSyncManager.getDueAt.mockImplementation(() => Date.now())
+      snapshotDueAt = Date.now() - 1000
+      await startPolling()
+      orchestrator.onSnapshotDue()
+
+      expect(await pollsAround(backoffDelay(1))).toEqual([0, 1])
+      orchestrator.onSnapshotDue()
+      expect(await pollsAround(backoffDelay(2))).toEqual([0, 1])
     })
   })
 

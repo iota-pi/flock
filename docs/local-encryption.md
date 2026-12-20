@@ -77,18 +77,18 @@ Level 2 has no device or hydrator gate, so the main app routes accounts to `/mig
 
 Blockers: `legacyKeyDerivation` when `kdf?.algorithm !== 'argon2id'`, and `passwordDerivedDataKey` when the account lacks `randomDataKeys` and either v1 is still active (`keyringVersion` ≤ 1) or any live item's snapshot has `kver` `'1'` (or none).
 
-**Each step is chosen from the account's current state, never from a flag on this device,** so the flow resumes correctly after an interruption on any device:
+**Each step is chosen from the account's current state, never from a flag on this device,** so the flow resumes correctly after an interruption on any device. The one flag, the mark of an unfinished run (`reencryptPending.ts`), only saves rotating again:
 
 | Account state (from the server and the loaded keyring) | Next step |
 |---|---|
 | No Argon2id `kdf` | 1. New password, then 2. password change |
 | Argon2id, active key is `'1'` | 3. Rotate, then re-encrypt |
-| Rotated, `passwordDerivedDataKey` still reported | 3. Re-encrypt only |
+| Rotated, `passwordDerivedDataKey` or `unboundSnapshots` still reported | 3. Finish this device's unfinished run, or else rotate and re-encrypt |
 | No blockers | 4. Raise the level and return |
 
 1. **Ask for a new password.** It must differ from the current one (the old password's PBKDF2 output exists in old backups) and meet the strength floor (`MIN_PASSWORD_STRENGTH`). The user confirms the consequences first, above all that **a forgotten password can't be recovered**.
 2. **Change the password with Argon2id** (`rewrapMasterKey`), which re-wraps the whole keyring, signs out other sessions, clears biometric data and broadcasts `PASSWORD_CHANGED`. **This comes before rotation**, so that signed-out devices stop writing v1 snapshots during re-encryption, and the new random key never lands in a cache wrapped under the old PBKDF2 password.
-3. **Rotate and re-encrypt** (`reencryptAllItems`) once sync has settled, while the server still reports `passwordDerivedDataKey` or `unboundSnapshots`. Rotate only for `passwordDerivedDataKey`, and only if v1 is still active. Items that can't be re-encrypted keep v1, go to manual recovery and keep the blocker.
+3. **Rotate and re-encrypt** (`reencryptAllItems`) once sync has settled, while the server still reports `passwordDerivedDataKey` or `unboundSnapshots`. A run this device left unfinished is resumed without rotating, unless it has nothing left to do (it may have stopped before it rotated). Anything else rotates first, whichever blocker it's for: that puts every snapshot below the active key version, which is what a rewrite looks for, including an unbound one under the previous key. Each new attempt adds a key to the keyring. Items that can't be re-encrypted keep v1, go to manual recovery and keep the blocker.
 4. **Raise the account level.** Poll `checkDataVersion` until the server has raised it, then return to `/`.
 
 **Deferral** is offered only once step 2 has completed. Before that, the main app can't log the account in, so deferring would loop straight back to `/migrate/`.

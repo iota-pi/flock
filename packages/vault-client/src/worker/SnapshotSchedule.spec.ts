@@ -105,15 +105,20 @@ describe('SnapshotSchedule', () => {
     it('takes the item out of the queue, and nothing stays due once none is left', () => {
       schedule.markItemDirty('item-1' as ItemId, 0)
 
-      expect(schedule.deleteDirtyItem('item-1' as ItemId)).toBe(true)
+      schedule.deleteDirtyItem('item-1' as ItemId)
 
       expect(state.dirtyCount).toBe(0)
       expect(schedule.nextDueAt).toBeUndefined()
       expect(schedule.isDue()).toBe(false)
     })
 
-    it('returns false for an item that was not queued', () => {
-      expect(schedule.deleteDirtyItem('item-not-dirty' as ItemId)).toBe(false)
+    it('leaves the queue alone for an item that was not queued', () => {
+      schedule.markItemDirty('item-1' as ItemId, 0)
+
+      schedule.deleteDirtyItem('item-not-dirty' as ItemId)
+
+      expect(state.listDirty()).toEqual(['item-1'])
+      expect(schedule.isDue()).toBe(true)
     })
   })
 

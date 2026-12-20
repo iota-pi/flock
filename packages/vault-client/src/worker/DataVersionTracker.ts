@@ -1,9 +1,6 @@
 import { runStorageOperation } from '../utils/storageManager'
 import { getSyncMetadataStorage, SYNC_METADATA_KEYS } from './stores/syncMetadataStorage'
 import type { DataVersionStatus, MigrationRequiredReason } from '../shared/types'
-import { createLogger } from '../utils/logger'
-
-const log = createLogger('DataVersionTracker')
 
 /** Thrown when sync can't start until the app's migration app has run */
 export class MigrationRequiredError extends Error {
@@ -45,10 +42,9 @@ export interface DataVersionTrackerDeps {
  *   local data starts at the current version. Each status check writes it again after such a sync,
  *   so a level reached between syncs (the WAL cleared, say) doesn't wait for the next one.
  * - The account level is raised by the server, which checks the account's stored data first. The
- *   active tab asks once per session, after this device has rewritten its snapshots.
+ *   migration app asks with each status check.
  */
 export class DataVersionTracker {
-  private hasAskedServer = false
   private hasSyncedWithoutFailures = false
 
   constructor(private readonly deps: DataVersionTrackerDeps) {}
@@ -71,15 +67,6 @@ export class DataVersionTracker {
     const device = await readDeviceDataVersion(this.deps.accountId)
     const { dataVersion, blockers, blockedItems } = await this.deps.raiseAccountDataVersion()
     return { device, account: dataVersion, blockers, ...(blockedItems ? { blockedItems } : {}) }
-  }
-
-  async onSnapshotsUpgraded(): Promise<void> {
-    if (this.deps.dataVersion === 0 || this.hasAskedServer) return
-    this.hasAskedServer = true
-    const { dataVersion, blockers } = await this.deps.raiseAccountDataVersion()
-    if (blockers.length > 0) {
-      log.info(`Account data is at version ${dataVersion}; still to migrate: ${blockers.join(', ')}`)
-    }
   }
 
   private async recordDeviceVersion(): Promise<void> {

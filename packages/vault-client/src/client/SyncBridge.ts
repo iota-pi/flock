@@ -3,7 +3,7 @@ import type * as Comlink from 'comlink'
 import { hasVaultKey, reloadKeyringFromStorage, syncKeyringFromServer } from '../keys/vault'
 import { handleSessionExpired, getVaultSession, onLateSession } from '../keys/session'
 import type { ManualRecoveryEntry } from '../shared/manualRecoveryStore'
-import type { ReencryptCallOptions, ReencryptResult, SyncDiagnostics, VaultDoc, VaultMetadata } from '../shared/types'
+import type { ReencryptCallOptions, ReencryptResult, ReencryptScope, SyncDiagnostics, VaultDoc, VaultMetadata } from '../shared/types'
 import type { SyncApi } from '../worker/syncProtocol'
 import { WorkerLifecycleManager, type WorkerShutdownOptions } from './WorkerLifecycleManager'
 import { SyncEventProcessor } from './SyncEventProcessor'
@@ -420,28 +420,22 @@ export class SyncBridgeService<TDoc extends VaultDoc = VaultDoc, TMeta extends V
   }
 
   reencryptAllItems(
-    onProgress?: (done: number, total: number) => void,
-    options: ReencryptCallOptions = {},
+    onProgress: (done: number, total: number) => void,
+    options: ReencryptCallOptions & ReencryptScope,
   ): Promise<ReencryptResult> {
     return this.execute(api => this.callReencryption(api, options, async () => {
-      const unsubscribe = onProgress
-        ? this.eventProcessor.subscribeReencryptProgress(onProgress)
-        : undefined
+      const unsubscribe = this.eventProcessor.subscribeReencryptProgress(onProgress)
       try {
-        return await api.reencryptAllItems({ waitTimeoutMs: options.waitTimeoutMs })
+        return await api.reencryptAllItems({ belowKeyVersion: options.belowKeyVersion })
       } finally {
-        unsubscribe?.()
+        unsubscribe()
       }
     }))
   }
 
   /** Waits until a re-encryption could push, without rewriting anything */
   prepareReencryption(options: ReencryptCallOptions = {}): Promise<void> {
-    return this.execute(api => this.callReencryption(
-      api,
-      options,
-      () => api.prepareReencryption({ waitTimeoutMs: options.waitTimeoutMs }),
-    ))
+    return this.execute(api => this.callReencryption(api, options, () => api.prepareReencryption()))
   }
 
   /** Stops the re-encryption in flight and clears what it has queued */
@@ -454,14 +448,13 @@ export class SyncBridgeService<TDoc extends VaultDoc = VaultDoc, TMeta extends V
     return this.execute(api => api.getSyncDiagnostics())
   }
 
-  /** Reports the call's stages, and cancels the worker's run when `options.signal` aborts */
+  /** Cancels the worker's run when `options.signal` aborts */
   private async callReencryption<T>(
     api: Comlink.Remote<SyncApi>,
-    { onStage, signal }: ReencryptCallOptions,
+    { signal }: ReencryptCallOptions,
     call: () => Promise<T>,
   ): Promise<T> {
     checkAlive(signal, true, 'Re-encryption cancelled')
-    const unsubscribeStage = onStage ? this.eventProcessor.subscribeReencryptStage(onStage) : undefined
     const onAbort = () => {
       api.cancelReencryption().catch(error => log.warn('Failed to cancel re-encryption', error))
     }
@@ -471,7 +464,6 @@ export class SyncBridgeService<TDoc extends VaultDoc = VaultDoc, TMeta extends V
       return await (signal ? untilAborted(pending, signal) : pending)
     } finally {
       signal?.removeEventListener('abort', onAbort)
-      unsubscribeStage?.()
     }
   }
 }

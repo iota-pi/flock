@@ -1,14 +1,12 @@
 import type { VaultDoc } from '../shared/types'
 import type { AutomergeDocStore, AutomergeIndexManager } from './docStore'
 import type { SnapshotSchedule } from './SnapshotSchedule'
-import type { SnapshotPusher } from './SnapshotPusher'
 import type { ItemId, ManifestEntry } from '@vault/shared'
 import type { SyncApiClient } from './SyncApiClient'
 import type { StoreItemsOptions } from './ItemOperations'
 import type { RecoveryManager } from './RecoveryManager'
 import type { SyncSessionState } from './SyncSessionState'
 import { checkAlive, isAbortError } from '../utils/abort'
-import { isRequestFailure } from '../utils/errorClassifier'
 import { SYNC_TIMEOUTS } from '../shared/syncConfig'
 import { calculateSyncDeltas, type QuarantinedItem, type SyncDeltas } from './calculateSyncDeltas'
 import type { ManifestHydrator } from './ManifestHydrator'
@@ -33,27 +31,24 @@ export interface ManifestSyncManagerDeps {
   indexManager: AutomergeIndexManager
   /** Queues items owing the server a snapshot, and makes the queued ones due */
   snapshotSchedule: Pick<SnapshotSchedule, 'requestNow' | 'markItemDirty' | 'markItemsDirtyNow' | 'deleteDirtyItem'>
-  /** Uploads the dirty items' snapshots before the manifest is fetched */
-  snapshotPusher: Pick<SnapshotPusher, 'pushDue'>
   keys: KeyProvider
   recoveryManager: RecoveryManager
   apiClient: SyncApiClient
   /** Fetches the snapshots the manifest shows this device lacks, and merges them in */
   hydrator: Pick<ManifestHydrator, 'fetchAndHydrateRemoteItems'>
   storeItems: (items: VaultDoc[], options?: StoreItemsOptions) => Promise<void>
-  /** Called with a server snapshot the local doc already holds, which wasn't fetched */
-  onSnapshotCovered?: (itemId: ItemId, heads: string[]) => void
   /** Called once a sync has fetched the manifest and merged what it could */
   onManifestSynced?: () => void
   /** The items' base versions, which are dirty, and their unconfirmed pulls for snapshot coverage's S2 */
   itemSyncState: Pick<
     ItemSyncState,
     | 'listBaseVersions'
-    | 'importBaseVersions'
+    | 'recordMerged'
     | 'listUnconfirmedPulls'
     | 'confirmPulledChanges'
     | 'dirtyCount'
     | 'isDirty'
+    | 'awaitSnapshots'
     | 'listAwaitingSnapshot'
     | 'stopAwaitingSnapshots'
     | 'listDirty'
@@ -121,6 +116,14 @@ function strongerMode(a: ManifestMode | undefined, b: ManifestMode): ManifestMod
   return a !== undefined && MODE_STRENGTH[a] >= MODE_STRENGTH[b] ? a : b
 }
 
+/**
+ * A time this device recorded, or 0 if it's later than now. The clock was ahead then and has since been
+ * corrected, so whatever counts from that time would otherwise wait until real time caught up with it.
+ */
+function ignoreFutureTime(time: number, now: number): number {
+  return time > now ? 0 : time
+}
+
 const NOT_SYNCED: ManifestPhaseResult = { added: [], success: false, fetchedManifest: false }
 
 class OpenAsk implements ManifestAsk {
@@ -177,12 +180,15 @@ export class ManifestSyncManager {
   getDueAt(now = Date.now()): number | undefined {
     if (!this.isAlive()) return undefined
     if (this.asks.size > 0) return now
-    return this.periodicDueAt
+    return this.getPeriodicDueAt(now)
   }
 
-  private get periodicDueAt(): number | undefined {
+  private getPeriodicDueAt(now: number): number | undefined {
     if (this.lastCleanAt === undefined) return undefined
-    return Math.max(this.lastCleanAt + MANIFEST_SYNC_MIN_GAP_MS, this.lastAttemptAt + MANIFEST_SYNC_INTERVAL_MS)
+    return Math.max(
+      ignoreFutureTime(this.lastCleanAt, now) + MANIFEST_SYNC_MIN_GAP_MS,
+      ignoreFutureTime(this.lastAttemptAt, now) + MANIFEST_SYNC_INTERVAL_MS,
+    )
   }
 
   /**
@@ -204,8 +210,9 @@ export class ManifestSyncManager {
     for (const ask of joining) {
       mode = strongerMode(mode, ask.options.mode)
     }
-    const periodicDueAt = this.periodicDueAt
-    if (stage === 'afterRead' && mode === undefined && periodicDueAt !== undefined && Date.now() >= periodicDueAt) {
+    const now = Date.now()
+    const periodicDueAt = this.getPeriodicDueAt(now)
+    if (stage === 'afterRead' && mode === undefined && periodicDueAt !== undefined && now >= periodicDueAt) {
       mode = 'due'
     }
     if (mode === undefined) return null
@@ -260,6 +267,26 @@ export class ManifestSyncManager {
   }
 
   /**
+   * Holds the uploads of items whose newer server snapshot couldn't be merged, until a later sync merges
+   * it. The sync still counts as having caught the device up, and its log rows may have expired, so an
+   * upload could replace the only copy of another device's changes. An item this device doesn't have yet
+   * is held too, since the log may still create it without all its snapshot holds. One quarantined for
+   * this very snapshot, which only a forced sync fetches again, is left as its quarantine left it.
+   */
+  private async holdUnmergedItems(
+    unmerged: ItemId[],
+    manifest: ManifestEntry[],
+    quarantinedMap: ReadonlyMap<ItemId, QuarantinedItem>,
+  ): Promise<void> {
+    if (unmerged.length === 0) return
+    const versions = new Map(manifest.map(entry => [entry.itemId, entry.version]))
+    const isKnownFailure = (itemId: ItemId) => (
+      (versions.get(itemId) ?? 0) <= (quarantinedMap.get(itemId)?.serverVersion ?? -1)
+    )
+    await this.deps.itemSyncState.awaitSnapshots(unmerged.filter(itemId => !isKnownFailure(itemId)))
+  }
+
+  /**
    * Each item's base version, and whether it's queued for a snapshot. One awaiting the server's counts
    * as having none, whatever its record says, so that snapshot is fetched or found in the doc.
    */
@@ -284,32 +311,26 @@ export class ManifestSyncManager {
   ): Promise<{ skip: boolean; hasKnownItems: boolean; knownItemIds: ItemId[] }> {
     checkAlive(signal, this.isAlive)
     const knownItemIds = await this.deps.indexManager.listItemIds()
+    const now = Date.now()
     // Read once per session, at its first phase, and kept since
-    const lastManifestSyncTime = this.lastCleanAt ?? 0
+    const lastManifestSyncTime = ignoreFutureTime(this.lastCleanAt ?? 0, now)
 
     const hasKnownItems = knownItemIds.length > 0
-    const timeSinceLastSync = lastManifestSyncTime > 0 ? Date.now() - lastManifestSyncTime : Infinity
+    const timeSinceLastSync = lastManifestSyncTime > 0 ? now - lastManifestSyncTime : Infinity
     const skip = this.shouldSkipSync(mode, hasKnownItems, timeSinceLastSync)
 
     return { skip, hasKnownItems, knownItemIds }
   }
 
   /**
-   * Uploads every dirty item's snapshot through the snapshot phase's upload. The manifest sync is
-   * itself a phase of the poll, so nothing else is uploading. A request that fails as a whole fails
-   * the sync (rule 4); anything else is left to the snapshot phase, which uploads them again.
+   * Makes every dirty item due, for the poll's snapshot phase to upload once the server's snapshots
+   * have merged. Not past a quota deferral, or every manifest sync of an account at its quota would
+   * send a batch to be refused.
    */
-  private async flushPendingSnapshotsSafely(signal: AbortSignal): Promise<void> {
-    const { itemSyncState, snapshotSchedule, snapshotPusher } = this.deps
-    if (itemSyncState.dirtyCount === 0) return
-    try {
-      // Not past a quota deferral, or every manifest sync of an account at its quota sends a batch to be refused
-      snapshotSchedule.requestNow()
-      await snapshotPusher.pushDue(signal)
-    } catch (flushErr) {
-      if (signal.aborted || isAbortError(flushErr) || isRequestFailure(flushErr)) throw flushErr
-      log.warn('Failed to flush pending snapshots before sync', flushErr)
-    }
+  private makeDirtyItemsDue(): void {
+    // With nothing dirty, the request would make a later edit's snapshot due at once
+    if (this.deps.itemSyncState.dirtyCount === 0) return
+    this.deps.snapshotSchedule.requestNow()
   }
 
   private async recordSyncCompletion(hasFailures: boolean): Promise<void> {
@@ -332,10 +353,6 @@ export class ManifestSyncManager {
       this.deps.onSyncedWithoutFailures?.()
       return { added: [], success: true, fetchedManifest: false }
     }
-
-    // Flushed first so the manifest includes them; otherwise they look missing and are pushed again
-    await this.flushPendingSnapshotsSafely(signal)
-    checkAlive(signal, this.isAlive)
 
     const manifest = await this.fetchRemoteManifest(signal)
     checkAlive(signal, this.isAlive)
@@ -362,7 +379,7 @@ export class ManifestSyncManager {
       localVersionsMap: localState.localVersionsMap,
     })
 
-    // Step 2: Push local updates
+    // Step 2: Queue local updates
     await this.pushLocalUpdates(deltas)
     checkAlive(signal, this.isAlive)
 
@@ -381,8 +398,13 @@ export class ManifestSyncManager {
       )
       added = hydrationResult.added
       hasFailures = hydrationResult.hasFailures
+      // Before anything can stop the sync, which would leave the items free to upload
+      await this.holdUnmergedItems(hydrationResult.unmerged, manifest, localState.quarantinedMap)
       checkAlive(signal, this.isAlive)
     }
+
+    // Step 4: Leave the dirty items to the poll's snapshot phase
+    this.makeDirtyItemsDue()
 
     this.deps.onManifestSynced?.()
 
@@ -415,7 +437,9 @@ export class ManifestSyncManager {
       }
       // The tombstones must be stored before the base version says this device has them (rule 1)
       await this.deps.docStore.flushToStorage(deltas.locallyTombstonedSnapshots.map(item => item.id))
-      await this.deps.itemSyncState.importBaseVersions(deltas.deletedVersionUpdates)
+      await this.deps.itemSyncState.recordMerged(
+        deltas.deletedVersionUpdates.map(([itemId, version]) => ({ itemId, version })),
+      )
     }
 
     if (this.deps.reapplyLostDeletes) {
@@ -464,7 +488,11 @@ export class ManifestSyncManager {
     signal: AbortSignal,
   ): Promise<void> {
     const unconfirmedPulls = this.deps.itemSyncState.listUnconfirmedPulls()
-    const graceStart = Date.now() - PULLED_CHANGES_GRACE_MS
+    const now = Date.now()
+    const isPastGrace = (itemId: ItemId) => {
+      const pulledAt = unconfirmedPulls.get(itemId)
+      return pulledAt !== undefined && ignoreFutureTime(pulledAt, now) <= now - PULLED_CHANGES_GRACE_MS
+    }
     const forgotten = this.forgetDeletedPulls(manifest, unconfirmedPulls)
     const found = await findSnapshotsCoveredLocally({
       manifest,
@@ -482,11 +510,11 @@ export class ManifestSyncManager {
 
     // Before the base versions, so one save writes both: a crash that kept only a base version would
     // leave nothing to say the item owes a snapshot
-    const confirmed: ItemId[] = [...forgotten]
+    const confirmed = new Set<ItemId>()
     for (const { itemId, heads, docHeads, isNewer } of found) {
       if (areHeadsEqual(heads, docHeads)) {
-        if (unconfirmedPulls.has(itemId)) confirmed.push(itemId)
-      } else if (isNewer || (unconfirmedPulls.get(itemId) ?? Infinity) <= graceStart) {
+        if (unconfirmedPulls.has(itemId)) confirmed.add(itemId)
+      } else if (isNewer || isPastGrace(itemId)) {
         this.deps.snapshotSchedule.markItemDirty(itemId, UPSTREAM_SNAPSHOT_DEBOUNCE_MS)
       }
     }
@@ -500,16 +528,19 @@ export class ManifestSyncManager {
       // The doc may hold the snapshot only in memory, such as changes pulled moments ago. Saving an
       // unchanged doc is a no-op.
       await this.deps.docStore.flushToStorage(covered.map(({ itemId }) => itemId))
-      await this.deps.itemSyncState.importBaseVersions(covered.map(({ itemId, version }) => [itemId, version]))
-      for (const { itemId, heads } of covered) {
-        this.deps.onSnapshotCovered?.(itemId, heads)
-      }
+      await this.deps.itemSyncState.recordMerged(covered.map(({ itemId, version, heads }) => ({
+        itemId,
+        version,
+        heads,
+        doc: this.deps.docStore.readLoadedDoc(itemId),
+        isPullConfirmed: confirmed.has(itemId),
+      })))
       log.info(`Skipped fetching ${covered.length} snapshots this device already has`)
     }
 
-    if (confirmed.length > 0) {
-      await this.deps.itemSyncState.confirmPulledChanges(confirmed)
-    }
+    // The rest have no newer snapshot to record
+    for (const { itemId } of covered) confirmed.delete(itemId)
+    await this.deps.itemSyncState.confirmPulledChanges([...forgotten, ...confirmed])
   }
 
   /**

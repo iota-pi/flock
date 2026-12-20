@@ -6,7 +6,8 @@ import {
   SnapshotBuilder,
   toTombstoneSnapshot,
 } from './SnapshotBuilder'
-import { VaultNotInitializedError } from '../keys/Keyring'
+import { Keyring, VaultNotInitializedError } from '../keys/Keyring'
+import { generateVaultKey } from '../keys/crypto'
 import { createMockKeyProvider, createMockVault, noLogCoverage } from './__test__/testUtils'
 import { spyOnExports } from '../../test/moduleMocks'
 import { passthroughCodec, type DocCodec } from './domain'
@@ -59,6 +60,23 @@ describe('SnapshotBuilder', () => {
     })
 
     builder = new SnapshotBuilder(mockDocStore, keys, passthroughCodec, noLogCoverage)
+  })
+
+  it('encrypts the document and its heads with one key when the key rotates during the build', async () => {
+    const keyring = new Keyring()
+    keyring.replace(new Map([['2', await generateVaultKey()], ['3', await generateVaultKey()]]), '2')
+    const encryptBytes = keyring.encryptBytes.bind(keyring)
+    vi.spyOn(keyring, 'encryptBytes').mockImplementationOnce(async (...args) => {
+      const result = await encryptBytes(...args)
+      keyring.setActiveVersion('3')
+      return result
+    })
+
+    const result = await new SnapshotBuilder(mockDocStore, keyring, passthroughCodec, noLogCoverage)
+      .build('item-1' as ItemId)
+
+    expect(keyring.activeVersion).toBe('3')
+    expect(result).toMatchObject({ type: 'success', snapshot: { snapshot: { kver: '2' }, heads: { kver: '2' } } })
   })
 
   it('defers an item whose changes have not reached the log, without saving it', async () => {

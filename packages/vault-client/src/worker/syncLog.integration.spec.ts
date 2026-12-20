@@ -1,5 +1,4 @@
 import { FRESH_LOG_GAP_MS, MAX_INCREMENTAL_MESSAGE_BYTES, type ItemId } from '@vault/shared'
-import { generateVaultKey } from '../keys/crypto'
 import type { Keyring } from '../keys/Keyring'
 import * as manualRecoveryStoreModule from '../shared/manualRecoveryStore'
 import { SYNC_TIMEOUTS } from '../shared/syncConfig'
@@ -8,7 +7,7 @@ import { FakeVaultServer } from './__test__/FakeVaultServer'
 import { toDocumentIdFromItemId } from './utils/automerge'
 import { fence } from './__test__/crashFence'
 import { createLinkedClient, gatewayResponse } from '../../test/vaultResponses'
-import { createAccountKeys, Device, installLocalStorage } from './__test__/syncLogHarness'
+import { createAccountKeys, Device, installLocalStorage, rotateKey } from './__test__/syncLogHarness'
 
 const DAY = 24 * 60 * 60 * 1000
 /** Past the puller's debounce on saving the log cursor */
@@ -438,14 +437,14 @@ describe('sync log', () => {
       await a.poll()
       const version = server.items.get(itemId)!.version
       const state = a.services.itemSyncState
-      const importBaseVersions = state.importBaseVersions.bind(state)
-      const spy = vi.spyOn(state, 'importBaseVersions').mockImplementation(async updates => {
-        await importBaseVersions(updates)
+      const recordMerged = state.recordMerged.bind(state)
+      const spy = vi.spyOn(state, 'recordMerged').mockImplementation(async merged => {
+        await recordMerged(merged)
         fence(a.name)
       })
 
       await a.manifestSync()
-      expect(spy).toHaveBeenCalledWith([[itemId, version]])
+      expect(spy).toHaveBeenCalledWith([expect.objectContaining({ itemId, version })])
       await a.crash()
       await a.start()
 
@@ -800,7 +799,7 @@ describe('sync log', () => {
 
       server.isOverLogQuota = true
       expect(await a.poll()).toBe('success')
-      // As the manifest pre-upload asks, which waits a deferral out
+      // As a manifest sync asks, which waits a deferral out
       a.services.snapshotSchedule.requestNow()
       expect(await a.poll()).toBe('success')
 
@@ -895,7 +894,6 @@ describe('sync log', () => {
     ])('fails the poll on a 503 with %s for snapshot uploads, quarantining nothing, and uploads once it has passed', async (_, respond) => {
       const a = await startDevice('device-a')
       const itemId = await a.create('item-1', { title: 'first' })
-      await a.poll()
       const letThrough = answerWith('putSnapshots', respond)
 
       for (let i = 0; i < MORE_POLLS_THAN_QUARANTINE_AN_ITEM; i += 1) {
@@ -914,7 +912,6 @@ describe('sync log', () => {
     it('reports a rejected session on a 401 for snapshot uploads, quarantining nothing', async () => {
       const a = await startDevice('device-a')
       await a.create('item-1', { title: 'first' })
-      await a.poll()
       answerWith('putSnapshots', () => gatewayResponse(401, 'Unauthorized'))
 
       for (let i = 0; i < MORE_POLLS_THAN_QUARANTINE_AN_ITEM; i += 1) {
@@ -927,7 +924,6 @@ describe('sync log', () => {
     it.each(['pollLog', 'putSnapshots'] as const)('defers outbound writes on a 429 for %s, quarantining nothing', async procedure => {
       const a = await startDevice('device-a')
       const itemId = await a.create('item-1', { title: 'first' })
-      if (procedure === 'putSnapshots') await a.poll()
       answerWith(procedure, () => gatewayResponse(429, 'Too Many Requests'))
 
       a.services.snapshotSchedule.requestNow()
@@ -1163,6 +1159,8 @@ describe('sync log', () => {
       const a = await startDevice('device-a')
       const b = await startDevice('device-b')
       const itemId = await a.create('item-1', { title: 'only in the log' })
+      // So that no device can upload one
+      server.isOverStorageQuota = true
       await a.poll()
       await b.poll()
       await b.restart()
@@ -1809,7 +1807,7 @@ describe('sync log', () => {
       await a.edit(itemId, { title: 'unpushed' })
       const rows = server.rows.length
 
-      const result = await a.services.snapshotRewriter.request()
+      const result = await a.services.snapshotRewriter.request({ belowKeyVersion: await rotateKey(keys) })
 
       expect(result).toEqual({ succeeded: [itemId], failed: [] })
       expect(server.rows.length).toBe(rows + 1)
@@ -1828,7 +1826,7 @@ describe('sync log', () => {
         return pushItems(itemIds, signal)
       })
 
-      expect(await a.services.snapshotRewriter.request()).toEqual({ succeeded: [itemId], failed: [] })
+      expect(await a.services.snapshotRewriter.request({ belowKeyVersion: await rotateKey(keys) })).toEqual({ succeeded: [itemId], failed: [] })
       expect(server.items.get(itemId)?.version).toBe(version + 1)
 
       await a.sync()
@@ -1846,15 +1844,17 @@ describe('sync log', () => {
       await a.rewindToOldBuild()
       await a.start()
 
+      const whenCaughtUp = vi.spyOn(a.services.puller, 'whenCaughtUp')
       let finished = false
-      const run = a.services.snapshotRewriter.request().then(result => {
+      const run = a.services.snapshotRewriter.request({ belowKeyVersion: await rotateKey(keys) }).then(result => {
         finished = true
         return result
       })
-      await vi.waitFor(() => expect(a.services.snapshotRewriter.stage).toBe('waitingForSync'))
+      await vi.waitFor(() => expect(whenCaughtUp).toHaveBeenCalled())
       expect(finished).toBe(false)
 
-      await a.poll()
+      // Not `a.poll()`, which would overlap the polls the rewrite runs as soon as this one catches up
+      await a.services.orchestrator.pollNow()
 
       expect(await run).toEqual({ succeeded: [itemId], failed: [] })
     })
@@ -1869,8 +1869,7 @@ describe('sync log', () => {
       expect(itemIds.map(id => server.items.get(id)?.snapshot?.kver)).toEqual(['2', '2', '2'])
 
       // Rotate the key, as `reencryptAllItems` does before asking for the rewrite
-      keys.addKey('3', await generateVaultKey())
-      keys.setActiveVersion('3')
+      const belowKeyVersion = await rotateKey(keys)
 
       // The rewrite's upload is lost with the connection, and the page reloads before it's retried
       const putSnapshots = server.putSnapshots.bind(server)
@@ -1878,7 +1877,7 @@ describe('sync log', () => {
         server.isDown = true
         return putSnapshots(input)
       })
-      await expect(a.services.snapshotRewriter.request()).rejects.toThrow()
+      await expect(a.services.snapshotRewriter.request({ belowKeyVersion })).rejects.toThrow()
       server.isDown = false
       await a.restart()
 
@@ -1893,6 +1892,49 @@ describe('sync log', () => {
       }
     })
 
+    it('resumes an interrupted re-encryption, uploading only what is still under the old key', async () => {
+      const a = await startDevice('device-a')
+      const itemIds: ItemId[] = []
+      for (let i = 0; i < 3; i += 1) {
+        itemIds.push(await a.create(`item-${i}`, { title: `item ${i}` }))
+      }
+      await a.sync()
+      const kvers = () => itemIds.map(id => [server.items.get(id)?.snapshot?.kver, server.items.get(id)?.heads?.kver])
+      const belowKeyVersion = await rotateKey(keys)
+
+      // One item reaches the server under the new key before the run stops
+      await a.edit(itemIds[0], { title: 'rewritten' })
+      await a.sync()
+      expect(kvers()).toEqual([['3', '3'], ['2', '2'], ['2', '2']])
+      await a.restart()
+      await a.sync()
+      const versions = itemIds.map(id => server.items.get(id)!.version)
+
+      const result = await a.services.snapshotRewriter.request({ belowKeyVersion })
+
+      expect(new Set(result.succeeded)).toEqual(new Set(itemIds.slice(1)))
+      expect(result.failed).toEqual([])
+      expect(kvers()).toEqual([['3', '3'], ['3', '3'], ['3', '3']])
+      expect(itemIds.map(id => server.items.get(id)!.version))
+        .toEqual([versions[0], versions[1] + 1, versions[2] + 1])
+    })
+
+    // What the migration app relies on to clear the `unboundSnapshots` blocker
+    it('replaces an unbound snapshot that was under the active key, once the key has rotated', async () => {
+      const a = await startDevice('device-a')
+      const itemId = await a.create('item-1', { title: 'first' })
+      await a.sync()
+      const stored = server.items.get(itemId)!
+      expect(stored.snapshot?.kver).toBe(keys.activeVersion)
+      stored.snapshot = { ...stored.snapshot!, format: undefined }
+
+      const belowKeyVersion = await rotateKey(keys)
+      const result = await a.services.snapshotRewriter.request({ belowKeyVersion })
+
+      expect(result).toEqual({ succeeded: [itemId], failed: [] })
+      expect(server.items.get(itemId)?.snapshot).toMatchObject({ kver: belowKeyVersion, format: expect.anything() })
+    })
+
     it('heals a rewrite that replaced another device\'s snapshot', async () => {
       const a = await startDevice('device-a')
       const b = await startDevice('device-b')
@@ -1903,7 +1945,7 @@ describe('sync log', () => {
       await a.uploadSnapshots()
       server.hiddenSeqs.add(server.head)
 
-      await b.services.snapshotRewriter.request()
+      await b.services.snapshotRewriter.request({ belowKeyVersion: await rotateKey(keys) })
       server.hiddenSeqs.clear()
       await a.poll()
       await a.manifestSync()

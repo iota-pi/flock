@@ -394,7 +394,9 @@ export default $config({
             // a failed check stops the upload, and the API deploys before the site, which clients
             // rely on. The site is built beforehand, without deploy credentials
             // (.github/workflows/deploy.yml), so it only knows these values from src/deployments.ts.
-            DEPLOY_CHECK: $resolve([vaultApiGateway.url, vapidPublicKey?.value ?? ""]).apply(
+            // The gateway's URL doesn't change when the API's code does, so it doesn't wait for the
+            // Lambda: its ARN does, as an output resolves only once its resource's update is done.
+            DEPLOY_CHECK: $resolve([vaultApiGateway.url, vapidPublicKey?.value ?? "", vaultApi.arn]).apply(
               ([url, vapidKey]) => {
                 const endpoint = url.replace(/\/$/, "");
                 if (endpoint !== deployment?.vaultEndpoint) {

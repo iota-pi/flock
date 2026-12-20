@@ -399,7 +399,7 @@ describe('accountsRouter security contracts', () => {
     const caller = accountsRouter.createCaller(ctx as any)
 
     const result = await caller.getKeyring({ account: 'acct-1' })
-    expect(result).toEqual({ success: true, keyring: expectedKeyring, randomDataKeys: false })
+    expect(result).toEqual({ success: true, keyring: expectedKeyring })
     expect(ctx.vault.getAccountRecord).toHaveBeenCalledWith({ account: 'acct-1' })
   })
 
@@ -619,7 +619,7 @@ describe('accountsRouter security contracts', () => {
 
       const result = await caller.getKeyring({ account: 'acct-1' })
 
-      expect(result).toEqual({ success: true, keyring: 'encrypted-keyring', randomDataKeys: false })
+      expect(result).toEqual({ success: true, keyring: 'encrypted-keyring' })
       expect(ctx.vault.getAccountRecord).toHaveBeenCalledTimes(1)
       expect(ctx.vault.getAccountRecord).toHaveBeenCalledWith({ account: 'acct-1' })
     })

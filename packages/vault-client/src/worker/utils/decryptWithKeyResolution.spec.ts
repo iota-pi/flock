@@ -97,14 +97,14 @@ describe('decryptWithKeyResolution', () => {
     expect(mockWaitForKeyVersion).not.toHaveBeenCalled()
   })
 
-  it('skips wait if skipWait is true or returns true', async () => {
+  it('skips wait if skipWait is set', async () => {
     mockHasVaultKey.mockReturnValue(false)
     const onKeyVersionMissing = vi.fn()
 
     await expect(
       decryptWithKeyResolution(keys, 
         { cipher: 'c-5', iv: 'iv-5', kver: '5' },
-        { skipWait: kver => kver === '5', onKeyVersionMissing },
+        { skipWait: true, onKeyVersionMissing },
       ),
     ).rejects.toThrow(MissingKeyError)
 

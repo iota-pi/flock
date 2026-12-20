@@ -115,24 +115,11 @@ describe('DataVersionTracker', () => {
     expect(status.device).toBe(3)
   })
 
-  it('asks the server to raise the account version once per session', async () => {
-    const infoSpy = vi.spyOn(console, 'info').mockImplementation(() => {})
-    const { tracker, raiseAccountDataVersion } = createTracker(2, ['unboundSnapshots'])
-
-    await tracker.onSnapshotsUpgraded()
-    await tracker.onSnapshotsUpgraded()
-
-    expect(raiseAccountDataVersion).toHaveBeenCalledTimes(1)
-    expect(infoSpy).toHaveBeenCalledWith(expect.stringContaining('unboundSnapshots'))
-    infoSpy.mockRestore()
-  })
-
   it('does nothing for an app without a data version', async () => {
     const { tracker, raiseAccountDataVersion } = createTracker(0)
 
     await tracker.onStart(false)
     await tracker.onSyncedWithoutFailures()
-    await tracker.onSnapshotsUpgraded()
 
     expect(storage.has(SYNC_METADATA_KEYS.DEVICE_DATA_VERSION)).toBe(false)
     expect(raiseAccountDataVersion).not.toHaveBeenCalled()

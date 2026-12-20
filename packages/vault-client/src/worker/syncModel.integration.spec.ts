@@ -20,6 +20,10 @@ import {
   PollWithHiddenRow,
   quiesce,
   LoseRow,
+  ManifestSyncWithFailedFetch,
+  ManifestSyncWithFastClock,
+  ExpireLog,
+  SetOnline,
   ReplaceFromServer,
   ReplaceWithFailedFetch,
   runScenario,
@@ -156,6 +160,37 @@ describe('sync model', () => {
     },
   )
 
+  // Catch-up counted as done without B's snapshot, and the device's next upload replaced it
+  it('keeps what only the snapshot holds when catch-up can\'t fetch it', { timeout: 60_000 }, async () => {
+    await expect(runScenario(2, [
+      new Create(0),
+      new Poll(0),
+      new UploadSnapshots(0),
+      new Poll(1),
+      new SetOnline(0, false),
+      new Edit(1, 0),
+      new Poll(1),
+      new UploadSnapshots(1),
+      new ExpireLog(),
+      new SetOnline(0, true),
+      new ManifestSyncWithFailedFetch(0, 0),
+    ])).resolves.toBeUndefined()
+  })
+
+  // The time of that sync was trusted, so nothing but the log ran until real time caught up with it
+  it('keeps running manifest syncs after a clock that was ahead is put right', { timeout: 60_000 }, async () => {
+    await expect(runScenario(2, [
+      new Create(0),
+      new Poll(0),
+      new Poll(1),
+      new Edit(1, 0),
+      new Poll(1),
+      new ManifestSyncWithFastClock(0),
+      new Edit(0, 0),
+      new Poll(0),
+    ])).resolves.toBeUndefined()
+  })
+
   // A crash lost an acknowledged edit from its author's doc, whose log cursor had moved past the row
   it('keeps an acknowledged edit through a crash before the Repo stores its doc', { timeout: 60_000 }, async () => {
     await expect(runScenario(1, [
@@ -195,13 +230,13 @@ describe('sync model', () => {
       const { setup, a, b, itemId } = await snapshotOnlyItem()
       // B catches up from the snapshot, and dies just after hydration records its version
       const state = b.services.itemSyncState
-      const importBaseVersions = state.importBaseVersions.bind(state)
-      const spy = vi.spyOn(state, 'importBaseVersions').mockImplementation(async updates => {
-        await importBaseVersions(updates)
+      const recordMerged = state.recordMerged.bind(state)
+      const spy = vi.spyOn(state, 'recordMerged').mockImplementation(async merged => {
+        await recordMerged(merged)
         fence(b.name)
       })
       await b.poll()
-      expect(spy).toHaveBeenCalledWith([[itemId, 1]])
+      expect(spy).toHaveBeenCalledWith([expect.objectContaining({ itemId, version: 1 })])
       await b.crash()
       await b.start()
       // The doc reached storage first

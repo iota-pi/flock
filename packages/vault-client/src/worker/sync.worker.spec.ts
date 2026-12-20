@@ -697,7 +697,7 @@ describe('SyncWorker readiness and queueing before initialization', () => {
         }
       )
 
-      await worker.reencryptAllItems()
+      await worker.reencryptAllItems({ belowKeyVersion: '2' })
 
       expect(eventSpy).toHaveBeenCalledWith({ type: 'reencryptProgress', done: 3, total: 10 })
       expect(eventSpy).toHaveBeenCalledWith({ type: 'reencryptProgress', done: 10, total: 10 })
@@ -716,7 +716,7 @@ describe('SyncWorker readiness and queueing before initialization', () => {
         order.push('rewrap')
       })
 
-      await worker.reencryptAllItems()
+      await worker.reencryptAllItems({ belowKeyVersion: '2' })
 
       expect(order).toEqual(['items', 'rewrap'])
     })

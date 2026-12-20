@@ -25,7 +25,7 @@ All of it runs in one loop. `SyncOrchestrator` runs one poll at a time, waiting 
 2. **Push pending changes and read the log.**
 3. **Manifest sync, `afterRead`:** for any other ask, or the periodic one.
 4. **Heal:** `ItemReconciler.runDue`. It comes after both manifest phases, so a manifest sync makes the waiting items due without asking for another poll.
-5. **Upload due snapshots,** then settle a rewrite's items.
+5. **Upload due snapshots.** It's the only place they're uploaded, and it comes last, so a device merges the server's newer snapshots before it replaces any.
 
 ## Sync log
 
@@ -48,11 +48,11 @@ There's no write-ahead log. The doc is the only copy of a change, so nothing can
 
 - **Server heads** (`ItemSyncState`) are heads whose every ancestor is on the server, in the log or in the item's current snapshot.
   - They must be heads the doc has: for heads it lacks, `getChangesSince` returns the whole history without throwing.
-  - A snapshot the device merges or already holds moves them to the frontier of their old value and the snapshot's heads (`advanceServerHeads`), never back. Otherwise a stale snapshot would make the next push resend everything after it.
+  - A snapshot the device merges or already holds moves them to the frontier of their old value and the snapshot's heads (`ItemSyncState.recordMerged`), never back. Otherwise a stale snapshot would make the next push resend everything after it.
 - **A pending mark** (`ChangeOutbox`) says an item may have changes after its server heads. It's a hint, and a false one costs an empty check.
   - **An edit resolves only once its mark is stored,** so it survives an engine that stops or crashes before pushing: the doc changes, the mark is durable, the call resolves. The same goes for merging a snapshot that lacks local changes. Marks are written through at once, not by the debounced save, and during shutdown too.
   - A mark clears only if its tick is still the one the push read before reading the changes, compared with the stored mark in one transaction.
-  - If storage is full, the edit stands: the mark stays in memory, the user is told, and `StorageRecoveryService.retrySave` writes it later.
+  - If storage is full, the edit stands: the mark stays in memory, the user is told, and `StorageRecoveryService.retrySave` writes it later, along with the docs of every pending or dirty item. Those cover every edit that may be unsaved, since a mark clears only once its doc is stored.
   - A new mark keeps the old one's `createdAt`, so a stuck item's age shows however often it's edited. `blocked` records why a push skipped it.
 - **Push** (`ChangeOutbox.pushItems`) reads the changes under the item lock and splits them into rows of at most `MAX_INCREMENTAL_MESSAGE_BYTES`. **After the acknowledgement, the order matters:** store the doc, save the server heads and dirty flag together, then clear the mark. The push reads the doc in memory, so clearing the mark first could lose changes that never reached storage. If a step fails the mark stays, and the next push repeats the save. A resend is harmless, because Automerge ignores duplicates.
 - **One exchange at a time.** Exchanges run only in polls, so each reads from the cursor the last one left, and `LogExchange` needs no lock. An acknowledgement is recorded before the entries that came with it are applied, and even if the poll was aborted meanwhile, since the rows are stored by then. A session that is shutting down records nothing, because it can't mark the items dirty; its next start resends them.
@@ -82,7 +82,7 @@ A gap is a missing seq between the cursor and the next visible row. The server e
 
 Where reading stopped, and whether the device is catching up, is one state value moved by the pure `transitionLogPull` (`logPullState.ts`).
 
-**Nothing else waits for a gap to fill.** Snapshot uploads and rewrites are held only until catch-up's manifest sync has run (`isCaughtUp`), not until the end of the log. A snapshot that lacks the unread rows is like any other stale one (S2). A held item (see "Held snapshots") waits for the server's snapshot to merge, whichever rows have been read.
+**Nothing else waits for a gap to fill.** Snapshot uploads and rewrites come after catch-up's manifest sync (see "No uploads before catch-up"), but don't wait for the end of the log. A snapshot that lacks the unread rows is like any other stale one (S2). A held item (see "Held snapshots") waits for the server's snapshot to merge, whichever rows have been read.
 
 **Clients from before `truncated`** take a truncated page for the end of the log. They skip nothing, as the cursor stops before the gap. One that is catching up can finish early, and then counts expired rows as lost, which costs a logged error and one more manifest sync.
 
@@ -100,7 +100,7 @@ An entry that can't be applied yet (a failed decryption, a missing key, missing 
 
 ### Rewinding the log
 
-An item whose local copy is gone needs more than its snapshot: the cursor has passed rows whose changes may be in no snapshot yet. So `SyncLogPuller.rewind` takes the device back to a new device's position (cursor 0, no finished pull). Catch-up then runs as usual: a manifest sync, then every row still in the log, with snapshot uploads held until the manifest sync has run (and the item's own for longer: see "Held snapshots"). Applying a row twice changes nothing.
+An item whose local copy is gone needs more than its snapshot: the cursor has passed rows whose changes may be in no snapshot yet. So `SyncLogPuller.rewind` takes the device back to a new device's position (cursor 0, no finished pull). Catch-up then runs as usual: a manifest sync, then every row still in the log, with nothing uploaded until the manifest sync has run (and the item's own for longer: see "Held snapshots"). Applying a row twice changes nothing.
 
 - **The rewind is saved before the copy is removed,** so a crash can't leave the copy gone and the cursor past its rows. If it can't be saved, nothing is removed.
 - **Both run between polls** (`SyncOrchestrator.runBetweenPolls`). A poll between them could move the cursor past the rows again, and one reading a page would take the rewound cursor for a gap.
@@ -152,7 +152,7 @@ Two rules (`ItemSyncState.isCovered`) keep every change in some snapshot, and ma
 - **S1. Log before snapshot.** `SnapshotBuilder` builds a snapshot only when the doc has nothing after its server heads, checked in the same synchronous section as `Automerge.save`. Otherwise it returns `deferred`, and the caller pushes and builds again. So every change in a snapshot is already in the log, except a change the log can't carry (`snapshotOnly`).
 - **S2. Backstop at manifest sync.** A device that holds a change must upload it if nobody else does. `ManifestSyncManager` marks an item dirty when its doc contains the server snapshot's heads and has others too. It checks:
   - snapshots newer than `baseVersion`. The dirty flag is set before the new base version is saved, so one save writes both: after a crash that kept only the version, nothing would look at the item until the grace period below ends;
-  - items with pulled changes no snapshot has confirmed after a day (`pulledAt` in the sync record, `pulledChangesGrace`), which gives the author its chance first. Their server version equals `baseVersion`, so nothing else would look at them. `pulledAt` must be saved before the cursor passes the row, or a parked row is deleted.
+  - items with pulled changes no snapshot has confirmed after a day (`pulledAt` in the sync record, `pulledChangesGrace`), which gives the author its chance first. A `pulledAt` later than now came from a clock that was ahead, and counts as past the day. Their server version equals `baseVersion`, so nothing else would look at them. `pulledAt` must be saved before the cursor passes the row, or a parked row is deleted.
 
 **Why a stale snapshot can't stay stale.** Say A and B upload snapshots that each lack the other's change, and B's wins. A's base version is now behind, so its next manifest sync looks at the item, finds changes B's snapshot lacks and uploads. If A never comes back, another device that pulled its change uploads once the grace period is over. So the server's snapshot can lack a change for up to an hour, or a day if A never returns. Only a device that hydrates without reading the log is affected, and a new or long-away device reads the whole retained log. If A never returns and every device that pulled the change stops syncing within the day, the log row is its only copy on the server, and it goes when the row expires.
 
@@ -164,8 +164,8 @@ Don't add a recheck by the later writer: an earlier one needed a store, a log-he
 - **Dirty items** owe the server a snapshot. A push's acknowledgement marks them. Within a session each has a tick, and an upload clears an item only if its tick hasn't moved, so an edit made during the upload keeps it dirty. Across sessions, the sync record's `dirty` flag carries it: the startup audit (`SnapshotSchedule.queueRestored`) re-queues flagged items after 1 min (`restoredSnapshotDelay`), not a fresh debounce, or a device whose sessions are all short would never upload.
 - **Docs are stored before upload,** so a stored snapshot never raises an item's base version past what a crash would leave its doc with.
 - **Failures.** An item that fails stays dirty for the next poll, which it doesn't bring forward. After `MAX_CONSECUTIVE_SNAPSHOT_FAILURES` (5) it's quarantined. A request that fails fails the poll.
-- **No uploads before catch-up.** `pushDue` does nothing until `SyncLogPuller.isCaughtUp`. A device that has been away could otherwise replace a snapshot that holds what its doc hasn't merged yet.
-- **Flushing** (`flushPendingSnapshots`) makes every dirty item due now and runs a poll. A manifest sync also uploads dirty items first, so the manifest includes them.
+- **No uploads before catch-up.** A device that has been away could otherwise replace a snapshot that holds what its doc hasn't merged yet. The order of the poll's phases sees to it: by the snapshot phase, catch-up's manifest sync has merged the server's snapshots, held the items it couldn't merge (see "Held snapshots"), or failed the poll, which leaves the snapshots due.
+- **Flushing** (`flushPendingSnapshots`) makes every dirty item due now and runs a poll. A manifest sync makes them due too, once it has merged what it could, and the same poll uploads them. Never upload before the manifest is fetched: that can replace a newer snapshot the device is about to merge.
 - **What the user sees.** The sync indicator counts pending marks only, because a dirty item's changes are already in the log. `getUnsyncedChanges`, for removing an account or exporting a backup, counts dirty items too. Marks older than `stuckPendingAge` (a day) show as delayed, with the reason.
 
 ### Snapshot writes are intentionally LWW (no OCC)
@@ -184,7 +184,17 @@ The log can restore an item without a change that only the server's snapshot hol
 
 So an item whose local copy is being replaced or restored gets an `awaitingSnapshot` mark in its sync record, in the same write that resets its base version, before the copy goes. While it's set, `SnapshotBuilder` returns `held` and no snapshot of the item goes up.
 
-- **It ends** when a snapshot merges, when the doc turns out to hold the snapshot's heads already, when the item is deleted, or when a manifest fetched since lacks the item. All but the last go through `importBaseVersions`. Retrying the item never ends it.
+A manifest sync sets the same mark (`awaitSnapshots`) on each item whose newer snapshot it couldn't merge: its key hasn't come, the server refused it or left it out, or hydrating it threw. A sync counts as having caught the device up whatever happened to single items, so a device back after the log's TTL could otherwise replace the only copy of another device's edit. The local copy stays, so its base version does too.
+
+- **Only manifest sync sets it,** since the manifest proves the server has a snapshot. The reconciler also fetches items the server has none of.
+- **Items this device doesn't have are marked too.** The log may still create one without all its snapshot holds.
+- **A snapshot that won't decrypt sets no mark.** No device could read it, so the next upload replaces it and clears the quarantine. A forced sync that can't fetch it again doesn't set one either.
+- **An item quarantined after `REPEATED_ERROR_LIMIT` hydration errors stays held.** Its snapshot decrypted, so it's what some device wrote, and the fault may be this device's.
+- **If the mark can't be stored, the sync fails,** so catch-up isn't met.
+
+The mark works the same whatever set it:
+
+- **It ends** when a snapshot merges, when the doc turns out to hold the snapshot's heads already, when the item is deleted, or when a manifest fetched since lacks the item. All but the last go through `recordMerged`, which writes the server heads, base version and end of the mark in one transaction. Retrying the item never ends it.
 - **The item stays dirty,** but holding it isn't a failure: that would make every dirty item due at each poll. It goes up after the snapshot merges.
 - **Log pushes carry on,** including those S1 asks for, so other devices get its edits. The check comes after S1's.
 - **Manifest sync treats its base version as 0,** whatever the record says, so it always fetches the snapshot or finds it covered. An older build ignores the mark but keeps it, and may upload and raise the base version.
@@ -193,18 +203,27 @@ So an item whose local copy is being replaced or restored gets an `awaitingSnaps
 - **A rewrite reports it as failed.** It stays dirty, so it's rewritten after it merges.
 - **The mark has a tick,** so a frozen tab that merged a snapshot can't clear one the new tab has set since.
 
-**Known limit:** a snapshot that never decrypts is never replaced by this device. The item stays quarantined, and its edits are only in the log, until another device uploads a newer snapshot. Rows expire after 30 days, so edits made meanwhile could then be missing from a new device.
+**Known limit:** once an item is held, a snapshot that never decrypts or merges is never replaced by this device. The item stays quarantined, and its edits are only in the log, until another device uploads a newer snapshot. Rows expire after 30 days, so edits made meanwhile could then be missing from a new device.
 
 ### Rewrites
 
-`SnapshotRewriter` rewrites every item's snapshot (for a key rotation, or the bound snapshot format) by marking every item dirty, due now. The snapshot phase uploads them like any others, so a rewrite gets the same limits, quarantine, quota deferral and backoff with no queue of its own, and survives a reload. Every build encrypts under the key active at build time, so marking after a rotation is enough.
+`SnapshotRewriter` re-encrypts, after a key rotation, the snapshots the server still holds under an older key. It works by marking the items dirty, due now. The snapshot phase uploads them like any others, so a rewrite gets the same limits, quarantine, quota deferral and backoff with no queue of its own, and survives a reload. Every build encrypts under the key active at build time, so marking after a rotation is enough.
 
-The rewriter only follows the pass, and settles after each snapshot phase:
+A request waits for catch-up, lists the outdated items from the manifest, marks them dirty once, then runs polls until none is left to upload, `MAX_REWRITE_POLLS` (5) at most:
 
-- An item counts as rewritten once the server stores a snapshot **built at or after the tick the pass marked it at**. A build already in flight may hold the old key.
-- An item the snapshot phase gave up on, or that is still dirty after `MAX_REWRITE_ATTEMPTS` polls, is reported in `failed`. The latter stays dirty, so a later poll still rewrites it.
-- A new request during a pass starts it over, as the key may have rotated since. A poll that fails rejects the callers rather than leaving them to wait out the backoff; the items stay dirty.
+- **An item is done once the server stores a snapshot of it under the new key** (`onSnapshotStored`), even if an edit has made it dirty again. A build already in flight may hold the old key, so it doesn't count.
+- **The manifest settles the rest.** An item that left the queue with nothing stored is done if it was deleted, and otherwise in `failed` (oversized or quarantined), as is one still dirty after the last poll. The latter stays dirty, so a later poll still rewrites it.
+- **Don't check every item against the manifest instead.** `ManifestIndex` is a global secondary index, so a read straight after an upload can still show the old key, and the item would be reported as failed. DynamoDB Local doesn't show this.
+- **A poll that fails, or a quota deferral, rejects the request.** The items stay dirty, so sync goes on with them.
+- **Requests take turns,** so one made during another finds only what that one left.
 - The key rotation coordinator (`reencryptAllItems` in `keys/reencrypt.ts`) calls `prepare` first, so it can stop before rotating on a device that can't push.
+
+**Progress is read from the server.** Starting, resuming and retrying a re-encryption are one operation (`resumeReencryption`): rewrite everything below the active key version (`belowKeyVersion`). Only starting rotates first. The manifest returns each snapshot's heads with their key version, so an item already under the active key is skipped, as is a deleted one.
+
+- **Heads stand for their snapshot,** so `SnapshotBuilder` starts encrypting both in one synchronous step, under one key. Builds before 2026-12-18 awaited them in turn, so a rotation between the two could leave heads claiming a newer key than the snapshot's. A resume skips such an item until its next upload.
+- **An item it can't tell about is rewritten:** a snapshot without heads, or an item the manifest lacks, whose first upload may be in flight under the old key.
+- **Only a device's own "pending" mark resumes a run unasked** (`reencryptPending.ts`). Old key versions alone don't: accounts moved off v1 (`rotateOffKeyV1`) keep them on purpose.
+- **To rewrite everything, rotate first.** There's no mode that ignores key versions. The migration app rotates to replace unbound snapshots, which may be under the active key.
 
 ## Manifest sync
 
@@ -212,7 +231,7 @@ Every manifest sync is asked for through `ManifestSyncManager.ask({ mode, before
 
 - **Modes.** `due` is skipped within `manifestSyncMinGap` (50 min) of the last clean sync unless the device has no items. `now` (catch-up, gap recovery) ignores the gap. `force` (full resync) also fetches quarantined items and every newer copy.
 - **How long an ask stays.** Until a sync at its mode or stronger runs, or its caller closes it. A `now` or `force` sync always fetches the manifest, or fails the poll and leaves the ask in place. A `due` sync that skips itself still meets `due` asks, or they would keep the poll due.
-- **Periodic.** Otherwise one is due `manifestSyncMinGap` after the last clean sync, or `manifestSyncInterval` (1 h) after the last that fetched the manifest, whichever is later, so a sync with item failures retries hourly rather than at every poll.
+- **Periodic.** Otherwise one is due `manifestSyncMinGap` after the last clean sync, or `manifestSyncInterval` (1 h) after the last that fetched the manifest, whichever is later, so a sync with item failures retries hourly rather than at every poll. Both times come from this device's clock, so one later than now was recorded while the clock was ahead and counts as never. Otherwise no periodic sync would run until real time caught up with it.
 
 ### Monotonic versions (no clock-based reconciliation)
 
@@ -226,6 +245,7 @@ Every manifest sync is asked for through `ManifestSyncManager.ask({ mode, before
 | V_server ≤ V_base and clean | Do nothing |
 | Item missing from the server manifest | It was created offline, so push a snapshot |
 | Item missing from the server manifest and locally tombstoned | Don't push it (see "Tombstone uploads") |
+| Awaiting the server's snapshot | As above, with V_base taken as 0 (see "Held snapshots") |
 | Quarantined, V_server ≤ max(V_failed, V_base) | Skip (unless forced) |
 | Quarantined, V_server > max(V_failed, V_base) | Fetch the snapshot to retry recovery |
 
@@ -333,7 +353,7 @@ Items that can't be synced are quarantined in `manualRecoveryStore` and shown to
 
 - **Automerge docs:** `VaultIndexedDBStorageAdapter`.
 - **Sync log database** (`SyncLogDatabase`): parked entries, and each item's sync record (`items`: server heads, base version, `dirty`, `snapshotOnly`, `pulledAt`, and the awaiting and pending marks). Once closed it rejects every request rather than reopening, which would recreate it after a data clear. New databases don't create the reserved `outbox`, `first-start` and `unconfirmed-pulls` stores, but older ones may have them.
-- **Item sync records** (`ItemSyncState`) are loaded once at start and saved by one debounced save, which writes only the fields this session changed, so a frozen tab's late save can't clobber the rest. Base versions only rise (rule 8), except when an item's local copy is replaced (`resetBaseVersion`).
+- **Item sync records** (`ItemSyncState`) are loaded once at start, with the parked entries, and if either can't be read the start fails and is retried (`SyncWorkerContext.loadItemRecords`). A session without them would push no pending edits, report nothing to sync, and could upload over a held snapshot. A cursor that can't be read only runs catch-up again. The records are saved by one debounced save, which writes only the fields this session changed, so a frozen tab's late save can't clobber the rest. Base versions only rise (rule 8), except when an item's local copy is replaced (`resetBaseVersion`).
 - **The item index** (`AutomergeIndexManager`: live item IDs, tombstones, local metadata and the manifest sync time) is one sealed value, read once and answered from memory. Every write starts from the stored index, under the index Web Lock. Writes that would change nothing are skipped, and a skip never undoes a tombstone.
 - **Sync metadata:** one database per account (`SYNC_METADATA_KEYS` lists its keys). Stores read only the current layout.
 - **Older layouts** are migrated by the `migrateLocalData` hook, which runs before any store is read. If it fails, so does initialization, because starting would create an empty index that a later migration would keep over the old one.

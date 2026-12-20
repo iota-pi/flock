@@ -3,8 +3,8 @@ import type { FetchedItem, ItemId } from '@vault/shared'
 
 /** Roughly how many characters an item adds to a response: its ciphertexts, which dominate */
 export function fetchedItemChars(item: FetchedItem): number {
-  const { cipher, snapshot, heads } = item as FetchedItem & { cipher?: string, heads?: { cipher?: string } }
-  return (cipher?.length ?? 0) + (snapshot?.cipher.length ?? 0) + (heads?.cipher?.length ?? 0)
+  const { cipher, snapshot } = item as FetchedItem & { cipher?: string }
+  return (cipher?.length ?? 0) + (snapshot?.cipher.length ?? 0)
 }
 
 /**

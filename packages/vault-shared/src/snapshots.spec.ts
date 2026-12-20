@@ -38,7 +38,7 @@ describe('VaultSnapshotSchema', () => {
 
 describe('PollLogSchema', () => {
   it('keeps the ciphertext format of pushed messages', () => {
-    const encryptedMessage = { iv: 'iv', cipher: 'abc', kver: '1', format: 2, version: '1.0' }
+    const encryptedMessage = { iv: 'iv', cipher: 'abc', kver: '1', format: 2 }
     const parsed = PollLogSchema.parse({
       account: 'acct',
       push: [{ itemId: 'item-1', encryptedMessage }],

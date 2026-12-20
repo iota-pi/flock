@@ -57,7 +57,7 @@ describe('Keyring Server Sync and Restoration', () => {
     cy.wait('@getKeyring').then((interception) => {
       const body = interception.response?.body
       const resultObj = body?.[0]?.result?.data?.json || body?.[0]?.result?.data || body?.result?.data?.json || body?.result?.data || {}
-      expect(resultObj.randomDataKeys).to.eq(true)
+      expect(resultObj.keyring).to.be.a('string')
     })
 
     // Capture the newly created account ID from localStorage

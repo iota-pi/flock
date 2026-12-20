@@ -1,7 +1,5 @@
 import type { ItemId } from '@vault/shared'
 import { isServerCopyQuarantine } from '../../shared/manualRecoveryStore'
-import { isAbortError } from '../../utils/abort'
-import { createLogger } from '../../utils/logger'
 import type { ForegroundTracker } from '../ForegroundTracker'
 import { IncomingChanges } from '../IncomingChanges'
 import { ItemReconciler } from '../ItemReconciler'
@@ -11,9 +9,7 @@ import { LogCursorStore } from '../stores/LogCursorStore'
 import { SyncLogPuller } from '../SyncLogPuller'
 import { isIndexDocument } from '../utils/automerge'
 import type { LayerContext } from './layerContext'
-import { createServerHeadsAdvancer, type StorageLayer } from './storageLayer'
-
-const log = createLogger('InboundLayer')
+import type { StorageLayer } from './storageLayer'
 
 export interface InboundLayerDeps extends Pick<
   StorageLayer,
@@ -62,7 +58,6 @@ export function buildInboundLayer(context: LayerContext, deps: InboundLayerDeps)
     onRepeatedHydrationError: (itemId, _error, serverVersion) => (
       recoveryManager.quarantine(itemId, 'unknown', { code: 'hydrationFailed' }, { serverVersion })
     ),
-    onItemSnapshotHydrated: createServerHeadsAdvancer({ docStore, itemSyncState }),
     onItemsSettled: itemIds => recoveryManager.resolveQuarantines(itemIds, isServerCopyQuarantine),
     onLocalChangesFound: itemId => signals.raise.unsentChanges(itemId),
   })
@@ -102,23 +97,6 @@ export function buildInboundLayer(context: LayerContext, deps: InboundLayerDeps)
       // Someone is using another device, so poll at the active rate while a tab is visible
       foregroundTracker.noteActivity()
       return recoveryManager.resolveQuarantines(itemIds, INBOUND_MESSAGE_RESOLVABLE_KINDS)
-    },
-    // At start, so this is the one place the item records load
-    onLoad: async () => {
-      const [flagged] = await Promise.all([itemSyncState.load(), itemReconciler.load()])
-      if (flagged.length === 0) return
-      // The startup audit: re-queues what an earlier session left flagged, apart from quarantined
-      // items. A quarantine that can't be read quarantines nothing, so every flagged item goes up.
-      const quarantined = new Set<ItemId>()
-      try {
-        for (const { itemId } of await recoveryManager.listRecoveryItems()) {
-          quarantined.add(itemId)
-        }
-      } catch (error) {
-        if (isAbortError(error)) return
-        log.error('Failed to read manual recovery entries during startup audit', error)
-      }
-      snapshotSchedule.queueRestored(flagged.filter(itemId => !quarantined.has(itemId)))
     },
   })
 

@@ -34,7 +34,13 @@ export {
   type DeriveLegacyKey,
 } from './keys/crypto'
 export type { KdfParams } from './keys/kdf'
-export { reencryptAllItems, resumePendingReencryption, type ReencryptionTarget } from './keys/reencrypt'
+export {
+  reencryptAllItems,
+  resumePendingReencryption,
+  resumeReencryption,
+  type ReencryptionTarget,
+} from './keys/reencrypt'
+export { isReencryptionPending } from './keys/reencryptPending'
 export { hasApiAuthToken } from './keys/runtime'
 export { ApiHttpError, getTrackedFetch } from './keys/trackedFetch'
 export { configureVaultEndpoint, createVaultLinks, initVaultTrpcClient } from './keys/vaultTrpcClient'
@@ -45,7 +51,7 @@ export type {
   DataVersionStatus,
   MigrationRequiredReason,
   ReencryptCallOptions,
-  ReencryptStage,
+  ReencryptResult,
   SyncDiagnostics,
   StuckItems,
   StuckReason,
@@ -55,7 +61,6 @@ export type {
   VaultDoc,
   VaultMetadata,
 } from './shared/types'
-export { ReencryptionWaitError, reencryptionWaitStage } from './shared/reencryptionWaitError'
 export type { ManualRecoveryDetail, ManualRecoveryEntry, ManualRecoveryKind } from './shared/manualRecoveryStore'
 export { getOnlineState } from './utils/onlineStatus'
 export { ensurePersistentStorage } from './utils/storageQuota'

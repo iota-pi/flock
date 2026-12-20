@@ -8,7 +8,6 @@ import type { ItemId } from '@vault/shared'
 import type { DocumentId } from '@automerge/automerge-repo/slim'
 import { clearSyncMetadataStorage } from '../shared/syncMetadataStorage'
 import { MigrationRequiredError } from './DataVersionTracker'
-import { SnapshotFormatUpgrade } from './SnapshotFormatUpgrade'
 import { AbortError } from '../utils/abort'
 import { SYNC_TIMEOUTS } from '../shared/syncConfig'
 import * as syncResetModule from './syncReset'
@@ -52,6 +51,9 @@ const mockRecoveryEntries = new Map<string, any>()
 const mockHasIndex = vi.fn(async () => false)
 
 const mockPendingCount = vi.fn(async () => 0)
+
+/** What the mocked sync log database holds in a store */
+const mockReadRecords = vi.fn(async (_: string): Promise<unknown[]> => [])
 
 // Captured before any test replaces it
 const realOpenLocalStorage = openLocalStorageModule.openLocalStorage
@@ -114,7 +116,7 @@ beforeEach(() => {
     SyncLogDatabase: class MockSyncLogDatabase {
       static countPending = mockPendingCount
       get = vi.fn().mockResolvedValue(undefined)
-      getAll = vi.fn().mockResolvedValue([])
+      getAll = mockReadRecords
       put = vi.fn().mockResolvedValue(undefined)
       update = vi.fn().mockResolvedValue(undefined)
       delete = vi.fn().mockResolvedValue(undefined)
@@ -239,27 +241,70 @@ describe('SyncWorkerContext', () => {
     expect(context.services.indexStore.clear).not.toHaveBeenCalled()
   })
 
-  it('loads the item records with the log state, and queues the flagged items that are not quarantined', async () => {
-    const { itemSyncState, recoveryManager, snapshotSchedule } = context.services
-    const load = vi.spyOn(itemSyncState, 'load').mockResolvedValue(['item-flagged', 'item-quarantined'] as ItemId[])
-    vi.spyOn(recoveryManager, 'listRecoveryItems').mockResolvedValue([
-      { id: 'entry-1', itemId: 'item-quarantined' as ItemId, reason: 'Decryption failed', kind: 'pullDecryption', createdAt: 0 } as any,
-    ])
+  describe('loading the item records', () => {
+    function createContext() {
+      return new SyncWorkerContext({
+        accountId: 'test-account',
+        keys: createMockKeyProvider(),
+        clientEventHub,
+        apiClient: new SyncApiClient(),
+      })
+    }
 
-    await depsOf<SyncLogPullerDeps>(context.services.puller).onLoad!()
+    beforeEach(() => {
+      mockRecoveryEntries.clear()
+      mockReadRecords.mockImplementation(async store => (
+        store === 'items'
+          ? [{ itemId: 'item-flagged', dirty: true }, { itemId: 'item-quarantined', dirty: true }]
+          : []
+      ))
+    })
 
-    expect(load).toHaveBeenCalledTimes(1)
-    expect(snapshotSchedule.queueRestored).toHaveBeenCalledExactlyOnceWith(['item-flagged'])
-  })
+    afterEach(() => {
+      mockReadRecords.mockReset()
+    })
 
-  it('queues every flagged item when the quarantine cannot be read', async () => {
-    const { itemSyncState, recoveryManager, snapshotSchedule } = context.services
-    vi.spyOn(itemSyncState, 'load').mockResolvedValue(['item-flagged'] as ItemId[])
-    vi.spyOn(recoveryManager, 'listRecoveryItems').mockRejectedValue(new Error('unreadable'))
+    it('queues the flagged items that are not quarantined, before polling starts', async () => {
+      mockRecoveryEntries.set('item-quarantined', { itemId: 'item-quarantined', kind: 'pullDecryption' })
+      const ctx = createContext()
+      await ctx.initialize()
 
-    await depsOf<SyncLogPullerDeps>(context.services.puller).onLoad!()
+      const { queueRestored } = ctx.services.snapshotSchedule
+      expect(queueRestored).toHaveBeenCalledExactlyOnceWith(['item-flagged'])
+      expect(queueRestored).toHaveBeenCalledBefore(vi.mocked(ctx.services.orchestrator.start))
+    })
 
-    expect(snapshotSchedule.queueRestored).toHaveBeenCalledExactlyOnceWith(['item-flagged'])
+    it('queues every flagged item when the quarantine cannot be read', async () => {
+      vi.mocked(manualRecoveryStoreModule.readManualRecoveryEntries).mockRejectedValue(new Error('unreadable'))
+      const ctx = createContext()
+      await ctx.initialize()
+
+      expect(ctx.services.snapshotSchedule.queueRestored)
+        .toHaveBeenCalledExactlyOnceWith(['item-flagged', 'item-quarantined'])
+    })
+
+    it.each(['items', 'parked'])('fails the start without polling when the %s store cannot be read once', async failing => {
+      const read = mockReadRecords.getMockImplementation()!
+      let failed = false
+      mockReadRecords.mockImplementation(async store => {
+        if (store === failing && !failed) {
+          failed = true
+          throw new Error('read failed')
+        }
+        return read(store)
+      })
+      const ctx = createContext()
+
+      await expect(ctx.initialize()).rejects.toThrow('read failed')
+      expect(ctx.services.orchestrator.start).not.toHaveBeenCalled()
+      expect(ctx.services.syncLogDatabase.close).toHaveBeenCalledTimes(1)
+
+      // As the main thread's retry does
+      const retry = createContext()
+      await retry.initialize()
+      expect(retry.services.orchestrator.start).toHaveBeenCalledTimes(1)
+      expect(retry.services.itemSyncState.listFlagged()).toContain('item-flagged')
+    })
   })
 
   it('shuts down cleanly without clearLocalData', async () => {
@@ -277,23 +322,19 @@ describe('SyncWorkerContext', () => {
   it('marks local edits pending only, leaving them dirty for the acknowledgement of their push', async () => {
     const markSpy = vi.spyOn(context.services.changeOutbox, 'mark')
     const { deps } = context.services.itemOperations as unknown as { deps: { markDocumentDirty: (id: ItemId) => Promise<void> } }
-    const recordEdit = vi.spyOn(context.services.storageRecoveryService, 'recordEdit')
     await deps.markDocumentDirty('edited-item' as ItemId)
 
     expect(markSpy).toHaveBeenCalledWith('edited-item')
-    expect(recordEdit).toHaveBeenCalledWith('edited-item')
     expect(context.services.snapshotSchedule.markItemDirty).not.toHaveBeenCalled()
   })
 
   it('lets an edit stand when storage is too full for its mark, leaving the mark to the retry, but fails it otherwise', async () => {
     const { deps } = context.services.itemOperations as unknown as { deps: { markDocumentDirty: (id: ItemId) => Promise<void> } }
-    const recordEdit = vi.spyOn(context.services.storageRecoveryService, 'recordEdit')
     const mark = vi.spyOn(context.services.changeOutbox, 'mark')
       .mockRejectedValueOnce(new DOMException('The disk is full', 'QuotaExceededError'))
       .mockRejectedValueOnce(new Error('The sync log database is closed'))
 
     await expect(deps.markDocumentDirty('full-disk' as ItemId)).resolves.toBeUndefined()
-    expect(recordEdit).toHaveBeenCalledWith('full-disk')
     await expect(deps.markDocumentDirty('closed' as ItemId)).rejects.toThrow('closed')
     expect(mark).toHaveBeenCalledTimes(2)
   })
@@ -1126,24 +1167,6 @@ describe('SyncWorkerContext', () => {
     })
   })
 
-  describe('snapshot format upgrade', () => {
-    it('is off unless the app opts in', () => {
-      expect(context.services.snapshotFormatUpgrade).toBeNull()
-    })
-
-    it('is created when the app opts in', async () => {
-      const ctx = new SyncWorkerContext({
-        accountId: 'test-account-upgrade',
-        keys: createMockKeyProvider(),
-        clientEventHub,
-        apiClient: new SyncApiClient(),
-        legacy: { upgradeSnapshotFormat: true },
-      })
-      await ctx.initialize()
-      expect(ctx.services.snapshotFormatUpgrade).toBeInstanceOf(SnapshotFormatUpgrade)
-    })
-  })
-
   describe('legacy hooks', () => {
     type ManifestSyncDeps = Pick<
       ManifestSyncManagerDeps,
@@ -1236,6 +1259,7 @@ describe('SyncWorkerContext', () => {
       'IndexDocument',
       'DocStore',
       'SnapshotPusher',
+      'ItemRecords',
       'SyncLogPuller',
       'SyncOrchestrator',
       'SnapshotRewriter',

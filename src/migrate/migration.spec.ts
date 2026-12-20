@@ -1,9 +1,10 @@
 import {
-  getActiveKeyVersion,
   getSecurityParams,
+  isReencryptionPending,
   lockVaultKeys,
   loginVault,
   reencryptAllItems,
+  resumeReencryption,
   upgradeKeyDerivation,
 } from '@vault/client'
 import {
@@ -21,6 +22,7 @@ import {
 import { MigrationBridge } from './migrationBridge'
 import { clearLegacyLocalData } from './legacy/localData'
 import * as clientModule from '@vault/client'
+import type { ItemId } from '@vault/shared'
 import * as migrationBridgeModule from './migrationBridge'
 import * as localDataModule from './legacy/localData'
 import { spyOnExports } from '../utils/testUtils'
@@ -33,14 +35,14 @@ beforeEach(() => {
     loginVault: vi.fn(),
     lockVaultKeys: vi.fn(),
     upgradeKeyDerivation: vi.fn(),
-    getActiveKeyVersion: vi.fn(),
+    isReencryptionPending: vi.fn().mockReturnValue(false),
     reencryptAllItems: vi.fn(),
+    resumeReencryption: vi.fn(),
   })
   spyOnExports(migrationBridgeModule, {
     MigrationBridge: {
       initialize: vi.fn().mockResolvedValue(undefined),
       shutdown: vi.fn().mockResolvedValue(undefined),
-      reencryptAllItems: vi.fn(),
     },
     setMigrationAccount: vi.fn(),
   })
@@ -123,39 +125,39 @@ describe('migration', () => {
     expect(MigrationBridge.initialize).toHaveBeenCalledWith('acct-1')
   })
 
-  it('rotates off the password-derived key before re-encrypting', async () => {
-    vi.mocked(getActiveKeyVersion).mockReturnValue('1')
-    vi.mocked(reencryptAllItems).mockResolvedValue({ succeeded: [], failed: [] })
+  describe('reencryptOutdatedItems', () => {
+    const fresh = { succeeded: ['item-1' as ItemId], failed: [] }
     const onProgress = vi.fn()
+    const options = { signal: new AbortController().signal }
 
-    const options = { waitTimeoutMs: 1000 }
+    beforeEach(() => {
+      vi.mocked(reencryptAllItems).mockResolvedValue(fresh)
+    })
 
-    await reencryptOutdatedItems('acct-1', ['passwordDerivedDataKey'], onProgress, options)
+    it('rotates the key and re-encrypts everything', async () => {
+      await expect(reencryptOutdatedItems('acct-1', onProgress, options)).resolves.toBe(fresh)
 
-    expect(reencryptAllItems).toHaveBeenCalledWith(MigrationBridge, 'acct-1', onProgress, options)
-    expect(MigrationBridge.reencryptAllItems).not.toHaveBeenCalled()
-  })
+      expect(reencryptAllItems).toHaveBeenCalledWith(MigrationBridge, 'acct-1', onProgress, options)
+      expect(resumeReencryption).not.toHaveBeenCalled()
+    })
 
-  it('only re-encrypts once a random key is already active', async () => {
-    vi.mocked(getActiveKeyVersion).mockReturnValue('2')
-    vi.mocked(MigrationBridge.reencryptAllItems).mockResolvedValue({ succeeded: [], failed: [] })
-    const onProgress = vi.fn()
+    it('resumes an unfinished run without rotating again', async () => {
+      const resumed = { succeeded: [], failed: [{ itemId: 'item-2' as ItemId, error: 'too large' }] }
+      vi.mocked(isReencryptionPending).mockReturnValue(true)
+      vi.mocked(resumeReencryption).mockResolvedValue(resumed)
 
-    await reencryptOutdatedItems('acct-1', ['passwordDerivedDataKey'], onProgress)
+      await expect(reencryptOutdatedItems('acct-1', onProgress, options)).resolves.toBe(resumed)
 
-    expect(MigrationBridge.reencryptAllItems).toHaveBeenCalledWith(onProgress, {})
-    expect(reencryptAllItems).not.toHaveBeenCalled()
-  })
+      expect(resumeReencryption).toHaveBeenCalledWith(MigrationBridge, 'acct-1', onProgress, options)
+      expect(reencryptAllItems).not.toHaveBeenCalled()
+    })
 
-  it("doesn't rotate a random key v1 just to bind unbound snapshots", async () => {
-    vi.mocked(getActiveKeyVersion).mockReturnValue('1')
-    vi.mocked(MigrationBridge.reencryptAllItems).mockResolvedValue({ succeeded: [], failed: [] })
-    const onProgress = vi.fn()
+    it('starts a new run when the unfinished one stopped before it rotated, leaving nothing to resume', async () => {
+      vi.mocked(isReencryptionPending).mockReturnValue(true)
+      vi.mocked(resumeReencryption).mockResolvedValue({ succeeded: [], failed: [] })
 
-    await reencryptOutdatedItems('acct-1', ['unboundSnapshots'], onProgress)
-
-    expect(MigrationBridge.reencryptAllItems).toHaveBeenCalledWith(onProgress, {})
-    expect(reencryptAllItems).not.toHaveBeenCalled()
+      await expect(reencryptOutdatedItems('acct-1', onProgress, options)).resolves.toBe(fresh)
+    })
   })
 
   it.each([

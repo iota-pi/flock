@@ -5,7 +5,7 @@ import * as Automerge from '@automerge/automerge/slim'
 import type { InitRepoOptions, SyncApi } from './syncProtocol'
 import { ClientEventHub, type ClientEvent } from './SyncEventHub'
 
-import type { ReencryptOptions, VaultDoc, VaultMetadata } from '../shared/types'
+import type { ReencryptScope, VaultDoc, VaultMetadata } from '../shared/types'
 import { Keyring } from '../keys/Keyring'
 import { setApiAuthToken } from '../keys/runtime'
 import { SingleFlightGuard } from '../utils/SingleFlightGuard'
@@ -416,7 +416,7 @@ export class SyncWorker implements SyncApi {
     this.failTokenRefresh('The server could not be reached to refresh the session')
   }
 
-  reencryptAllItems = (options: ReencryptOptions = {}) =>
+  reencryptAllItems = (options: ReencryptScope) =>
     this.withContext(async ctx => {
       const result = await ctx.services.snapshotRewriter.request({
         ...options,
@@ -429,8 +429,8 @@ export class SyncWorker implements SyncApi {
       return result
     })
 
-  prepareReencryption = (options: ReencryptOptions = {}) =>
-    this.withContext(ctx => ctx.services.snapshotRewriter.prepare(options))
+  prepareReencryption = () =>
+    this.withContext(ctx => ctx.services.snapshotRewriter.prepare())
 
   cancelReencryption = () =>
     this.withContext(ctx => ctx.services.snapshotRewriter.cancel())

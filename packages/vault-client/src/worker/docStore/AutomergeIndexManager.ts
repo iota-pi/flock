@@ -134,18 +134,11 @@ export class AutomergeIndexManager {
     return true
   }
 
-  /** Tells `onIndexUpdated` about the item IDs unless they're the ones it last heard. Returns whether it did. */
-  private notifyIndexUpdated(itemIds: ItemId[]): boolean {
-    if (this.areItemIdsEqual(this.lastEmittedItemIds, itemIds)) {
-      return false
-    }
+  /** Tells `onIndexUpdated` about the item IDs unless they're the ones it last heard */
+  private emitIndexUpdated(itemIds: ItemId[]): void {
+    if (this.areItemIdsEqual(this.lastEmittedItemIds, itemIds)) return
     this.lastEmittedItemIds = [...itemIds]
     this.deps.onIndexUpdated?.(itemIds)
-    return true
-  }
-
-  private emitIndexUpdated(itemIds: ItemId[]): void {
-    this.notifyIndexUpdated(itemIds)
   }
 
   private emitMetadataUpdated(metadata: VaultMetadata): void {

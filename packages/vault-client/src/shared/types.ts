@@ -73,25 +73,17 @@ export interface ReencryptResult {
   failed: Array<{ itemId: ItemId; error: string }>
 }
 
-/**
- * What a re-encryption is doing: waiting for catch-up's manifest sync to merge the server's
- * snapshots, or rewriting snapshots
- */
-export type ReencryptStage = 'waitingForSync' | 'reencrypting'
-
-/** Options for a re-encryption run, or for preparing one */
-export interface ReencryptOptions {
+/** Which items a re-encryption rewrites */
+export interface ReencryptScope {
   /**
-   * How long to wait for catch-up before giving up with a
-   * `ReencryptionWaitError`. Without it, a run waits as long as it takes.
+   * Rewrites only the items whose snapshot on the server may be encrypted with a data key older than
+   * this version, so a run picks up where an interrupted one stopped
    */
-  waitTimeoutMs?: number
+  belowKeyVersion: string
 }
 
 /** Options for a re-encryption called from the main thread */
-export interface ReencryptCallOptions extends ReencryptOptions {
-  /** Called whenever the run's stage changes, and with null once it stops */
-  onStage?: (stage: ReencryptStage | null) => void
+export interface ReencryptCallOptions {
   /** Aborting it stops the rewrite in the worker, including what it has queued, and rejects the call */
   signal?: AbortSignal
 }
@@ -101,6 +93,4 @@ export interface SyncDiagnostics {
   isOnline: boolean
   /** Whether this device has caught up with the server, so rewrites can go ahead (see `SyncLogPuller.isCaughtUp`) */
   caughtUp: boolean
-  /** The stage of the re-encryption running now, or null */
-  reencryptStage: ReencryptStage | null
 }

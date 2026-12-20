@@ -22,6 +22,7 @@ export function buildSnapshotLayer(context: LayerContext, deps: SnapshotLayerDep
   const { docStore, indexManager, itemSyncState, recoveryManager, snapshotSchedule, puller, changeOutbox } = deps
 
   const snapshotRewriter = new SnapshotRewriter({
+    accountId,
     schedule: snapshotSchedule,
     state: itemSyncState,
     indexManager,
@@ -29,7 +30,6 @@ export function buildSnapshotLayer(context: LayerContext, deps: SnapshotLayerDep
     session,
     catchUp: puller,
     runPollNow: () => signals.raise.pollNow(),
-    onStage: stage => clientEventHub.emit({ type: 'reencryptStage', stage }),
   })
 
   const snapshotPusher = new SnapshotPusher({
@@ -44,12 +44,10 @@ export function buildSnapshotLayer(context: LayerContext, deps: SnapshotLayerDep
       itemSyncState.confirmSnapshotOnly(details.itemId, details.heads)
       snapshotRewriter.onSnapshotStored(details)
     },
-    onSnapshotAbandoned: (itemId, reason) => snapshotRewriter.onSnapshotAbandoned(itemId, reason),
     eventHub: clientEventHub,
     recoveryManager,
     apiClient,
     runPollNow: () => signals.raise.pollNow(),
-    isCaughtUp: () => puller.isCaughtUp,
     hasPendingMarks: () => itemSyncState.listPending().length > 0,
   })
 
