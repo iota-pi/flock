@@ -119,15 +119,3 @@ export function buildStorageLayer(context: LayerContext, deps: StorageLayerDeps)
     accountSettings,
   }
 }
-
-/**
- * Returns a callback that records a merged or covered snapshot's heads as on the server. This device's
- * server heads may already be past them, such as after it pushed rows a stale snapshot lacks.
- */
-export function createServerHeadsAdvancer(
-  { docStore, itemSyncState }: Pick<StorageLayer, 'docStore' | 'itemSyncState'>,
-) {
-  return (itemId: ItemId, heads: string[]) => (
-    itemSyncState.advanceServerHeads(itemId, heads, docStore.readLoadedDoc(itemId))
-  )
-}

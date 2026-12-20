@@ -48,7 +48,7 @@ There's no write-ahead log. The doc is the only copy of a change, so nothing can
 
 - **Server heads** (`ItemSyncState`) are heads whose every ancestor is on the server, in the log or in the item's current snapshot.
   - They must be heads the doc has: for heads it lacks, `getChangesSince` returns the whole history without throwing.
-  - A snapshot the device merges or already holds moves them to the frontier of their old value and the snapshot's heads (`advanceServerHeads`), never back. Otherwise a stale snapshot would make the next push resend everything after it.
+  - A snapshot the device merges or already holds moves them to the frontier of their old value and the snapshot's heads (`ItemSyncState.recordMerged`), never back. Otherwise a stale snapshot would make the next push resend everything after it.
 - **A pending mark** (`ChangeOutbox`) says an item may have changes after its server heads. It's a hint, and a false one costs an empty check.
   - **An edit resolves only once its mark is stored,** so it survives an engine that stops or crashes before pushing: the doc changes, the mark is durable, the call resolves. The same goes for merging a snapshot that lacks local changes. Marks are written through at once, not by the debounced save, and during shutdown too.
   - A mark clears only if its tick is still the one the push read before reading the changes, compared with the stored mark in one transaction.
@@ -191,7 +191,7 @@ A manifest sync sets the same mark (`awaitSnapshots`) on each item whose newer s
 
 The mark works the same whatever set it:
 
-- **It ends** when a snapshot merges, when the doc turns out to hold the snapshot's heads already, when the item is deleted, or when a manifest fetched since lacks the item. All but the last go through `importBaseVersions`. Retrying the item never ends it.
+- **It ends** when a snapshot merges, when the doc turns out to hold the snapshot's heads already, when the item is deleted, or when a manifest fetched since lacks the item. All but the last go through `recordMerged`, which writes the server heads, base version and end of the mark in one transaction. Retrying the item never ends it.
 - **The item stays dirty,** but holding it isn't a failure: that would make every dirty item due at each poll. It goes up after the snapshot merges.
 - **Log pushes carry on,** including those S1 asks for, so other devices get its edits. The check comes after S1's.
 - **Manifest sync treats its base version as 0,** whatever the record says, so it always fetches the snapshot or finds it covered. An older build ignores the mark but keeps it, and may upload and raise the base version.

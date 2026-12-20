@@ -8,7 +8,7 @@ import type { InboundLayer } from './inboundLayer'
 import type { LayerContext } from './layerContext'
 import type { OutboundLayer } from './outboundLayer'
 import type { SnapshotLayer } from './snapshotLayer'
-import { createServerHeadsAdvancer, type StorageLayer } from './storageLayer'
+import type { StorageLayer } from './storageLayer'
 
 export interface PollingLayerDeps extends
   Pick<
@@ -70,7 +70,6 @@ export function buildPollingLayer(context: LayerContext, deps: PollingLayerDeps)
     onSyncedWithoutFailures: () => {
       fireAndForget(dataVersionTracker.onSyncedWithoutFailures(), 'SyncWorkerContext:recordDeviceDataVersion')
     },
-    onSnapshotCovered: createServerHeadsAdvancer({ docStore, itemSyncState }),
     onManifestSynced: () => itemReconciler.onManifestSynced(),
     itemSyncState,
   })

@@ -41,15 +41,13 @@ export interface ManifestSyncManagerDeps {
   /** Fetches the snapshots the manifest shows this device lacks, and merges them in */
   hydrator: Pick<ManifestHydrator, 'fetchAndHydrateRemoteItems'>
   storeItems: (items: VaultDoc[], options?: StoreItemsOptions) => Promise<void>
-  /** Called with a server snapshot the local doc already holds, which wasn't fetched */
-  onSnapshotCovered?: (itemId: ItemId, heads: string[]) => void
   /** Called once a sync has fetched the manifest and merged what it could */
   onManifestSynced?: () => void
   /** The items' base versions, which are dirty, and their unconfirmed pulls for snapshot coverage's S2 */
   itemSyncState: Pick<
     ItemSyncState,
     | 'listBaseVersions'
-    | 'importBaseVersions'
+    | 'recordMerged'
     | 'listUnconfirmedPulls'
     | 'confirmPulledChanges'
     | 'dirtyCount'
@@ -451,7 +449,9 @@ export class ManifestSyncManager {
       }
       // The tombstones must be stored before the base version says this device has them (rule 1)
       await this.deps.docStore.flushToStorage(deltas.locallyTombstonedSnapshots.map(item => item.id))
-      await this.deps.itemSyncState.importBaseVersions(deltas.deletedVersionUpdates)
+      await this.deps.itemSyncState.recordMerged(
+        deltas.deletedVersionUpdates.map(([itemId, version]) => ({ itemId, version })),
+      )
     }
 
     if (this.deps.reapplyLostDeletes) {
@@ -522,10 +522,10 @@ export class ManifestSyncManager {
 
     // Before the base versions, so one save writes both: a crash that kept only a base version would
     // leave nothing to say the item owes a snapshot
-    const confirmed: ItemId[] = [...forgotten]
+    const confirmed = new Set<ItemId>()
     for (const { itemId, heads, docHeads, isNewer } of found) {
       if (areHeadsEqual(heads, docHeads)) {
-        if (unconfirmedPulls.has(itemId)) confirmed.push(itemId)
+        if (unconfirmedPulls.has(itemId)) confirmed.add(itemId)
       } else if (isNewer || isPastGrace(itemId)) {
         this.deps.snapshotSchedule.markItemDirty(itemId, UPSTREAM_SNAPSHOT_DEBOUNCE_MS)
       }
@@ -540,16 +540,19 @@ export class ManifestSyncManager {
       // The doc may hold the snapshot only in memory, such as changes pulled moments ago. Saving an
       // unchanged doc is a no-op.
       await this.deps.docStore.flushToStorage(covered.map(({ itemId }) => itemId))
-      await this.deps.itemSyncState.importBaseVersions(covered.map(({ itemId, version }) => [itemId, version]))
-      for (const { itemId, heads } of covered) {
-        this.deps.onSnapshotCovered?.(itemId, heads)
-      }
+      await this.deps.itemSyncState.recordMerged(covered.map(({ itemId, version, heads }) => ({
+        itemId,
+        version,
+        heads,
+        doc: this.deps.docStore.readLoadedDoc(itemId),
+        isPullConfirmed: confirmed.has(itemId),
+      })))
       log.info(`Skipped fetching ${covered.length} snapshots this device already has`)
     }
 
-    if (confirmed.length > 0) {
-      await this.deps.itemSyncState.confirmPulledChanges(confirmed)
-    }
+    // The rest have no newer snapshot to record
+    for (const { itemId } of covered) confirmed.delete(itemId)
+    await this.deps.itemSyncState.confirmPulledChanges([...forgotten, ...confirmed])
   }
 
   /**
