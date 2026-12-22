@@ -9,6 +9,8 @@ describe('SyncDOMListeners', () => {
   let onVisibilityHidden: ReturnType<typeof vi.fn<() => void>>
   let onKeyringChange: ReturnType<typeof vi.fn<() => void>>
   let onReconnect: ReturnType<typeof vi.fn<() => void>>
+  let onVisibilityChange: ReturnType<typeof vi.fn<(visible: boolean, returned: boolean) => void>>
+  let onUserActivity: ReturnType<typeof vi.fn<() => void>>
 
   beforeEach(() => {
     listeners = new SyncDOMListeners()
@@ -16,11 +18,15 @@ describe('SyncDOMListeners', () => {
     onVisibilityHidden = vi.fn<() => void>()
     onKeyringChange = vi.fn<() => void>()
     onReconnect = vi.fn<() => void>()
+    onVisibilityChange = vi.fn<(visible: boolean, returned: boolean) => void>()
+    onUserActivity = vi.fn<() => void>()
     callbacks = {
       setOnlineState,
       onVisibilityHidden,
       onKeyringChange,
       onReconnect,
+      onVisibilityChange,
+      onUserActivity,
     }
   })
 
@@ -61,9 +67,8 @@ describe('SyncDOMListeners', () => {
   })
 
   it('reports the page visibility at start, on changes and on focus', () => {
-    const onVisibilityChange = vi.fn<(visible: boolean, returned: boolean) => void>()
     const visibilitySpy = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden')
-    listeners.start({ ...callbacks, onVisibilityChange })
+    listeners.start(callbacks)
     expect(onVisibilityChange.mock.calls).toEqual([[false, false]])
 
     visibilitySpy.mockReturnValue('visible')
@@ -81,9 +86,8 @@ describe('SyncDOMListeners', () => {
   })
 
   it('stops reporting focus once stopped', () => {
-    const onVisibilityChange = vi.fn<(visible: boolean, returned: boolean) => void>()
     vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible')
-    listeners.start({ ...callbacks, onVisibilityChange })
+    listeners.start(callbacks)
     listeners.stop()
 
     window.dispatchEvent(new Event('focus'))
@@ -91,11 +95,8 @@ describe('SyncDOMListeners', () => {
   })
 
   describe('user activity', () => {
-    let onUserActivity: ReturnType<typeof vi.fn<() => void>>
-
     beforeEach(() => {
       vi.useFakeTimers()
-      onUserActivity = vi.fn<() => void>()
     })
 
     afterEach(() => {
@@ -104,7 +105,7 @@ describe('SyncDOMListeners', () => {
 
     it('reports input on the visible page at most once per throttle window', () => {
       vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible')
-      listeners.start({ ...callbacks, onUserActivity })
+      listeners.start(callbacks)
 
       window.dispatchEvent(new Event('pointerdown'))
       window.dispatchEvent(new Event('keydown'))
@@ -122,7 +123,7 @@ describe('SyncDOMListeners', () => {
 
     it('ignores input while the page is hidden', () => {
       vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden')
-      listeners.start({ ...callbacks, onUserActivity })
+      listeners.start(callbacks)
 
       window.dispatchEvent(new Event('keydown'))
       expect(onUserActivity).not.toHaveBeenCalled()
@@ -130,7 +131,7 @@ describe('SyncDOMListeners', () => {
 
     it('stops reporting input once stopped', () => {
       vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible')
-      listeners.start({ ...callbacks, onUserActivity })
+      listeners.start(callbacks)
       listeners.stop()
 
       window.dispatchEvent(new Event('pointerdown'))
@@ -168,23 +169,52 @@ describe('SyncDOMListeners', () => {
     channel.close()
   })
 
-  it('removes all event listeners and closes BroadcastChannel on stop', () => {
-    const windowRemoveSpy = vi.spyOn(window, 'removeEventListener')
-    const documentRemoveSpy = vi.spyOn(document, 'removeEventListener')
+  it('ignores every event and closes the BroadcastChannel once stopped', () => {
+    vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden')
+    const closeSpy = vi.spyOn(BroadcastChannel.prototype, 'close')
+    const addSpies = [vi.spyOn(window, 'addEventListener'), vi.spyOn(document, 'addEventListener')]
 
     listeners.start(callbacks)
+    const signals = addSpies.flatMap(spy => spy.mock.calls).map(([, , options]) => (
+      (options as AddEventListenerOptions).signal
+    ))
+    expect(signals).not.toHaveLength(0)
+    expect(signals.every(signal => signal?.aborted === false)).toBe(true)
+
     listeners.stop()
+    expect(signals.every(signal => signal?.aborted)).toBe(true)
+    expect(closeSpy).toHaveBeenCalledTimes(1)
+    vi.clearAllMocks()
 
-    expect(windowRemoveSpy).toHaveBeenCalledWith('online', expect.any(Function))
-    expect(windowRemoveSpy).toHaveBeenCalledWith('offline', expect.any(Function))
-    expect(windowRemoveSpy).toHaveBeenCalledWith('pagehide', expect.any(Function))
-    expect(windowRemoveSpy).toHaveBeenCalledWith('storage', expect.any(Function))
-    expect(windowRemoveSpy).toHaveBeenCalledWith('pointerdown', expect.any(Function), expect.objectContaining({ capture: true }))
-    expect(documentRemoveSpy).toHaveBeenCalledWith('visibilitychange', expect.any(Function))
-
-    // Dispatched events after stop should not trigger callbacks
     window.dispatchEvent(new Event('online'))
-    expect(callbacks.setOnlineState).not.toHaveBeenCalled()
+    window.dispatchEvent(new Event('offline'))
+    window.dispatchEvent(new Event('pagehide'))
+    document.dispatchEvent(new Event('visibilitychange'))
+    window.dispatchEvent(new StorageEvent('storage', { key: getVaultStorageNames().keyringCacheKey }))
+    for (const callback of Object.values(callbacks)) {
+      expect(callback).not.toHaveBeenCalled()
+    }
+  })
+
+  it('replaces the callbacks without listening twice when started again', () => {
+    vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible')
+    const restarted = { ...callbacks, onVisibilityChange: vi.fn(), onKeyringChange: vi.fn() }
+    listeners.start(callbacks)
+    listeners.start(restarted)
+    expect(restarted.onVisibilityChange.mock.calls).toEqual([[true, false]])
+
+    window.dispatchEvent(new StorageEvent('storage', { key: getVaultStorageNames().keyringCacheKey }))
+    expect(restarted.onKeyringChange).toHaveBeenCalledTimes(1)
+    expect(onKeyringChange).not.toHaveBeenCalled()
+  })
+
+  it('listens again when started after a stop', () => {
+    listeners.start(callbacks)
+    listeners.stop()
+    listeners.start(callbacks)
+
+    window.dispatchEvent(new StorageEvent('storage', { key: getVaultStorageNames().keyringCacheKey }))
+    expect(onKeyringChange).toHaveBeenCalledTimes(1)
   })
 
   describe('reconnect callback sequencing', () => {
@@ -207,10 +237,9 @@ describe('SyncDOMListeners', () => {
       })
 
       listeners.start({
+        ...callbacks,
         setOnlineState,
         onReconnect: onReconnectMock,
-        onVisibilityHidden: vi.fn(),
-        onKeyringChange: vi.fn(),
       })
 
       vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(true)
@@ -241,10 +270,9 @@ describe('SyncDOMListeners', () => {
       const onReconnectMock = vi.fn()
 
       listeners.start({
+        ...callbacks,
         setOnlineState,
         onReconnect: onReconnectMock,
-        onVisibilityHidden: vi.fn(),
-        onKeyringChange: vi.fn(),
       })
 
       vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(false)
@@ -271,10 +299,9 @@ describe('SyncDOMListeners', () => {
       const onReconnectMock = vi.fn()
 
       listeners.start({
+        ...callbacks,
         setOnlineState,
         onReconnect: onReconnectMock,
-        onVisibilityHidden: vi.fn(),
-        onKeyringChange: vi.fn(),
       })
 
       const onLineSpy = vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(true)
@@ -311,10 +338,9 @@ describe('SyncDOMListeners', () => {
       const onReconnectMock = vi.fn()
 
       listeners.start({
+        ...callbacks,
         setOnlineState,
         onReconnect: onReconnectMock,
-        onVisibilityHidden: vi.fn(),
-        onKeyringChange: vi.fn(),
       })
 
       vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(true)
@@ -339,10 +365,9 @@ describe('SyncDOMListeners', () => {
       const onReconnectMock = vi.fn().mockRejectedValue(new Error('Reconnect failed'))
 
       listeners.start({
+        ...callbacks,
         setOnlineState,
         onReconnect: onReconnectMock,
-        onVisibilityHidden: vi.fn(),
-        onKeyringChange: vi.fn(),
       })
 
       vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(true)
