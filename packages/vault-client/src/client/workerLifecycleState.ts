@@ -9,10 +9,10 @@ import { SYNC_TIMEOUTS } from '../shared/syncConfig'
 export type LifecyclePhase =
   /** No account is syncing: nothing has started, a shutdown finished, or starting gave up */
   | { kind: 'idle' }
-  /** Run `run` is starting a worker for the account. `clearLocalData` clears the account's local data first. */
-  | { kind: 'starting'; accountId: string; run: number; clearLocalData: boolean }
+  /** Run `run` is starting a worker for the account */
+  | { kind: 'starting'; accountId: string; run: number }
   /** A start failed, and the timer starts the next attempt */
-  | { kind: 'retryWaiting'; accountId: string; clearLocalData: boolean }
+  | { kind: 'retryWaiting'; accountId: string }
   | { kind: 'ready'; accountId: string }
   /** The worker crashed, and the timer starts a new one */
   | { kind: 'restarting'; accountId: string }
@@ -35,7 +35,7 @@ export interface LifecycleState {
 }
 
 export type LifecycleEvent =
-  | { type: 'initialize'; accountId: string; clearLocalData: boolean }
+  | { type: 'initialize'; accountId: string }
   | { type: 'runSucceeded'; run: number }
   | { type: 'runFailed'; run: number }
   /** The retry or restart timer fired */
@@ -49,7 +49,7 @@ export type LifecycleEvent =
   | { type: 'displaced' }
 
 export type LifecycleEffect =
-  | { type: 'startRun'; run: number; accountId: string; clearLocalData: boolean }
+  | { type: 'startRun'; run: number; accountId: string }
   /** Abort the run in flight, which a newer run or a shutdown superseded */
   | { type: 'abortRun' }
   | { type: 'armTimer'; delayMs: number }
@@ -114,16 +114,11 @@ function leave(phase: LifecyclePhase): LifecycleEffect[] {
   }
 }
 
-function startRun(
-  state: LifecycleState,
-  accountId: string,
-  clearLocalData: boolean,
-  effects: LifecycleEffect[],
-): LifecycleTransition {
+function startRun(state: LifecycleState, accountId: string, effects: LifecycleEffect[]): LifecycleTransition {
   const run = state.lastRun + 1
   return {
-    state: { ...state, phase: { kind: 'starting', accountId, run, clearLocalData }, lastRun: run },
-    effects: [...effects, { type: 'startRun', run, accountId, clearLocalData }],
+    state: { ...state, phase: { kind: 'starting', accountId, run }, lastRun: run },
+    effects: [...effects, { type: 'startRun', run, accountId }],
   }
 }
 
@@ -137,9 +132,9 @@ export function transitionLifecycle(state: LifecycleState, event: LifecycleEvent
   const { phase } = state
   switch (event.type) {
     case 'initialize':
-      // A worker for the account that is running or on its way serves this, unless it must clear first
-      if (!event.clearLocalData && isActiveFor(phase, event.accountId)) return unchanged(state)
-      return startRun({ ...state, initFailures: 0 }, event.accountId, event.clearLocalData, leave(phase))
+      // A worker for the account that is running or on its way serves this
+      if (isActiveFor(phase, event.accountId)) return unchanged(state)
+      return startRun({ ...state, initFailures: 0 }, event.accountId, leave(phase))
 
     case 'runSucceeded':
       if (!isCurrentRun(state, event.run) || phase.kind !== 'starting') return unchanged(state)
@@ -160,7 +155,7 @@ export function transitionLifecycle(state: LifecycleState, event: LifecycleEvent
       return {
         state: {
           ...state,
-          phase: { kind: 'retryWaiting', accountId: phase.accountId, clearLocalData: phase.clearLocalData },
+          phase: { kind: 'retryWaiting', accountId: phase.accountId },
           initFailures: state.initFailures + 1,
         },
         effects: [{ type: 'armTimer', delayMs }, { type: 'reportRetry', delayMs }],
@@ -168,9 +163,8 @@ export function transitionLifecycle(state: LifecycleState, event: LifecycleEvent
     }
 
     case 'timerFired':
-      if (phase.kind === 'retryWaiting') return startRun(state, phase.accountId, phase.clearLocalData, [])
-      if (phase.kind === 'restarting') return startRun(state, phase.accountId, false, [])
-      return unchanged(state)
+      if (phase.kind !== 'retryWaiting' && phase.kind !== 'restarting') return unchanged(state)
+      return startRun(state, phase.accountId, [])
 
     case 'crashed':
       if (phase.kind !== 'ready') return unchanged(state)

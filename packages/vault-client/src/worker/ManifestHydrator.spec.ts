@@ -133,6 +133,23 @@ describe('ManifestHydrator', () => {
       expect(onDecryptionFailureSpy).toHaveBeenCalledWith('item-bad', expect.any(Error), 6)
     })
 
+    it('returns the items that may still merge at another try, without the ones it quarantined', async () => {
+      mockApiClient.fetchSnapshotsByIds.mockResolvedValue({
+        items: ['item-known', 'item-bad', 'item-broken'].map(item => ({ item, snapshot: { iv: 'iv', cipher: item } })),
+      })
+      mockDecryptBytes.mockImplementation(async ({ cipher }) => (cipher === 'item-bad' ? null : new Uint8Array([1])))
+      mockDocStore.hydrateAutomergeDocumentBinary.mockImplementation(async (itemId: string) => {
+        if (itemId === 'item-broken') throw new Error('corrupt')
+        return { hasLocalChanges: false }
+      })
+      const itemIds = ['item-known', 'item-bad', 'item-broken', 'item-left-out'] as ItemId[]
+
+      for (let errors = 1; errors < REPEATED_ERROR_LIMIT; errors += 1) {
+        expect(await hydrator.fetchSnapshots(itemIds)).toEqual(['item-broken', 'item-left-out'])
+      }
+      expect(await hydrator.fetchSnapshots(itemIds)).toEqual(['item-left-out'])
+    })
+
     it('never talks to the server once the session is shutting down', async () => {
       await createHydrator({ isShutdown: true }).fetchSnapshots(['item-known' as ItemId])
 
@@ -217,7 +234,7 @@ describe('ManifestHydrator', () => {
         hydratedId: 'item-binary-changes',
         merged: { itemId: 'item-binary-changes', version: 3, heads: ['head-1'] },
       })
-      expect(mockSnapshotSchedule.markItemDirty).toHaveBeenCalledWith('item-binary-changes', 2000)
+      expect(mockSnapshotSchedule.markItemDirty).toHaveBeenCalledWith('item-binary-changes', 0)
     })
 
     it('returns structured success for deleted metadata without decryption', async () => {
@@ -407,7 +424,7 @@ describe('ManifestHydrator', () => {
         tombstoneSet: new Set(),
       })
 
-      expect(result).toEqual({ added: [], unmerged: ['item-legacy', 'item-legacy-2'], hasFailures: true })
+      expect(result).toEqual({ added: [], unmerged: ['item-legacy', 'item-legacy-2'], quarantined: [], hasFailures: true })
       expect(onMigrationRequired).toHaveBeenCalledTimes(1)
       expect(onDecryptionFailureSpy).not.toHaveBeenCalled()
       expect(storeItemsSpy).not.toHaveBeenCalled()
@@ -492,6 +509,7 @@ describe('ManifestHydrator', () => {
         expect(result).toEqual({
           added: ['item-new', 'item-known'],
           unmerged: [],
+          quarantined: [],
           hasFailures: false,
         })
         expect(onItemsSettledSpy).toHaveBeenCalledWith(['item-new', 'item-known'])
@@ -540,7 +558,7 @@ describe('ManifestHydrator', () => {
 
         const result = await hydrator.fetchAndHydrateRemoteItems(params())
 
-        expect(result).toEqual({ added: [], unmerged: ['item-new', 'item-known'], hasFailures: true })
+        expect(result).toEqual({ added: [], unmerged: ['item-new', 'item-known'], quarantined: [], hasFailures: true })
         expect(onItemsSettledSpy).not.toHaveBeenCalled()
         expect(mockIndexManager.addItemIds).not.toHaveBeenCalled()
         expect(mockItemSyncState.recordMerged).not.toHaveBeenCalled()

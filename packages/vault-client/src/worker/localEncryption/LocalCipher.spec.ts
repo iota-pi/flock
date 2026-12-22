@@ -47,9 +47,7 @@ describe('LocalCipher', () => {
     ['another storage key', AUTOMERGE, { store: 'automerge', key: ['doc-1', 'snapshot', 'heads-2'] }],
     ['another document', AUTOMERGE, { store: 'automerge', key: ['doc-2', 'snapshot', 'heads-1'] }],
     ['a longer storage key', AUTOMERGE, { store: 'automerge', key: ['doc-1', 'snapshot', 'heads-1', 'x'] }],
-    ['another store', { store: 'index' }, { store: 'wal', entryId: 'index', itemId: '' }],
-    ['another WAL entry', { store: 'wal', entryId: 'e1', itemId: 'i1' }, { store: 'wal', entryId: 'e2', itemId: 'i1' }],
-    ['another item', { store: 'wal', entryId: 'e1', itemId: 'i1' }, { store: 'wal', entryId: 'e1', itemId: 'i2' }],
+    ['another store', { store: 'index' }, { store: 'automerge', key: [] }],
   ])('refuses a record moved to %s', async (_case, sealedFor, openedAs) => {
     const { cipher } = await LocalCipher.create(await createKeyring(), ACCOUNT)
     const record = await cipher.seal(sealedFor, BYTES)

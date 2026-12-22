@@ -96,6 +96,11 @@ Where reading stopped, and whether the device is catching up, is one state value
 An entry that can't be applied yet (a failed decryption, a missing key, missing dependencies or a doc that won't load) is parked as ciphertext, and the puller moves on. The `ItemReconciler` owns those items, and is the one targeted path for bringing a single item up to date away from manifest sync. Anything that needs one item's snapshot calls `reconcile(itemId, { fetch })`.
 
 - **Retries.** It fetches the item's snapshot at once, then re-applies the parked rows in seq order until nothing is missing. Later rows for the item, manifest syncs and keyring updates re-apply them, but only the first attempt, a keyring update and the backoff (`GAP_HEAL_DELAYS`) fetch the snapshot again: authors upload one only every 15 min to 1 h.
+- **A fetch that fails for one item** (the response lacks it, the server refuses it, its key hasn't come, or merging it throws) doesn't fail the poll, so the item stays with the reconciler and is fetched again on the same backoff, which settles at hourly and never brings a poll forward. That ends when:
+  - its snapshot merges, or the item turns out to be deleted;
+  - the snapshot is quarantined, because it won't decrypt or failed to merge `REPEATED_ERROR_LIMIT` times in a row. A keyring update, a newer version or the user's Retry fetches it again;
+  - a manifest shows that the server doesn't have it. `restoreMissing` and "Replace from server" run a manifest sync before the fetch, so theirs isn't repeated at all;
+  - a manifest sync merges it or skips it as quarantined. One that couldn't merge it either leaves the backoff as it was.
 - **After a day** (`missingChangesQuarantine`) of missing dependencies or failing to apply, the item is quarantined as `missingChanges`. It stays usable and keeps retrying, and a heal clears the quarantine.
 - **A row that won't decrypt** quarantines its item as `pullDecryption` after `MAX_PULL_RETRIES` (5), and is dropped once the quarantine is recorded. **A row waiting for a key** is never quarantined.
 - **A keyring update** also re-fetches every item quarantined for its server copy (`isServerCopyQuarantine`).
@@ -214,7 +219,7 @@ The mark works the same whatever set it:
 - **Log pushes carry on,** including those S1 asks for, so other devices get its edits. The check comes after S1's.
 - **Manifest sync treats its base version as 0,** whatever the record says, so it always fetches the snapshot or finds it covered. An older build ignores the mark but keeps it, and may upload and raise the base version.
 - **Deletes aren't held.** They're terminal and the server keeps no content with them, and manifest sync never fetches the snapshot of an item deleted here, so the hold would never end.
-- **It isn't quarantined as oversized while held.** Recreating it then would copy an item that lacks the change and delete the one that has it.
+- **It isn't quarantined as oversized while held.** Recreating it then would copy an item that lacks the change and delete the one that has it. One quarantined before it was held can't be recreated until the hold ends.
 - **A rewrite reports it as failed.** It stays dirty, so it's rewritten after it merges.
 - **The mark has a tick,** so a frozen tab that merged a snapshot can't clear one the new tab has set since.
 
@@ -259,15 +264,16 @@ Only a poll runs a manifest sync. Anything else that wants one calls `ManifestSy
 |---|---|
 | V_server > V_base | Fetch the snapshot and merge it into the local doc |
 | V_server > V_base and server deleted | Apply the tombstone locally |
-| V_server ≤ V_base and dirty | Push a snapshot |
-| V_server ≤ V_base and clean | Do nothing |
+| V_server ≤ V_base | Do nothing |
 | Item missing from the server manifest | It was created offline, so push a snapshot |
 | Item missing from the server manifest and locally tombstoned | Don't push it (see "Tombstone uploads") |
 | Awaiting the server's snapshot | As above, with V_base taken as 0 (see "Held snapshots") |
 | Quarantined, V_server ≤ max(V_failed, V_base) | Skip (unless forced) |
 | Quarantined, V_server > max(V_failed, V_base) | Fetch the snapshot to retry recovery |
 
-No decision here compares clocks: dirtiness is a flag, and a quarantine is compared by version. V_failed is the recovery entry's `serverVersion`, the version that failed. A failed hydration doesn't advance V_base, so without it the same broken snapshot would be fetched at every manifest sync.
+Dirty items aren't in the table, because the sync makes all of them due once it has merged what it could (see "Snapshot uploads").
+
+No decision here compares clocks: a quarantine is compared by version. V_failed is the recovery entry's `serverVersion`, the version that failed. A failed hydration doesn't advance V_base, so without it the same broken snapshot would be fetched at every manifest sync.
 
 "Locally tombstoned" means the index's `tombstoneIds`. An item known only by its base version, neither indexed nor tombstoned, counts as unknown, so a live server copy is fetched.
 
@@ -278,7 +284,7 @@ V_base advances only when this device pushes or hydrates a snapshot, not when th
 - Anything that can't be checked is fetched as usual. A heads failure never quarantines an item. Forced syncs skip the check.
 - **Every write sets or removes `heads`** (`updateItemCommand`). Heads left from an older snapshot, paired with a newer version, would make clients skip a snapshot they need.
 
-An item whose hydration throws at `REPEATED_ERROR_LIMIT` (3) manifest syncs in a row this session is quarantined as `unknown`. Otherwise no sync would count as complete, and the device level would never be recorded.
+An item whose hydration throws at `REPEATED_ERROR_LIMIT` (3) fetches in a row this session, by manifest syncs or the reconciler, is quarantined as `unknown`. Otherwise no sync would count as complete, and the device level would never be recorded.
 
 ## Deletion and IDs
 
@@ -299,9 +305,10 @@ An item whose hydration throws at `REPEATED_ERROR_LIMIT` (3) manifest syncs in a
 ### Oversized items (ID rotation, never in-place compaction)
 
 Snapshots are limited to 350 KB, and a log row to what encrypts to about the same. A fresh `Automerge.init()` doc under the same ID would have disjoint heads, and any peer or snapshot with the old history would merge it back in. So `ItemOperations.recreateOversizedItem`:
-1. Rejects the request if the content without history is over 300 KB, because the user has to reduce it.
-2. Creates and indexes a new doc under a new ID, then remaps group memberships to it.
-3. Only then soft-deletes the old item. If any step fails, the old item stays indexed and quarantined, so a retry is safe. If the source is already deleted, it finalises the previous recreation rather than creating another copy.
+1. Refuses while the item is held (see "Held snapshots"): its copy would lack what only the server's snapshot holds, and the old item is deleted. The user can try again once that snapshot has merged.
+2. Refuses if the copy couldn't sync, because the user has to shorten it. It builds the new doc in memory and measures what would be uploaded, encrypted (`canSyncNewDoc`), since the content's length says little: a Chinese character is one UTF-16 unit but three bytes, and uploads are compressed. The compressed change must fit a log row, or the copy would never reach the log and so never get a snapshot (S1). Its snapshot must fit too, or the copy would be gone from the server once its rows expire. Neither check covers the other: the change can come out about 1 KB larger than the snapshot, or smaller.
+3. Creates and indexes a new doc under a new ID, then remaps group memberships to it.
+4. Only then soft-deletes the old item. If any step fails, the old item stays indexed and quarantined, so a retry is safe. If the source is already deleted, it finalises the previous recreation rather than creating another copy.
 
 The old doc still exceeds the limit, so it always uploads as a payload-less tombstone.
 
@@ -371,7 +378,11 @@ Items that can't be synced are quarantined in `manualRecoveryStore` and shown to
 [local-encryption.md](local-encryption.md) covers which stores are sealed, and how. All names come from `VaultStorageNames`; renaming one orphans its data.
 
 - **Automerge docs:** `VaultIndexedDBStorageAdapter`.
-- **Sync log database** (`SyncLogDatabase`): parked entries, and each item's sync record (`items`: server heads, base version, `dirty`, `pulledAt`, and the awaiting and pending marks). Once closed it rejects every request rather than reopening, which would recreate it after a data clear. New databases don't create the reserved `outbox`, `first-start` and `unconfirmed-pulls` stores, but older ones may have them.
+- **A `versionchange` event closes these databases for good.** Another tab is deleting the account's data, or its newer build is upgrading the database. The session's later requests reject.
+  - **Never reopen instead.** After a deletion that recreates an empty database, and the sealed one would lack its device storage key, so records saved to it would make the next start report the local data as unreadable. After an upgrade an older build can't open it anyway.
+  - **The session is stopping as it is:** the other tab took over the active-tab lock, or announced the removal (`announceVaultRemoved`). Until it stops, its edits stay in memory with their marks, so they're still pushed while it's online, and a poll that has to store something fails or keeps the mark.
+  - **Each session opens its own connections,** so the next one in this tab isn't affected. The adapter still reopens after an unexpected `close` event.
+- **Sync log database** (`SyncLogDatabase`): parked entries, and each item's sync record (`items`: server heads, base version, `dirty`, `pulledAt`, and the awaiting and pending marks). Once closed it rejects every request rather than reopening. New databases don't create the reserved `outbox`, `first-start` and `unconfirmed-pulls` stores, but older ones may have them.
 - **Item sync records** (`ItemSyncState`) are loaded once at start, with the parked entries, and if either can't be read the start fails and is retried (`SyncWorkerContext.loadItemRecords`). A session without them would push no pending edits, report nothing to sync, and could upload over a held snapshot. A cursor that can't be read only runs catch-up again. The records are saved by one debounced save, which writes only the fields this session changed, so a frozen tab's late save can't clobber the rest. Base versions only rise (rule 8), except when an item's local copy is replaced (`resetBaseVersion`).
 - **The item index** (`AutomergeIndexManager`: live item IDs, tombstones, local metadata and the manifest sync time) is one sealed value, read once and answered from memory. Every write starts from the stored index, under the index Web Lock. Writes that would change nothing are skipped, and a skip never undoes a tombstone.
 - **Sync metadata:** one database per account (`SYNC_METADATA_KEYS` lists its keys). Stores read only the current layout.
@@ -400,6 +411,8 @@ Inside the worker, components call each other through plain callbacks that `Sync
 ## Worker health
 
 `SyncWorkerHealthMonitor` pings every 15s and treats 30s of silence as a timeout. Two timeouts in a row mean the worker is unresponsive. A crashed worker restarts automatically until `MAX_CONSECUTIVE_CRASHES` (3) in a row, a count that resets after a minute without a crash. An unresponsive one restarts until `MAX_CONSECUTIVE_TIMEOUTS` (5), a count that resets only when a worker answers a ping, since each takes over a minute to confirm. Then sync stops and the user is asked to refresh.
+
+The monitor only watches a worker that is ready. While one is starting, an `error` or `messageerror` from it (usually because its script couldn't be loaded) fails that start, as any other failure does: `WorkerLifecycleManager` terminates it and tries again after each of `INIT_RETRY_DELAYS`, then asks the user to refresh. Starting has no time limit, because a healthy start can take as long as a large account's first download, or another tab's hold on the local data lock.
 
 ## Moving onto the log
 

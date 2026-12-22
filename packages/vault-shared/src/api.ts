@@ -9,6 +9,7 @@ import {
   MAX_LOG_CIPHER_LENGTH,
   MAX_LOG_PUSH_ROWS,
   MAX_SALT_LENGTH,
+  MAX_SNAPSHOT_BATCH_ITEMS,
 } from './limits'
 
 /**
@@ -146,5 +147,5 @@ export const PollLogSchema = z.object({
 
 export const PutSnapshotBatchSchema = z.object({
   account: AccountIdInputSchema,
-  snapshots: z.array(VaultSnapshotSchema).min(1).max(25),
+  snapshots: z.array(VaultSnapshotSchema).min(1).max(MAX_SNAPSHOT_BATCH_ITEMS),
 })

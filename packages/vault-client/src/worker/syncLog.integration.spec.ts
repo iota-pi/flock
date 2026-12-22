@@ -3,13 +3,17 @@ import { FRESH_LOG_GAP_MS, MAX_INCREMENTAL_MESSAGE_BYTES, MAX_ITEM_SIZE_BYTES, t
 import type { Keyring } from '../keys/Keyring'
 import * as manualRecoveryStoreModule from '../shared/manualRecoveryStore'
 import { SYNC_TIMEOUTS } from '../shared/syncConfig'
-import { SYNC_LOG_STORES } from '../shared/syncLogStorage'
+import { getAutomergeDBName } from '../shared/localDatabaseNames'
+import { clearSyncLogStorage, getSyncLogDatabaseName, SYNC_LOG_STORES } from '../shared/syncLogStorage'
+import { clearSyncMetadataStorage } from '../shared/syncMetadataStorage'
+import { deleteDatabase } from '../utils/deleteDatabase'
 import { SyncLogDatabase } from './stores/SyncLogDatabase'
 import { FakeVaultServer } from './__test__/FakeVaultServer'
 import { toDocumentIdFromItemId } from './utils/automerge'
 import { fence } from './__test__/crashFence'
 import { createLinkedClient, gatewayResponse } from '../../test/vaultResponses'
 import { createAccountKeys, Device, installLocalStorage, rotateKey } from './__test__/syncLogHarness'
+import { seededRandom } from './__test__/testUtils'
 
 const DAY = 24 * 60 * 60 * 1000
 /** Past the puller's debounce on saving the log cursor */
@@ -423,6 +427,21 @@ describe('sync log', () => {
       server.hiddenSeqs.clear()
       return { a, b, itemId }
     }
+
+    it('uploads a dirty item in the poll of a manifest sync that finds nothing newer to merge', async () => {
+      const a = await startDevice('device-a')
+      const itemId = await a.create('item-1', { title: 'base' })
+      await a.sync()
+      const version = server.items.get(itemId)!.version
+      await a.edit(itemId, { title: 'edited' })
+      await a.poll()
+      expect(server.items.get(itemId)!.version).toBe(version)
+
+      await a.manifestSync()
+
+      expect(server.items.get(itemId)!.version).toBe(version + 1)
+      expect(a.services.itemSyncState.isDirty(itemId)).toBe(false)
+    })
 
     it('heals a snapshot that replaced another device\'s at the replaced author\'s manifest sync (S2)', async () => {
       const { a, itemId } = await raceSnapshots()
@@ -994,6 +1013,48 @@ describe('sync log', () => {
     })
   })
 
+  it('pushes and uploads everything in the one poll of a full resync, quarantined items too', async () => {
+    const a = await startDevice('device-a')
+    const b = await startDevice('device-b')
+    /** Leaves the item as repeated snapshot failures do: in the log, and out of the queue */
+    const quarantine = async (itemId: ItemId) => {
+      a.services.snapshotSchedule.deleteDirtyItem(itemId)
+      await a.services.recoveryManager.quarantine(itemId, 'snapshotFailure', { code: 'snapshotFailed', stage: 'upload' })
+    }
+    const edited = await a.create('item-1', { title: 'first' })
+    const stale = await a.create('item-2', { title: 'first' })
+    await a.sync()
+    await a.edit(stale, { title: 'latest' })
+    const neverUploaded = await a.create('item-3', { title: 'latest' })
+    await a.poll()
+    await quarantine(stale)
+    await quarantine(neverUploaded)
+    await a.edit(edited, { title: 'latest' })
+    const executePoll = vi.spyOn(a.services.poller, 'executePoll')
+
+    try {
+      expect(await a.context.fullResync()).toBe(true)
+    } finally {
+      // It would go on polling on its own schedule
+      await a.services.orchestrator.shutdown()
+    }
+
+    expect(executePoll).toHaveBeenCalledTimes(1)
+    expect(a.services.itemSyncState.listDirty()).toEqual([])
+    await vi.waitFor(async () => expect(await a.quarantined()).toEqual([]))
+    await b.poll()
+    for (const itemId of [edited, stale, neverUploaded]) {
+      const snapshot = Automerge.load(await keys.decryptBytes(server.items.get(itemId)!.snapshot!, itemId))
+      expect(snapshot).toMatchObject({ title: 'latest' })
+      expect((await b.read(itemId))?.title).toBe('latest')
+    }
+    // Merging the stale snapshot marks its item pending, which asks for a poll itself, but nothing is left to send
+    const { head } = server
+    await a.poll()
+    expect(server.head).toBe(head)
+    expect(await a.pending()).toEqual([])
+  })
+
   describe('rule 4: a poll that threw reports failure', () => {
     // A failed snapshot request is logged and retried later, so these fail reading local storage
 
@@ -1360,6 +1421,81 @@ describe('sync log', () => {
     expect(await b.quarantined()).toEqual([itemId])
   })
 
+  describe('when another tab takes a database this session still has open', () => {
+    /** Reports that an edit couldn't be stored. It stays in the doc in memory, marked pending. */
+    const failedEdit = { type: 'mutationFailed', mutationType: 'edit', error: expect.stringContaining('another tab') }
+
+    const databaseNames = async () => (await indexedDB.databases()).map(({ name }) => name)
+
+    /** A session with an item in sync, whose app hears its events */
+    async function syncedSession() {
+      const a = await startDevice('device-a')
+      const itemId = await a.create('item-1', { title: 'first' })
+      await a.sync()
+      const emit = vi.spyOn(a.context.clientEventHub, 'emit')
+      return { a, itemId, emit }
+    }
+
+    it('leaves the account\'s data deleted, and fails its polls', async () => {
+      const { a, itemId, emit } = await syncedSession()
+
+      await Promise.all([
+        deleteDatabase(getAutomergeDBName('device-a')),
+        clearSyncLogStorage('device-a'),
+        clearSyncMetadataStorage('device-a'),
+      ])
+
+      await a.edit(itemId, { title: 'second' })
+      expect(emit).toHaveBeenCalledWith(failedEdit)
+      expect(await a.poll()).toBe('failure')
+      const { head } = server
+      expect(await a.poll()).toBe('failure')
+      expect(server.head).toBe(head)
+      expect(await a.quarantined()).toEqual([])
+      expect(emit).not.toHaveBeenCalledWith(expect.objectContaining({ type: 'localDataUnavailable' }))
+
+      await a.stop()
+      expect(await databaseNames()).toEqual([])
+
+      // The same tab can sign in again, as on a new device. The edit had reached the server.
+      await a.start()
+      await a.sync()
+      expect((await a.read(itemId))?.title).toBe('second')
+    })
+
+    it('still pushes edits once a newer build upgrades the sync log, without resending them', async () => {
+      const { a, itemId, emit } = await syncedSession()
+      await a.edit(itemId, { title: 'second' })
+
+      const upgraded = await new Promise<IDBDatabase>((resolve, reject) => {
+        const request = indexedDB.open(getSyncLogDatabaseName('device-a'), 1000)
+        request.onsuccess = () => resolve(request.result)
+        request.onerror = () => reject(request.error)
+      })
+
+      await a.edit(itemId, { title: 'third' })
+      expect(emit).toHaveBeenCalledWith(failedEdit)
+      const { head } = server
+      await a.poll()
+      expect(server.head).toBe(head + 1)
+      expect(await a.pending()).toEqual([itemId])
+      await a.poll()
+      expect(server.head).toBe(head + 1)
+      expect(emit).not.toHaveBeenCalledWith(expect.objectContaining({ type: 'localDataUnavailable' }))
+      await a.stop()
+
+      const b = await startDevice('device-b')
+      await b.sync()
+      expect((await b.read(itemId))?.title).toBe('third')
+
+      // The stored mark is left for the newer build
+      const records = upgraded.transaction(SYNC_LOG_STORES.items).objectStore(SYNC_LOG_STORES.items).getAll()
+      await new Promise(resolve => { records.onsuccess = resolve })
+      expect(records.result).toEqual([expect.objectContaining({ itemId, pending: expect.anything() })])
+      upgraded.close()
+    })
+  })
+
   it('splits a change set over the row limit, and another device applies the rows in order', async () => {
     const a = await startDevice('device-a')
     const b = await startDevice('device-b')
@@ -1492,6 +1628,58 @@ describe('sync log', () => {
       await b.manifestSync()
       expect(await b.liveIds()).toEqual([newId])
       expect(await b.read(newId)).toMatchObject({ title: 'first', large: 'short' })
+    })
+
+    describe('recreating an item with a lot of non-Latin text', { timeout: 20_000 }, () => {
+      /** Text from 3,000 Chinese characters, a few of them common and most of them rare */
+      function chineseText(length: number): string {
+        const random = seededRandom(length)
+        return Array.from({ length }, () => String.fromCodePoint(0x4e00 + Math.floor(3000 * random() ** 3))).join('')
+      }
+
+      /** An item on both devices that A has edited until its history is too large, so A quarantined it */
+      async function oversizedItem(large: string) {
+        const setup = await largeChange({ large: chineseText(300_000) })
+        await setup.a.edit(setup.itemId, { large })
+        await setup.a.poll()
+        expect((await setup.a.services.recoveryManager.listRecoveryItems()).map(entry => entry.kind)).toEqual(['oversized'])
+        return setup
+      }
+
+      it('refuses content its copy couldn\'t sync, leaving the item alone on both devices', async () => {
+        const large = chineseText(200_000)
+        // Under the limit in characters, but not in what would be uploaded
+        expect(large.length).toBeLessThan(MAX_ITEM_SIZE_BYTES)
+        const { a, b, itemId } = await oversizedItem(large)
+        const { version } = server.items.get(itemId)!
+
+        await expect(a.services.itemRecoveryService.recreateOversizedItem(itemId)).rejects.toThrow(/too large to sync/)
+        await a.sync()
+        await b.manifestSync()
+
+        expect(await a.liveIds()).toEqual([itemId])
+        expect(await a.quarantined()).toEqual([itemId])
+        expect(await a.read(itemId)).toMatchObject({ title: 'first', large })
+        expect(await b.liveIds()).toEqual([itemId])
+        expect(await b.read(itemId)).toMatchObject({ title: 'first' })
+        expect(server.items.get(itemId)).toMatchObject({ version })
+        expect(Array.from(server.items.keys())).toEqual([itemId])
+      })
+
+      it('recreates content that fits, which reaches the log and a snapshot', async () => {
+        const large = chineseText(150_000)
+        const { a, b, itemId } = await oversizedItem(large)
+
+        const newId = await a.services.itemRecoveryService.recreateOversizedItem(itemId)
+        await a.sync()
+
+        expect(await a.pending()).toEqual([])
+        expect(await a.quarantined()).toEqual([])
+        expect(server.items.get(newId)?.snapshot).toBeDefined()
+        await b.manifestSync()
+        expect(await b.liveIds()).toEqual([newId])
+        expect(await b.read(newId)).toMatchObject({ title: 'first', large })
+      })
     })
   })
 
@@ -1894,7 +2082,7 @@ describe('sync log', () => {
 
       expect(server.items.get(itemId)?.version).toBeGreaterThan(version)
       expect(server.items.get(itemId)?.heads).toBeDefined()
-      expect(a.services.manifestSyncManager.hasUploadedHeadlessSnapshots()).toBe(true)
+      expect(a.services.level4Migration?.hasUploadedHeadlessSnapshots()).toBe(true)
     })
 
     it('leaves a snapshot without heads alone in the main app', async () => {

@@ -27,7 +27,7 @@ export interface FindSnapshotsCoveredLocallyParams {
   activeItemIds: ItemId[]
   tombstoneItemIds: ItemId[]
   quarantinedMap: Map<ItemId, QuarantinedItem>
-  localVersionsMap: Map<ItemId, { baseVersion: number; isDirty: boolean }>
+  baseVersions: ReadonlyMap<ItemId, number>
   /** Items with pulled changes no snapshot has confirmed, which are checked whatever their version */
   unconfirmedPulls: ReadonlyMap<ItemId, number>
   keys: KeyProvider
@@ -37,7 +37,7 @@ export interface FindSnapshotsCoveredLocallyParams {
 }
 
 function isNewerThanBase(entry: ManifestEntry, params: FindSnapshotsCoveredLocallyParams): boolean {
-  return entry.version > (params.localVersionsMap.get(entry.itemId)?.baseVersion ?? 0)
+  return entry.version > (params.baseVersions.get(entry.itemId) ?? 0)
 }
 
 /**

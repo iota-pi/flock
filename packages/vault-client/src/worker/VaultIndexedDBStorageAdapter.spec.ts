@@ -476,57 +476,25 @@ describe('VaultIndexedDBStorageAdapter', () => {
       await vi.waitFor(() => expect(mockDb.close).toHaveBeenCalled(), POLL)
     })
 
-    it('reopens database connection on subsequent operation after versionchange event', async () => {
+    it('rejects later operations after a versionchange event, rather than reopening', async () => {
       const adapter = new VaultIndexedDBStorageAdapter('test-db', { storeName: 'documents' })
       await untilConnected()
-      expect(globalThis.indexedDB.open).toHaveBeenCalledTimes(1)
 
-      // Emit versionchange on initial db connection
       mockDb._emit('versionchange')
+      mockDb._emit('close')
+
+      await expect(adapter.load(['doc-1'])).rejects.toThrow('another tab')
+      await expect(adapter.save(['doc-1'], new Uint8Array([1]))).rejects.toThrow('another tab')
+      expect(globalThis.indexedDB.open).toHaveBeenCalledTimes(1)
+      await expect(adapter.close()).resolves.toBeUndefined()
       expect(mockDb.close).toHaveBeenCalledTimes(1)
-
-      // Prepare a second mockDb for the reconnection
-      const mockRequest2: any = {
-        onsuccess: null,
-        onerror: null,
-        result: { binary: new Uint8Array([9, 8, 7]) },
-      }
-      const mockStore2 = {
-        ...mockStore,
-        get: vi.fn().mockReturnValue(mockRequest2),
-      }
-      const mockTransaction2: any = {
-        objectStore: vi.fn().mockReturnValue(mockStore2),
-        onerror: null,
-        onabort: null,
-        oncomplete: null,
-        error: null,
-      }
-      const mockDb2 = {
-        ...mockDb,
-        transaction: vi.fn().mockReturnValue(mockTransaction2),
-        close: vi.fn(),
-        addEventListener: vi.fn(),
-        removeEventListener: vi.fn(),
-      }
-      mockOpenRequest.result = mockDb2
-
-      const loadPromise = adapter.load(['doc-after-upgrade'])
-      await untilHandler(mockRequest2, 'onsuccess')
-
-      expect(globalThis.indexedDB.open).toHaveBeenCalledTimes(2)
-      expect(mockDb2.transaction).toHaveBeenCalledWith('documents', 'readonly')
-
-      mockRequest2.onsuccess()
-      const data = await loadPromise
-      expect(data).toEqual(new Uint8Array([9, 8, 7]))
     })
 
     it('retries transaction if connection was closed concurrently with InvalidStateError', async () => {
       const adapter = new VaultIndexedDBStorageAdapter('test-db', { storeName: 'documents' })
       await untilConnected()
 
-      // First db.transaction throws InvalidStateError (simulating race with versionchange close)
+      // First db.transaction throws InvalidStateError (simulating race with an unexpected close)
       mockDb.transaction.mockImplementationOnce(() => {
         throw new DOMException('The database connection is closing.', 'InvalidStateError')
       })

@@ -110,6 +110,45 @@ describe('SyncLogDatabase', () => {
     expect(names).not.toContain(getSyncLogDatabaseName('account-1'))
   })
 
+  it('stays closed once another tab deletes the database, rather than recreating it', async () => {
+    await database.put(SYNC_LOG_STORES.items, { itemId: 'item-1' })
+    await clearSyncLogStorage('account-1')
+
+    await expect(database.put(SYNC_LOG_STORES.items, { itemId: 'item-2' })).rejects.toThrow('another tab')
+    await expect(database.getAll(SYNC_LOG_STORES.items)).rejects.toThrow('another tab')
+
+    const names = (await indexedDB.databases()).map(db => db.name)
+    expect(names).not.toContain(getSyncLogDatabaseName('account-1'))
+    await expect(database.close()).resolves.toBeUndefined()
+
+    // A later session in this tab has its own connection
+    const later = new SyncLogDatabase('account-1')
+    await later.put(SYNC_LOG_STORES.items, { itemId: 'item-3' })
+    expect(await later.getAll(SYNC_LOG_STORES.items)).toEqual([{ itemId: 'item-3' }])
+    await later.close()
+  })
+
+  it('lets a request in progress finish when another tab deletes the database', async () => {
+    await database.put(SYNC_LOG_STORES.items, { itemId: 'item-1' })
+    const reading = database.getAll(SYNC_LOG_STORES.items)
+    const deleting = clearSyncLogStorage('account-1')
+
+    expect(await reading).toEqual([{ itemId: 'item-1' }])
+    await deleting
+  })
+
+  it('stays closed once a newer build in another tab upgrades the database', async () => {
+    await database.put(SYNC_LOG_STORES.items, { itemId: 'item-1' })
+    const newer = await new Promise<IDBDatabase>((resolve, reject) => {
+      const request = indexedDB.open(getSyncLogDatabaseName('account-1'), 1000)
+      request.onsuccess = () => resolve(request.result)
+      request.onerror = () => reject(request.error)
+    })
+
+    await expect(database.getAll(SYNC_LOG_STORES.items)).rejects.toThrow('another tab')
+    newer.close()
+  })
+
   it('rejects requests once closed, rather than recreating a database cleanup deleted', async () => {
     await database.put(SYNC_LOG_STORES.items, { itemId: 'item-1' })
     await database.close()

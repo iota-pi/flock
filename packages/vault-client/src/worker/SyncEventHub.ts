@@ -4,7 +4,6 @@ import type { ManualRecoveryEntry } from '../shared/manualRecoveryStore'
 import { createLogger } from '../utils/logger'
 
 export type ClientEvent =
-  | { type: 'ready' }
   | { type: 'statusChange'; status: SyncStatus }
   /** Sent when the number of items waiting to sync or the last sync time changed (see SyncProgressTracker) */
   | { type: 'syncProgress'; progress: SyncProgress }

@@ -24,6 +24,7 @@ import type { SyncOrchestratorDeps } from './SyncOrchestrator'
 import type { SyncPollerDeps } from './SyncPoller'
 import type { ItemRecoveryServiceDeps } from './ItemRecoveryService'
 import type { ManifestHydratorDeps } from './ManifestHydrator'
+import type { Level4MigrationDeps } from './Level4Migration'
 import type { ManifestSyncManagerDeps } from './ManifestSyncManager'
 import type { AccountSettingsDeps } from './AccountSettings'
 import { DEFAULT_SYNC_DOMAIN, type LegacyHooks, type LegacySettingsSource } from './domain'
@@ -185,7 +186,6 @@ beforeEach(() => {
     ManifestSyncManager: class MockManifestSyncManager {
       constructor(readonly deps: unknown) {}
       runDue = vi.fn().mockResolvedValue(null)
-      hasUploadedHeadlessSnapshots = vi.fn().mockReturnValue(false)
     },
   })
   spyOnExports(openLocalStorageModule, {
@@ -598,11 +598,10 @@ describe('SyncWorkerContext', () => {
       })
     })
 
-    it('forces a manifest sync for a full resync, and pushes after it', async () => {
+    it('forces a manifest sync for a full resync', async () => {
       expect(await context.fullResync()).toBe(true)
 
       expect(context.services.orchestrator.syncManifest).toHaveBeenCalledWith('force')
-      expect(context.services.orchestrator.flush).toHaveBeenCalled()
     })
   })
 
@@ -831,7 +830,7 @@ describe('SyncWorkerContext', () => {
     it('caps the device level until the headless snapshots have been uploaded again', async () => {
       hasFinishedSyncReset.mockResolvedValue(true)
       const ctx = await createContext('test-account-headless', undefined, { uploadHeadlessSnapshots: true })
-      const hasUploaded = vi.mocked(ctx.services.manifestSyncManager.hasUploadedHeadlessSnapshots)
+      const hasUploaded = vi.spyOn(ctx.services.level4Migration!, 'hasUploadedHeadlessSnapshots').mockReturnValue(false)
       const maxDeviceVersion = readMaxDeviceVersion(ctx)
 
       await expect(maxDeviceVersion()).resolves.toBe(3)
@@ -1164,11 +1163,6 @@ describe('SyncWorkerContext', () => {
   })
 
   describe('legacy hooks', () => {
-    type ManifestSyncDeps = Pick<
-      ManifestSyncManagerDeps,
-      'migrateLegacySettings' | 'fetchManifestEverySync' | 'uploadHeadlessSnapshots' | 'reapplyLostDeletes'
-    >
-
     const legacySettings: LegacySettingsSource = {
       load: vi.fn().mockResolvedValue(null),
       clear: vi.fn().mockResolvedValue(undefined),
@@ -1190,14 +1184,11 @@ describe('SyncWorkerContext', () => {
 
     it('passes none of them without legacy hooks', async () => {
       const ctx = await createContext('test-account-no-legacy')
-      const manifestSync = depsOf<ManifestSyncDeps>(ctx.services.manifestSyncManager)
 
       expect(depsOf<ManifestHydratorDeps>(ctx.services.manifestHydrator).decodeLegacyItem).toBeUndefined()
       expect(depsOf<AccountSettingsDeps>(ctx.services.accountSettings).legacySettings).toBeUndefined()
-      expect(manifestSync.migrateLegacySettings).toBeUndefined()
-      expect(manifestSync.fetchManifestEverySync).toBeUndefined()
-      expect(manifestSync.uploadHeadlessSnapshots).toBeUndefined()
-      expect(manifestSync.reapplyLostDeletes).toBeUndefined()
+      expect(depsOf<ManifestSyncManagerDeps>(ctx.services.manifestSyncManager).legacy).toEqual({})
+      expect(ctx.services.level4Migration).toBeUndefined()
       expect(readMaxDeviceVersion(ctx)).toBeUndefined()
     })
 
@@ -1210,15 +1201,18 @@ describe('SyncWorkerContext', () => {
         uploadHeadlessSnapshots: true,
         reapplyLostDeletes: true,
       })
-      const manifestSync = depsOf<ManifestSyncDeps>(ctx.services.manifestSyncManager)
+      const manifestSync = depsOf<ManifestSyncManagerDeps>(ctx.services.manifestSyncManager).legacy
       const migrate = vi.spyOn(ctx.services.accountSettings, 'migrateLegacySettings').mockResolvedValue(undefined)
 
       expect(depsOf<ManifestHydratorDeps>(ctx.services.manifestHydrator).decodeLegacyItem).toBe(decodeLegacyItem)
       expect(depsOf<AccountSettingsDeps>(ctx.services.accountSettings).legacySettings).toBe(legacySettings)
-      expect(manifestSync.fetchManifestEverySync).toBe(true)
-      expect(manifestSync.uploadHeadlessSnapshots).toBe(true)
-      expect(manifestSync.reapplyLostDeletes).toBe(true)
-      await manifestSync.migrateLegacySettings?.()
+      expect(manifestSync?.fetchManifestEverySync).toBe(true)
+      expect(manifestSync?.level4).toBe(ctx.services.level4Migration)
+      expect(depsOf<Level4MigrationDeps>(ctx.services.level4Migration).hooks).toMatchObject({
+        uploadHeadlessSnapshots: true,
+        reapplyLostDeletes: true,
+      })
+      await manifestSync?.migrateSettings?.()
       expect(migrate).toHaveBeenCalledTimes(1)
     })
 

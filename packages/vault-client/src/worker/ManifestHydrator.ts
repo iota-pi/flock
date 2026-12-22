@@ -20,7 +20,6 @@ import { createLogger } from '../utils/logger'
 
 const log = createLogger('ManifestHydrator')
 
-const UPSTREAM_SNAPSHOT_DEBOUNCE_MS = SYNC_TIMEOUTS.upstreamSnapshotDebounce
 const KEY_WAIT_TIMEOUT_MS = SYNC_TIMEOUTS.hydrationKeyWait
 
 export type HydrateItemResult =
@@ -51,7 +50,7 @@ export type HydrateItemResult =
   | {
     /**
      * The snapshot's key version isn't loaded yet, or the vault is locked. Not a corrupt item: it is
-     * fetched again at the next manifest sync.
+     * fetched again later.
      */
     status: 'key_unavailable'
     itemId: ItemId
@@ -104,13 +103,16 @@ export interface ManifestHydratorDeps {
   onMigrationRequired?: () => void
   /**
    * Called for an item that failed to hydrate with an error (not a decryption failure or a missing
-   * key) at `REPEATED_ERROR_LIMIT` syncs in a row, to quarantine it. Otherwise it would fail every
+   * key) at `REPEATED_ERROR_LIMIT` fetches in a row, to quarantine it. Otherwise it would fail every
    * sync, and no sync would ever count as complete. Awaited like `onDecryptionFailure`.
    */
   onRepeatedHydrationError?: (itemId: ItemId, error: unknown, serverVersion?: number) => Promise<void>
 }
 
-/** Syncs in a row an item may fail to hydrate with an error before it's quarantined */
+/**
+ * Fetches in a row an item may fail to hydrate with an error before it's quarantined, whether manifest
+ * syncs or `ItemReconciler` made them
+ */
 export const REPEATED_ERROR_LIMIT = 3
 
 async function runInOrder(tasks: Array<() => Promise<void>>): Promise<void> {
@@ -129,18 +131,22 @@ export class ManifestHydrator {
     return !this.deps.session.isShutdown
   }
 
-  /** Fetches items' snapshots and merges them into their docs, away from any manifest sync */
-  async fetchSnapshots(itemIds: ItemId[], signal?: AbortSignal): Promise<void> {
-    if (!this.isAlive() || itemIds.length === 0) return
+  /**
+   * Fetches items' snapshots and merges them into their docs, away from any manifest sync. Returns the
+   * items to fetch again: those not merged, apart from any whose snapshot it quarantined.
+   */
+  async fetchSnapshots(itemIds: ItemId[], signal?: AbortSignal): Promise<ItemId[]> {
+    if (!this.isAlive() || itemIds.length === 0) return []
     const [knownItemIds, tombstoneItemIds] = await Promise.all([
       this.deps.indexManager.listItemIds(),
       this.deps.indexManager.listTombstoneIds(),
     ])
-    await this.fetchAndHydrateRemoteItems({
+    const { unmerged, quarantined } = await this.fetchAndHydrateRemoteItems({
       missingIds: itemIds,
       knownSet: new Set(knownItemIds),
       tombstoneSet: new Set(tombstoneItemIds),
     }, signal)
+    return difference(unmerged, quarantined)
   }
 
   /**
@@ -150,12 +156,13 @@ export class ManifestHydrator {
    *
    * `unmerged` lists the items whose snapshot didn't reach their doc in storage, such as one whose key
    * hasn't come or that the server left out. It leaves out a snapshot that won't decrypt: that one is
-   * quarantined, and no device could read it, so an upload may replace it.
+   * quarantined, and no device could read it, so an upload may replace it. `quarantined` lists the
+   * items whose snapshot it quarantined, for that or for repeated errors.
    */
   async fetchAndHydrateRemoteItems(
     params: FetchAndHydrateParams,
     signal?: AbortSignal,
-  ): Promise<{ added: ItemId[]; unmerged: ItemId[]; hasFailures: boolean }> {
+  ): Promise<{ added: ItemId[]; unmerged: ItemId[]; quarantined: ItemId[]; hasFailures: boolean }> {
     const queue = [...params.missingIds]
     const fetchedItems: FetchedItem[] = []
     let hasBatchFailures = false
@@ -207,6 +214,7 @@ export class ManifestHydrator {
     /** The items whose server copy merged, or is deleted */
     const settled: ItemId[] = []
     const undecryptable: ItemId[] = []
+    const quarantined: ItemId[] = []
     // Run last, so a recovery store that can't be written doesn't keep the other items from being stored
     const failureReports: Array<() => Promise<void>> = []
     let hasHydrationFailures = false
@@ -245,6 +253,7 @@ export class ManifestHydrator {
         case 'decryption_failure':
           hasHydrationFailures = true
           undecryptable.push(result.itemId)
+          quarantined.push(result.itemId)
           log.warn(
             `Item ${result.itemId} could not be decrypted; quarantining to manual recovery`,
           )
@@ -261,6 +270,7 @@ export class ManifestHydrator {
           const errors = (this.consecutiveErrors.get(result.itemId) ?? 0) + 1
           this.consecutiveErrors.set(result.itemId, errors)
           if (errors >= REPEATED_ERROR_LIMIT) {
+            quarantined.push(result.itemId)
             failureReports.push(async () => {
               await this.deps.onRepeatedHydrationError?.(result.itemId, result.error, result.serverVersion)
               // Only once it's recorded, so a report that failed is made again at the next failure
@@ -272,7 +282,7 @@ export class ManifestHydrator {
         case 'key_unavailable':
           // Not quarantined, and this sync doesn't count as complete, so the next one fetches it again
           hasHydrationFailures = true
-          log.warn(`Item ${result.itemId} waits for its key; will retry at the next sync`)
+          log.warn(`Item ${result.itemId} waits for its key; will fetch it again later`)
           break
         case 'migration_required':
           // Not synced, so this sync must not count as complete (see DataVersionTracker)
@@ -303,7 +313,7 @@ export class ManifestHydrator {
     } catch (error) {
       log.error('Failed to store hydrated docs; will fetch them again at the next sync', { error })
       await runInOrder(failureReports)
-      return { added: [], unmerged: difference(params.missingIds, undecryptable), hasFailures: true }
+      return { added: [], unmerged: difference(params.missingIds, undecryptable), quarantined, hasFailures: true }
     }
 
     if (hydratedIds.length > 0) {
@@ -326,6 +336,7 @@ export class ManifestHydrator {
     return {
       added: hydratedIds,
       unmerged: difference(params.missingIds, settled, undecryptable),
+      quarantined,
       hasFailures: hasBatchFailures || hasHydrationFailures,
     }
   }
@@ -420,7 +431,7 @@ export class ManifestHydrator {
     }
 
     if (hydrationResult?.hasLocalChanges) {
-      this.deps.snapshotSchedule.markItemDirty(itemId, UPSTREAM_SNAPSHOT_DEBOUNCE_MS)
+      this.deps.snapshotSchedule.markItemDirty(itemId, 0)
       await this.deps.onLocalChangesFound?.(itemId)
     }
 
@@ -458,7 +469,7 @@ export class ManifestHydrator {
     const snapshotId = snapshot.id as ItemId
     if (tombstoneSet.has(snapshotId) && snapshot.deleted !== true) {
       await this.deps.indexManager.removeItemIds([snapshotId])
-      this.deps.snapshotSchedule.markItemDirty(snapshotId, UPSTREAM_SNAPSHOT_DEBOUNCE_MS)
+      this.deps.snapshotSchedule.markItemDirty(snapshotId, 0)
       return {
         status: 'success',
         itemId,

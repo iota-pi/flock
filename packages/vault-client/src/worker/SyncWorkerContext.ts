@@ -294,8 +294,8 @@ export class SyncWorkerContext {
         return resetDataVersion - 1
       }
       // Called only once the components exist
-      const { manifestSyncManager } = this.services
-      if (resetDataVersion !== undefined && this.legacy.uploadHeadlessSnapshots && !manifestSyncManager.hasUploadedHeadlessSnapshots()) {
+      const { level4Migration } = this.services
+      if (resetDataVersion !== undefined && level4Migration && !level4Migration.hasUploadedHeadlessSnapshots()) {
         return resetDataVersion - 1
       }
       return Number.POSITIVE_INFINITY
@@ -614,13 +614,12 @@ export class SyncWorkerContext {
     }
   }
 
-  /** Fetches every item the server has a newer copy of, quarantined ones too. Returns whether it all merged. */
+  /**
+   * Fetches every item the server has a newer copy of, quarantined ones too, in a poll that also pushes
+   * and uploads what this device owes. Returns whether it all merged.
+   */
   async fullResync(): Promise<boolean> {
-    const { orchestrator } = this.services
-    const result = await orchestrator.syncManifest('force')
-    if (result.success) {
-      orchestrator.flush()
-    }
+    const result = await this.services.orchestrator.syncManifest('force')
     return result.success
   }
 
