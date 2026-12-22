@@ -10,6 +10,7 @@ import { toDocumentIdFromItemId } from './utils/automerge'
 import { fence } from './__test__/crashFence'
 import { createLinkedClient, gatewayResponse } from '../../test/vaultResponses'
 import { createAccountKeys, Device, installLocalStorage, rotateKey } from './__test__/syncLogHarness'
+import { seededRandom } from './__test__/testUtils'
 
 const DAY = 24 * 60 * 60 * 1000
 /** Past the puller's debounce on saving the log cursor */
@@ -1489,6 +1490,58 @@ describe('sync log', () => {
       await b.manifestSync()
       expect(await b.liveIds()).toEqual([newId])
       expect(await b.read(newId)).toMatchObject({ title: 'first', large: 'short' })
+    })
+
+    describe('recreating an item with a lot of non-Latin text', { timeout: 20_000 }, () => {
+      /** Text from 3,000 Chinese characters, a few of them common and most of them rare */
+      function chineseText(length: number): string {
+        const random = seededRandom(length)
+        return Array.from({ length }, () => String.fromCodePoint(0x4e00 + Math.floor(3000 * random() ** 3))).join('')
+      }
+
+      /** An item on both devices that A has edited until its history is too large, so A quarantined it */
+      async function oversizedItem(large: string) {
+        const setup = await largeChange({ large: chineseText(300_000) })
+        await setup.a.edit(setup.itemId, { large })
+        await setup.a.poll()
+        expect((await setup.a.services.recoveryManager.listRecoveryItems()).map(entry => entry.kind)).toEqual(['oversized'])
+        return setup
+      }
+
+      it('refuses content its copy couldn\'t sync, leaving the item alone on both devices', async () => {
+        const large = chineseText(200_000)
+        // Under the limit in characters, but not in what would be uploaded
+        expect(large.length).toBeLessThan(MAX_ITEM_SIZE_BYTES)
+        const { a, b, itemId } = await oversizedItem(large)
+        const { version } = server.items.get(itemId)!
+
+        await expect(a.services.itemRecoveryService.recreateOversizedItem(itemId)).rejects.toThrow(/too large to sync/)
+        await a.sync()
+        await b.manifestSync()
+
+        expect(await a.liveIds()).toEqual([itemId])
+        expect(await a.quarantined()).toEqual([itemId])
+        expect(await a.read(itemId)).toMatchObject({ title: 'first', large })
+        expect(await b.liveIds()).toEqual([itemId])
+        expect(await b.read(itemId)).toMatchObject({ title: 'first' })
+        expect(server.items.get(itemId)).toMatchObject({ version })
+        expect(Array.from(server.items.keys())).toEqual([itemId])
+      })
+
+      it('recreates content that fits, which reaches the log and a snapshot', async () => {
+        const large = chineseText(150_000)
+        const { a, b, itemId } = await oversizedItem(large)
+
+        const newId = await a.services.itemRecoveryService.recreateOversizedItem(itemId)
+        await a.sync()
+
+        expect(await a.pending()).toEqual([])
+        expect(await a.quarantined()).toEqual([])
+        expect(server.items.get(newId)?.snapshot).toBeDefined()
+        await b.manifestSync()
+        expect(await b.liveIds()).toEqual([newId])
+        expect(await b.read(newId)).toMatchObject({ title: 'first', large })
+      })
     })
   })
 

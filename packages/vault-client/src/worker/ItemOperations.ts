@@ -4,7 +4,7 @@ import type { ClientEventHub } from './SyncEventHub'
 import type { AutomergeDocStore, AutomergeIndexManager } from './docStore'
 import type { RepoDoc } from './docStore/AutomergeDocStore'
 import { generateItemId, settingsDocId, type ItemId } from '@vault/shared'
-import { MAX_ITEM_CONTENT_BYTES, MAX_ITEM_CONTENT_KB } from '@vault/shared'
+import { canSyncNewDoc } from './utils/canSyncNewDoc'
 import { applyItemUpdatesToDraft, mutateDraftToMatchSnapshot } from './utils/crdtReconcile'
 import type { RecoveryManager } from './RecoveryManager'
 import { KeyedSingleFlightGuard } from '../utils/SingleFlightGuard'
@@ -25,6 +25,8 @@ export interface ItemOperationsDeps {
    * to merge. Resolves once what the item owes is stored, or rejects if it can't be.
    */
   replaceServerSnapshot: (itemId: ItemId) => Promise<void>
+  /** Whether the server's snapshot may hold what the local doc lacks (`ItemSyncState.isAwaitingSnapshot`) */
+  isAwaitingSnapshot: (itemId: ItemId) => boolean
   recoveryManager: RecoveryManager
   hooks?: SyncDomainHooks
   mergedTextFields?: readonly string[]
@@ -320,21 +322,28 @@ export class ItemOperations {
       return oldItemId
     }
 
-    const payloadJson = JSON.stringify(localItem)
-    if (payloadJson.length > MAX_ITEM_CONTENT_BYTES) {
+    // The copy would lack whatever only the server's snapshot holds, and deleting the item drops that
+    if (this.deps.isAwaitingSnapshot(oldItemId)) {
       throw new Error(
-        `The content of this item is too large (over ${MAX_ITEM_CONTENT_KB} KB). Please edit and shorten the notes or description before recreating.`,
+        "This device hasn't merged the server's copy of this item yet, so recreating it could lose changes. Try again once sync has finished.",
       )
     }
 
     const newItemId = generateItemId()
-    const cleanItemSnapshot = JSON.parse(payloadJson) as VaultDoc
+    const cleanItemSnapshot = JSON.parse(JSON.stringify(localItem)) as VaultDoc
     const copiedItem: VaultDoc = {
       ...cleanItemSnapshot,
       id: newItemId,
       deleted: false,
     }
     const newItem = this.deps.hooks?.prepareRecreatedDoc?.(copiedItem) ?? copiedItem
+
+    // Checked while nothing has changed: past here the old item is deleted on every device
+    if (!await canSyncNewDoc(doc => applyItemUpdatesToDraft(doc, newItem, this.deps.mergedTextFields))) {
+      throw new Error(
+        'The content of this item is too large to sync. Please edit and shorten the notes or description before recreating.',
+      )
+    }
 
     // 1. Create the new clean document and register in index
     try {

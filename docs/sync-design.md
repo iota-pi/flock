@@ -202,7 +202,7 @@ The mark works the same whatever set it:
 - **Log pushes carry on,** including those S1 asks for, so other devices get its edits. The check comes after S1's.
 - **Manifest sync treats its base version as 0,** whatever the record says, so it always fetches the snapshot or finds it covered. An older build ignores the mark but keeps it, and may upload and raise the base version.
 - **Deletes aren't held.** They're terminal and the server keeps no content with them, and manifest sync never fetches the snapshot of an item deleted here, so the hold would never end.
-- **It isn't quarantined as oversized while held.** Recreating it then would copy an item that lacks the change and delete the one that has it.
+- **It isn't quarantined as oversized while held.** Recreating it then would copy an item that lacks the change and delete the one that has it. One quarantined before it was held can't be recreated until the hold ends.
 - **A rewrite reports it as failed.** It stays dirty, so it's rewritten after it merges.
 - **The mark has a tick,** so a frozen tab that merged a snapshot can't clear one the new tab has set since.
 
@@ -287,9 +287,10 @@ An item whose hydration throws at `REPEATED_ERROR_LIMIT` (3) manifest syncs in a
 ### Oversized items (ID rotation, never in-place compaction)
 
 Snapshots are limited to 350 KB, and a log row to what encrypts to about the same. A fresh `Automerge.init()` doc under the same ID would have disjoint heads, and any peer or snapshot with the old history would merge it back in. So `ItemOperations.recreateOversizedItem`:
-1. Rejects the request if the content without history is over 300 KB, because the user has to reduce it.
-2. Creates and indexes a new doc under a new ID, then remaps group memberships to it.
-3. Only then soft-deletes the old item. If any step fails, the old item stays indexed and quarantined, so a retry is safe. If the source is already deleted, it finalises the previous recreation rather than creating another copy.
+1. Refuses while the item is held (see "Held snapshots"): its copy would lack what only the server's snapshot holds, and the old item is deleted. The user can try again once that snapshot has merged.
+2. Refuses if the copy couldn't sync, because the user has to shorten it. It builds the new doc in memory and measures what would be uploaded, encrypted (`canSyncNewDoc`), since the content's length says little: a Chinese character is one UTF-16 unit but three bytes, and uploads are compressed. The compressed change must fit a log row, or the copy would never reach the log and so never get a snapshot (S1). Its snapshot must fit too, or the copy would be gone from the server once its rows expire. Neither check covers the other: the change can come out about 1 KB larger than the snapshot, or smaller.
+3. Creates and indexes a new doc under a new ID, then remaps group memberships to it.
+4. Only then soft-deletes the old item. If any step fails, the old item stays indexed and quarantined, so a retry is safe. If the source is already deleted, it finalises the previous recreation rather than creating another copy.
 
 The old doc still exceeds the limit, so it always uploads as a payload-less tombstone.
 

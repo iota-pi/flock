@@ -1,6 +1,4 @@
 import {
-  MAX_ITEM_CONTENT_BYTES,
-  MAX_ITEM_CONTENT_KB,
   MAX_ITEM_SIZE_BYTES,
   MAX_ITEM_SIZE_KB,
 } from '@vault/shared'
@@ -14,6 +12,4 @@ export const ITEM_LIMITS = {
   NOTE_WARN: 4000, // 80% of 5000
   MAX_ITEM_SIZE_KB,
   MAX_ITEM_SIZE_BYTES,
-  MAX_ITEM_CONTENT_KB,
-  MAX_ITEM_CONTENT_BYTES,
 } as const
