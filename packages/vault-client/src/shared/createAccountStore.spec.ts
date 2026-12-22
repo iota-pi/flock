@@ -38,13 +38,10 @@ describe('createAccountStore', () => {
       expect(getAccountDatabaseName('custom-store', 'acc-1')).toBe('test-vault-store-custom-store_acc-1')
     })
 
-    it('allows overriding dbName or name in options', () => {
-      const config1 = resolveAccountStoreConfig('manual-recovery-items', 'acc-1', { dbName: 'custom-db-1' })
-      expect(config1.name).toBe('custom-db-1')
-      expect(config1.storeName).toBe('manual-recovery-items')
-
-      const config2 = resolveAccountStoreConfig('manual-recovery-items', 'acc-1', { name: 'custom-db-2' })
-      expect(config2.name).toBe('custom-db-2')
+    it('allows overriding the database name', () => {
+      const config = resolveAccountStoreConfig('manual-recovery-items', 'acc-1', { name: 'custom-db' })
+      expect(config.name).toBe('custom-db')
+      expect(config.storeName).toBe('manual-recovery-items')
     })
 
     it('resolves default description for sync-metadata', () => {

@@ -1,6 +1,6 @@
+import { MAX_SNAPSHOT_BATCH_ITEMS } from '@vault/shared'
 import {
   SizeAwareBatchAccumulator,
-  MAX_BATCH_COUNT,
   DEFAULT_MAX_BATCH_BYTES,
 } from './SizeAwareBatchAccumulator'
 
@@ -34,13 +34,13 @@ describe('SizeAwareBatchAccumulator', () => {
     expect(accumulator.drain()).toEqual([item1, item2])
   })
 
-  it('indicates wouldExceed when the batch holds MAX_BATCH_COUNT items', () => {
+  it('indicates wouldExceed when the batch holds MAX_SNAPSHOT_BATCH_ITEMS items', () => {
     const accumulator = new SizeAwareBatchAccumulator<number>({ maxBatchBytes: 1000 })
 
-    for (let i = 1; i < MAX_BATCH_COUNT; i += 1) accumulator.push(i, 10)
+    for (let i = 1; i < MAX_SNAPSHOT_BATCH_ITEMS; i += 1) accumulator.push(i, 10)
     expect(accumulator.wouldExceed(10)).toBe(false)
 
-    accumulator.push(MAX_BATCH_COUNT, 10)
+    accumulator.push(MAX_SNAPSHOT_BATCH_ITEMS, 10)
     expect(accumulator.wouldExceed(10)).toBe(true)
   })
 

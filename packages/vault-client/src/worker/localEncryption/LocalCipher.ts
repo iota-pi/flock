@@ -4,7 +4,6 @@ import { decryptWithAssociatedData, encryptWithAssociatedData } from '../../keys
 /** Where a sealed record lives. Each is bound into its associated data, so records can't be swapped. */
 export type LocalContext =
   | { store: 'automerge', key: readonly string[] }
-  | { store: 'wal', entryId: string, itemId: string }
   | { store: 'index' }
 
 /** A record sealed with the device storage key */
@@ -55,8 +54,6 @@ function contextParts(accountId: string, context: LocalContext): (string | numbe
   switch (context.store) {
     case 'automerge':
       return ['automerge', accountId, ...context.key]
-    case 'wal':
-      return ['wal', accountId, context.entryId, context.itemId]
     case 'index':
       return ['index', accountId]
   }
