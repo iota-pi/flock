@@ -91,6 +91,7 @@ export async function persistSnapshots(
   })
   const persistedResults = completed.filter(result => !result.conflict)
   const conflicts = completed.flatMap(({ conflict }) => conflict ?? [])
+  logVersionChecks(input.snapshots, conflicts.length)
   const storageDelta = persistedResults.reduce((sum, result) => sum + result.storageDelta, 0)
   if (storageDelta !== 0) {
     // Not in the same transaction as the writes: if this fails, usage drifts low until a recount
@@ -105,6 +106,17 @@ export async function persistSnapshots(
     results: persistedResults.map(({ itemId, version }) => ({ itemId, version })),
     ...(conflicts.length > 0 ? { conflicts } : {}),
   }
+}
+
+/**
+ * Logs how many of a request's snapshots had their version checked, and how many of those were refused,
+ * for the query under "Version-checked uploads" in docs/sync-design.md, which parses this exact text.
+ * Counts only: never add anything about the account or its items.
+ */
+function logVersionChecks(snapshots: PutSnapshotInput['snapshots'], refused: number): void {
+  const checked = snapshots.filter(({ deleted, baseVersion }) => !deleted && baseVersion !== undefined).length
+  if (checked === 0) return
+  console.info(JSON.stringify({ event: 'snapshotVersionCheck', checked, refused }))
 }
 
 function withoutPayload<T extends { snapshot?: unknown; heads?: unknown }>(

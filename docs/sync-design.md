@@ -190,6 +190,17 @@ The server can refuse a snapshot that would replace a newer one, but **no client
 - **A conflict isn't a failure.** The rest of the batch is written, `success` is false only if some write failed, and nothing is added to the storage used. The item is in neither `results` nor `persisted`.
 - **Deletes are never checked,** and a tombstone still takes a late snapshot as it always has: the item stays deleted, its version goes up, and that isn't a conflict.
 
+**The server counts refusals** (`logVersionChecks`). Each `putSnapshots` request with at least one live snapshot that has a `baseVersion` logs one line, such as `{"event":"snapshotVersionCheck","checked":3,"refused":1}`, and other requests log none. It holds counts only, never anything about the account or its items. To total them per UTC day, run this in CloudWatch Logs Insights on the `VaultApi` function's log group, which keeps a month:
+
+```
+filter @message like /"event":"snapshotVersionCheck"/
+| parse @message /"checked":(?<checkedCount>\d+),"refused":(?<refusedCount>\d+)/
+| stats sum(checkedCount) as totalChecked, sum(refusedCount) as totalRefused, 100 * sum(refusedCount) / sum(checkedCount) as refusedPercent by bin(1d) as day
+| sort day desc
+```
+
+This is how often the server refuses an upload, not how often a device lacked something. A client can settle a refusal from the returned heads alone, with no fetch, and those count too. An item that's sent again counts again, and a checked snapshot whose write failed counts as checked.
+
 ### Held snapshots
 
 The log can restore an item without a change that only the server's snapshot holds: one whose row is gone, or one an older build delivered by snapshot alone because it was too large for a row. If the item's fetch then fails on its own (the server refuses it, or it won't decrypt), the poll goes on, and an upload would replace that snapshot with less. If no other device that has the change comes back, it's lost for good. S2 can't help, because nothing here shows that anything is missing.
