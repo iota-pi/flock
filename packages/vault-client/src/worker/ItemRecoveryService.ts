@@ -26,7 +26,7 @@ export interface ItemRecoveryServiceDeps {
   orchestrator: Pick<SyncOrchestrator, 'pollNow' | 'runBetweenPolls'>
   puller: Pick<SyncLogPuller, 'rewind' | 'hasImmediatePendingPulls'>
   itemSyncState: Pick<ItemSyncState, 'isAwaitingSnapshot' | 'resetBaseVersion'>
-  manifestSyncManager: Pick<ManifestSyncManager, 'ask'>
+  manifestSyncManager: Pick<ManifestSyncManager, 'request'>
   itemOperations: ItemOperations
   /** Called once an unreadable document's local copy has been removed, so it's no longer reported unreadable */
   onLocalCopyDiscarded: (documentId: DocumentId) => void
@@ -73,7 +73,7 @@ export class ItemRecoveryService {
       // whatever has arrived by then rather than replace it (rule 2).
       reconciler.reconcile(itemId, { fetch: true })
       // Its manifest shows whether the server has a snapshot to wait for at all
-      manifestSyncManager.ask({ mode: 'now' })
+      manifestSyncManager.request('now')
     })
 
     if (!await this.pollToEndOfLog() || !await this.hasServerCopy(itemId)) {

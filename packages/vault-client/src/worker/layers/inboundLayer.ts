@@ -90,7 +90,7 @@ export function buildInboundLayer(context: LayerContext, deps: InboundLayerDeps)
     session,
     incoming,
     reconciler: itemReconciler,
-    askManifest: options => signals.raise.askManifest(options),
+    onRowsLost: () => signals.raise.logRowsLost(),
     itemSyncState,
     onKeyVersionMissing,
     onRemoteChangesApplied: itemIds => {

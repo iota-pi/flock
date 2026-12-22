@@ -54,7 +54,7 @@ describe('ItemRecoveryService', () => {
       resetBaseVersion: vi.fn().mockResolvedValue(undefined),
       isAwaitingSnapshot: vi.fn().mockReturnValue(false),
     }
-    mockManifestSyncManager = { ask: vi.fn() }
+    mockManifestSyncManager = { request: vi.fn() }
     onLocalCopyDiscarded = vi.fn()
     service = new ItemRecoveryService({
       repoManager: mockRepoManager,
@@ -83,7 +83,7 @@ describe('ItemRecoveryService', () => {
       expect(mockRepoManager.storage.removeRange).toHaveBeenCalledWith([documentId])
       expect(onLocalCopyDiscarded).toHaveBeenCalledWith(documentId)
       expect(mockReconciler.reconcile).toHaveBeenCalledWith(itemId, { fetch: true })
-      expect(mockManifestSyncManager.ask).toHaveBeenCalledWith({ mode: 'now' })
+      expect(mockManifestSyncManager.request).toHaveBeenCalledWith('now')
       expect(mockRepoManager.storage.removeRange.mock.invocationCallOrder[0])
         .toBeLessThan(mockOrchestrator.pollNow.mock.invocationCallOrder[0])
       expect(mockRecoveryManager.unquarantine).toHaveBeenCalledWith(itemId)

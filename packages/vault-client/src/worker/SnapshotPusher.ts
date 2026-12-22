@@ -120,7 +120,7 @@ export class SnapshotPusher {
    * away for the account's quota (429): that defers them and leaves the poll's result alone, since
    * pulls still work. Items a push leaves dirty after a failure go up at the next poll.
    *
-   * It must come after the manifest phases. A device away longer than the log's TTL, or one that has
+   * It must come after the manifest syncs. A device away longer than the log's TTL, or one that has
    * just reset its sync state, can hold a doc that lacks what only the server's snapshot holds. By
    * this phase, catch-up's manifest sync has merged that snapshot, held the item or failed the poll.
    */

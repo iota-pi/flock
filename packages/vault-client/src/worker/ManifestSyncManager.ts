@@ -83,33 +83,6 @@ export type ManifestMode = 'due' | 'now' | 'force'
 /** What a manifest sync came to, and whether it fetched the manifest (a skipped one didn't) */
 export type ManifestPhaseResult = SyncResult & { fetchedManifest: boolean }
 
-/** Where in the poll a manifest phase runs: before the log is read, or after */
-export type ManifestStage = 'beforeRead' | 'afterRead'
-
-/**
- * A manifest sync a caller asks the poll's manifest phase for. The ask stays until a phase runs a sync
- * at `mode` or stronger, or until the caller closes it. A `now` or `force` sync always fetches the
- * manifest, or throws and leaves the ask in place. A `due` one may skip itself, which meets `due` asks.
- */
-export interface ManifestAskOptions {
-  mode: ManifestMode
-  /**
-   * Whether the sync must run before the log is read, rather than after. A sync that runs before
-   * the read meets every ask, so it leaves nothing for after.
-   */
-  beforeRead?: boolean
-  /** Called once a sync has met the ask */
-  onMet?: (result: ManifestPhaseResult) => void
-}
-
-/** An ask waiting on the poll's manifest phase */
-export interface ManifestAsk {
-  /** Whether no sync has met the ask yet, and it hasn't been closed */
-  readonly isOpen: boolean
-  /** Withdraws the ask, returning the result of the sync that met it, or a failure if none did */
-  close(): ManifestPhaseResult
-}
-
 const MODE_STRENGTH: Record<ManifestMode, number> = { due: 0, now: 1, force: 2 }
 
 function strongerMode(a: ManifestMode | undefined, b: ManifestMode): ManifestMode {
@@ -124,37 +97,16 @@ function ignoreFutureTime(time: number, now: number): number {
   return time > now ? 0 : time
 }
 
-const NOT_SYNCED: ManifestPhaseResult = { added: [], success: false, fetchedManifest: false }
-
-class OpenAsk implements ManifestAsk {
-  private result: ManifestPhaseResult | undefined
-
-  constructor(readonly options: ManifestAskOptions, private readonly asks: Set<OpenAsk>) {}
-
-  get isOpen(): boolean {
-    return this.asks.has(this)
-  }
-
-  close(): ManifestPhaseResult {
-    this.asks.delete(this)
-    return this.result ?? NOT_SYNCED
-  }
-
-  meet(result: ManifestPhaseResult): void {
-    this.asks.delete(this)
-    this.result = result
-    this.options.onMet?.(result)
-  }
-}
-
 /**
- * Runs the manifest sync as a phase of the poll, which carries the poll's abort signal, so a sync
- * stops with the poll that runs it.
+ * Runs the account's manifest syncs. Only a poll runs one, passing its abort signal, so a sync stops
+ * with the poll that runs it and no two overlap. Anything else that wants one requests it.
  */
 export class ManifestSyncManager {
   private readonly isAlive = () => !this.deps.session.isShutdown
 
-  private readonly asks = new Set<OpenAsk>()
+  /** The strongest mode requested since the last sync started */
+  private requested: ManifestMode | undefined
+  private lastSyncResult: ManifestPhaseResult | undefined
   /** The persisted time of the last clean sync, once read */
   private lastCleanAt: number | undefined
   /** When a sync last fetched the manifest, clean or not, so one with item failures retries hourly */
@@ -164,22 +116,25 @@ export class ManifestSyncManager {
 
   constructor(private readonly deps: ManifestSyncManagerDeps) {}
 
-  /** Asks the poll's manifest phase for a sync, which stays asked for until one meets it or the caller closes it */
-  ask(options: ManifestAskOptions): ManifestAsk {
-    const ask = new OpenAsk(options, this.asks)
-    this.asks.add(ask)
-    return ask
+  /** Requests a sync at `mode` or stronger, which the next poll runs unless a sync starts before then */
+  request(mode: ManifestMode): void {
+    this.requested = strongerMode(this.requested, mode)
+  }
+
+  /** The result of the last sync that didn't throw, a new object each time, or undefined before one */
+  get lastResult(): ManifestPhaseResult | undefined {
+    return this.lastSyncResult
   }
 
   /**
-   * When the poll's manifest phase next has work, for scheduling polls: now while a sync is asked for,
+   * When `runDue` next has work, for scheduling polls: now while a sync is requested,
    * otherwise `manifestSyncMinGap` after the last clean sync or `manifestSyncInterval` after the last
    * one that fetched the manifest, whichever is later. Undefined once the session is shutting down,
    * and before the last clean sync's time has been read.
    */
   getDueAt(now = Date.now()): number | undefined {
     if (!this.isAlive()) return undefined
-    if (this.asks.size > 0) return now
+    if (this.requested !== undefined) return now
     return this.getPeriodicDueAt(now)
   }
 
@@ -191,37 +146,44 @@ export class ManifestSyncManager {
     )
   }
 
-  /**
-   * One of the poll's manifest phases. Before the log is read, it runs a sync only if an ask must
-   * run then; after, for any ask, or a `due` one if the periodic sync is due. A sync that runs takes
-   * the strongest mode asked for, and meets every ask placed before it started. Null means none ran.
-   * A manifest that can't be fetched throws, which fails the poll (rule 4), and every ask stays. An
-   * abort or a shutdown throws too, so the poll stops there. Items that fail to hydrate don't throw:
-   * they are left for the next sync.
-   */
-  async runPhase(stage: ManifestStage, signal: AbortSignal): Promise<ManifestPhaseResult | null> {
-    checkAlive(signal, this.isAlive)
-    const asks = Array.from(this.asks)
-    const joining = stage === 'afterRead' || asks.some(ask => ask.options.beforeRead) ? asks : []
+  /** The time of the last clean sync, which is read from storage once per session */
+  private async loadLastCleanAt(): Promise<number> {
     this.lastCleanAt ??= await this.deps.indexManager.getLastManifestSyncTime()
+    return this.lastCleanAt
+  }
+
+  /** Runs a sync if one is requested or the periodic one is due, and returns null if not. Throws as `sync` does. */
+  async runDue(signal: AbortSignal): Promise<ManifestPhaseResult | null> {
     checkAlive(signal, this.isAlive)
-
-    let mode: ManifestMode | undefined
-    for (const ask of joining) {
-      mode = strongerMode(mode, ask.options.mode)
-    }
+    await this.loadLastCleanAt()
     const now = Date.now()
-    const periodicDueAt = this.getPeriodicDueAt(now)
-    if (stage === 'afterRead' && mode === undefined && periodicDueAt !== undefined && now >= periodicDueAt) {
-      mode = 'due'
-    }
-    if (mode === undefined) return null
+    const dueAt = this.getDueAt(now)
+    if (dueAt !== undefined && now < dueAt) return null
+    return this.sync('due', signal)
+  }
 
-    const result = await this.executeSync(mode, signal)
-    for (const ask of joining) {
-      if (ask.isOpen) ask.meet(result)
+  /**
+   * Runs a sync at `mode`, or at the requested one if that's stronger. It takes the request as it
+   * starts, so one made while it runs waits for the next sync, and puts it back if it throws. A `now`
+   * or `force` sync always fetches the manifest or throws. A `due` one may skip itself, which still
+   * uses up a `due` request, or that would keep the poll due.
+   *
+   * A manifest that can't be fetched throws, which fails the poll (rule 4). An abort or a shutdown
+   * throws too, so the poll stops there. Items that fail to hydrate don't throw: they are left for the
+   * next sync.
+   */
+  async sync(mode: ManifestMode, signal: AbortSignal): Promise<ManifestPhaseResult> {
+    checkAlive(signal, this.isAlive)
+    const { requested } = this
+    this.requested = undefined
+    try {
+      const result = await this.executeSync(strongerMode(requested, mode), signal)
+      this.lastSyncResult = result
+      return result
+    } catch (error) {
+      if (requested !== undefined) this.request(requested)
+      throw error
     }
-    return result
   }
 
   private shouldSkipSync(mode: ManifestMode, hasKnownItems: boolean, timeSinceLastSync: number): boolean {
@@ -311,9 +273,9 @@ export class ManifestSyncManager {
   ): Promise<{ skip: boolean; hasKnownItems: boolean; knownItemIds: ItemId[] }> {
     checkAlive(signal, this.isAlive)
     const knownItemIds = await this.deps.indexManager.listItemIds()
+    const lastCleanAt = await this.loadLastCleanAt()
     const now = Date.now()
-    // Read once per session, at its first phase, and kept since
-    const lastManifestSyncTime = ignoreFutureTime(this.lastCleanAt ?? 0, now)
+    const lastManifestSyncTime = ignoreFutureTime(lastCleanAt, now)
 
     const hasKnownItems = knownItemIds.length > 0
     const timeSinceLastSync = lastManifestSyncTime > 0 ? now - lastManifestSyncTime : Infinity

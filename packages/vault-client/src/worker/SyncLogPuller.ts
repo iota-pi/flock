@@ -7,7 +7,6 @@ import type { ItemSyncState } from './ItemSyncState'
 import type { SyncSessionState } from './SyncSessionState'
 import type { LogCursorStore, LogPosition } from './stores/LogCursorStore'
 import type { LogPushResult } from './ChangeOutbox'
-import type { ManifestAsk, ManifestAskOptions } from './ManifestSyncManager'
 import { decryptWithKeyResolution } from './utils/decryptWithKeyResolution'
 import { AsyncMutex } from '../utils/AsyncMutex'
 import { untilAborted } from '../utils/abort'
@@ -51,8 +50,8 @@ export interface SyncLogPullerDeps {
    */
   incoming: Pick<IncomingChanges, 'apply' | 'indexApplied'>
   reconciler: Pick<ItemReconciler, 'park' | 'onLogEntry'>
-  /** Asks for the manifest syncs catching up and recovering lost rows need (`ManifestSyncManager.ask`) */
-  askManifest: (options: ManifestAskOptions) => ManifestAsk
+  /** Requests the manifest sync that recovers what lost rows held, which the poll runs after reading the log */
+  onRowsLost: () => void
   /** Stores the `pulledAt` S2 records applying rows set, which has to happen before the cursor moves past their rows */
   itemSyncState: Pick<ItemSyncState, 'save'>
   onKeyVersionMissing?: (kver: string) => void
@@ -101,14 +100,6 @@ export class SyncLogPuller {
     if (this.deps.session.isShutdown) return
     fireAndForget(this.save(), 'SyncLogPuller:save')
   }, 1000)
-
-  /**
-   * Catch-up's manifest sync while it's asked for, which runs before the log is read again. It merges
-   * the server's snapshots, which hold what rows TTL removed.
-   */
-  private catchUpAsk: ManifestAsk | undefined
-  /** The manifest sync that recovers what lost rows held while it's asked for, which runs after the log is read */
-  private recoveryAsk: ManifestAsk | undefined
 
   constructor(private readonly deps: SyncLogPullerDeps) {}
 
@@ -202,7 +193,7 @@ export class SyncLogPuller {
    * snapshot it uploads could replace one that holds more.
    */
   get isCaughtUp(): boolean {
-    return !this.needsCatchUpManifest(this.serverNow)
+    return !this.isBehind(this.serverNow)
   }
 
   /** The server's clock as this device last saw it, or this device's clock until a page of the log has come */
@@ -229,47 +220,23 @@ export class SyncLogPuller {
     }
   }
 
-  /**
-   * Whether a manifest sync has to run before this device reads the log: catch-up's is asked for, or
-   * the device may be behind the log's TTL (`isBehindLog`). `now` is the server's clock when it's known.
-   */
-  needsCatchUpManifest(now: number): boolean {
-    return this.isCatchUpAsked || isBehindLog(this.state, this.position.lastPullAt, now)
+  /** Whether this device may be behind the log's TTL (`isBehindLog`). `now` is the server's clock when it's known. */
+  private isBehind(now: number): boolean {
+    return isBehindLog(this.state, this.position.lastPullAt, now)
   }
 
-  /** Whether catch-up's manifest sync is asked for and no sync has fetched the manifest since */
-  get isCatchUpAsked(): boolean {
-    return this.catchUpAsk?.isOpen ?? false
-  }
-
-  /** Whether recovering lost rows' manifest sync is asked for and no sync has fetched the manifest since */
-  get isRecoveryAsked(): boolean {
-    return this.recoveryAsk?.isOpen ?? false
-  }
-
-  /**
-   * Asks for catch-up's manifest sync if this device needs one before reading the log, and returns
-   * whether it does. `now` defaults to the server's clock as last seen (`serverNow`).
-   */
-  askCatchUpIfBehind(now: number = this.serverNow): boolean {
-    if (!this.needsCatchUpManifest(now)) return false
-    if (!this.isCatchUpAsked) {
-      this.catchUpAsk = this.deps.askManifest({
-        mode: 'now',
-        beforeRead: true,
-        onMet: () => this.dispatch({ type: 'catchUpSynced' }),
-      })
-    }
-    return true
+  /** Records that catch-up's manifest sync has fetched the manifest, so this device can read the log */
+  onCatchUpSynced(): void {
+    this.dispatch({ type: 'catchUpSynced' })
   }
 
   /**
    * Drops a page this device can't read yet, since the server's clock shows it may be behind, and
-   * returns whether it did. Catch-up's manifest sync runs, and then the log is read again at once.
+   * returns whether it did. The poll runs catch-up's manifest sync, and then the log is read again at once.
    */
   dropPageIfBehind(page: LogPage): boolean {
     this.observeServerClock(page.serverNow)
-    if (!this.askCatchUpIfBehind(page.serverNow)) return false
+    if (!this.isBehind(page.serverNow)) return false
     this.dispatch({ type: 'pageDropped' })
     return true
   }
@@ -336,13 +303,11 @@ export class SyncLogPuller {
     this.unreportedItems.clear()
   }
 
-  /** Asks for the manifest sync that recovers what rows missing from the log held */
+  /** Requests the manifest sync that recovers what rows missing from the log held */
   private recoverLostRows(firstSeq: number, lastSeq: number): void {
     // Can't happen by design, so it's logged as an error
     log.error(`Log rows ${firstSeq}-${lastSeq} are missing; moving past them`)
-    if (!this.isRecoveryAsked) {
-      this.recoveryAsk = this.deps.askManifest({ mode: 'now' })
-    }
+    this.deps.onRowsLost()
   }
 
   /** Returns whether the entry's changes reached its doc */

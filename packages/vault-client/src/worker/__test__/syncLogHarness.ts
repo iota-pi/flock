@@ -244,15 +244,10 @@ export class Device {
     await this.services.snapshotPusher.flushPendingSnapshots()
   }
 
-  /** A poll whose manifest phase syncs now, whenever the last sync ran */
+  /** A poll with a manifest sync, whenever the last one ran. If the poll fails first, the next one runs it. */
   async manifestSync(): Promise<void> {
-    const { manifestSyncManager } = this.services
-    const ask = manifestSyncManager.ask({ mode: 'now' })
-    try {
-      await this.poll()
-    } finally {
-      ask.close()
-    }
+    this.services.manifestSyncManager.request('now')
+    await this.poll()
   }
 
   /** Everything a device does in a normal stretch of being online */

@@ -184,7 +184,7 @@ beforeEach(() => {
   spyOnExports(manifestSyncManagerModule, {
     ManifestSyncManager: class MockManifestSyncManager {
       constructor(readonly deps: unknown) {}
-      runPhase = vi.fn().mockResolvedValue(null)
+      runDue = vi.fn().mockResolvedValue(null)
       hasUploadedHeadlessSnapshots = vi.fn().mockReturnValue(false)
     },
   })

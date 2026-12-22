@@ -1,6 +1,6 @@
 import { MAX_FETCH_RESPONSE_CHARS } from '@vault/shared'
 import { ManifestHydrator } from './ManifestHydrator'
-import { ManifestSyncManager, type ManifestAskOptions, type ManifestMode, type ManifestStage } from './ManifestSyncManager'
+import { ManifestSyncManager, type ManifestMode } from './ManifestSyncManager'
 import { SyncSessionState } from './SyncSessionState'
 import { SnapshotSchedule } from './SnapshotSchedule'
 import { RecoveryManager } from './RecoveryManager'
@@ -73,10 +73,10 @@ function createManager(deps: any): ManifestSyncManager {
   return new ManifestSyncManager({ ...deps, hydrator: new ManifestHydrator(deps) })
 }
 
-/** A sync at `mode`, as the poll's manifest phase runs one when asked for it */
+/** A sync at `mode`, as a poll runs one that's requested */
 function sync(manager: ManifestSyncManager, mode: ManifestMode = 'due', signal = new AbortController().signal) {
-  manager.ask({ mode })
-  return manager.runPhase('afterRead', signal)
+  manager.request(mode)
+  return manager.runDue(signal)
 }
 
 /** A session that has shut down, in which nothing may reach the server */
@@ -177,11 +177,11 @@ describe('ManifestSyncManager', () => {
   })
 
   describe('once the session has shut down', () => {
-    it('stops the poll at either phase, with nothing asked for, and never talks to the server', async () => {
+    it('stops the poll, with nothing requested, and never talks to the server', async () => {
       const manager = createManager({ ...depsObj, session: shutDownSession() })
 
-      await expect(manager.runPhase('beforeRead', new AbortController().signal)).rejects.toThrow(AbortError)
-      await expect(manager.runPhase('afterRead', new AbortController().signal)).rejects.toThrow(AbortError)
+      await expect(manager.sync('now', new AbortController().signal)).rejects.toThrow(AbortError)
+      await expect(manager.runDue(new AbortController().signal)).rejects.toThrow(AbortError)
       expect(manager.getDueAt()).toBeUndefined()
 
       expect(mockFetchManifest).not.toHaveBeenCalled()
@@ -189,7 +189,7 @@ describe('ManifestSyncManager', () => {
     })
   })
 
-  describe('the poll phase', () => {
+  describe('running in a poll', () => {
     const MINUTE = 60 * 1000
     const signal = () => new AbortController().signal
 
@@ -197,11 +197,11 @@ describe('ManifestSyncManager', () => {
       vi.useRealTimers()
     })
 
-    it('runs nothing while nothing is asked for and the periodic sync is not due', async () => {
+    it('runs nothing while nothing is requested and the periodic sync is not due', async () => {
       mockListItemIds.mockResolvedValue(['item-1'])
       mockGetLastManifestSyncTime.mockResolvedValue(Date.now() - 49 * MINUTE)
 
-      expect(await manifestSyncManager.runPhase('afterRead', signal())).toBeNull()
+      expect(await manifestSyncManager.runDue(signal())).toBeNull()
 
       expect(mockFetchManifest).not.toHaveBeenCalled()
     })
@@ -211,7 +211,7 @@ describe('ManifestSyncManager', () => {
       mockGetLastManifestSyncTime.mockResolvedValue(Date.now() - 51 * MINUTE)
       mockFetchManifest.mockResolvedValue({ manifest: [] })
 
-      expect(await manifestSyncManager.runPhase('afterRead', signal())).toMatchObject({ success: true, fetchedManifest: true })
+      expect(await manifestSyncManager.runDue(signal())).toMatchObject({ success: true, fetchedManifest: true })
 
       expect(mockFetchManifest).toHaveBeenCalledTimes(1)
     })
@@ -225,13 +225,13 @@ describe('ManifestSyncManager', () => {
       })
       mockFetchSnapshotsByIds.mockResolvedValue({ items: [], deferred: ['item-2'] })
 
-      expect(await manifestSyncManager.runPhase('afterRead', signal())).toMatchObject({ success: false, fetchedManifest: true })
+      expect(await manifestSyncManager.runDue(signal())).toMatchObject({ success: false, fetchedManifest: true })
       expect(mockUpdateLastManifestSyncTime).not.toHaveBeenCalled()
       expect(manifestSyncManager.getDueAt()).toBe(Date.now() + SYNC_TIMEOUTS.manifestSyncInterval)
-      expect(await manifestSyncManager.runPhase('afterRead', signal())).toBeNull()
+      expect(await manifestSyncManager.runDue(signal())).toBeNull()
 
       vi.setSystemTime(Date.now() + SYNC_TIMEOUTS.manifestSyncInterval)
-      await manifestSyncManager.runPhase('afterRead', signal())
+      await manifestSyncManager.runDue(signal())
 
       expect(mockFetchManifest).toHaveBeenCalledTimes(2)
     })
@@ -252,7 +252,7 @@ describe('ManifestSyncManager', () => {
       mockGetLastManifestSyncTime.mockResolvedValue(Date.now() + 365 * 24 * 60 * MINUTE)
       mockFetchManifest.mockResolvedValue({ manifest: [] })
 
-      expect(await manifestSyncManager.runPhase('afterRead', signal())).toMatchObject({ success: true, fetchedManifest: true })
+      expect(await manifestSyncManager.runDue(signal())).toMatchObject({ success: true, fetchedManifest: true })
 
       expect(mockUpdateLastManifestSyncTime).toHaveBeenCalledWith(Date.now())
       expect(manifestSyncManager.getDueAt()).toBe(Date.now() + SYNC_TIMEOUTS.manifestSyncInterval)
@@ -269,8 +269,8 @@ describe('ManifestSyncManager', () => {
       vi.setSystemTime(realTime)
 
       expect(manifestSyncManager.getDueAt()).toBeLessThanOrEqual(realTime)
-      expect(await manifestSyncManager.runPhase('afterRead', signal())).toMatchObject({ fetchedManifest: true })
-      expect(await manifestSyncManager.runPhase('afterRead', signal())).toBeNull()
+      expect(await manifestSyncManager.runDue(signal())).toMatchObject({ fetchedManifest: true })
+      expect(await manifestSyncManager.runDue(signal())).toBeNull()
     })
 
     it('still retries only hourly when items fail after the clock is put back', async () => {
@@ -280,19 +280,19 @@ describe('ManifestSyncManager', () => {
       mockFetchManifest.mockResolvedValue({ manifest: [{ itemId: 'item-2', version: 1 }] })
       mockFetchSnapshotsByIds.mockResolvedValue({ items: [], deferred: ['item-2'] })
 
-      expect(await manifestSyncManager.runPhase('afterRead', signal())).toMatchObject({ success: false, fetchedManifest: true })
+      expect(await manifestSyncManager.runDue(signal())).toMatchObject({ success: false, fetchedManifest: true })
 
       expect(manifestSyncManager.getDueAt()).toBe(Date.now() + SYNC_TIMEOUTS.manifestSyncInterval)
-      expect(await manifestSyncManager.runPhase('afterRead', signal())).toBeNull()
+      expect(await manifestSyncManager.runDue(signal())).toBeNull()
     })
 
-    it('is due now while a sync is asked for', async () => {
-      manifestSyncManager.ask({ mode: 'due' })
+    it('is due now while a sync is requested', async () => {
+      manifestSyncManager.request('due')
 
       expect(manifestSyncManager.getDueAt(1234)).toBe(1234)
     })
 
-    it('runs inside the minimum gap when asked for one now, and says it fetched the manifest', async () => {
+    it('runs inside the minimum gap when one is requested now, and says it fetched the manifest', async () => {
       mockListItemIds.mockResolvedValue(['item-1'])
       mockGetLastManifestSyncTime.mockResolvedValue(Date.now())
       mockFetchManifest.mockResolvedValue({ manifest: [] })
@@ -305,30 +305,30 @@ describe('ManifestSyncManager', () => {
       expect(onManifestSynced).toHaveBeenCalledTimes(1)
     })
 
-    it('runs a sync asked for by an event once, at the strongest mode asked for', async () => {
+    it('runs one sync for several requests, at the strongest mode', async () => {
       mockListItemIds.mockResolvedValue(['item-1'])
       mockGetLastManifestSyncTime.mockResolvedValue(Date.now())
       mockFetchManifest.mockResolvedValue({ manifest: [] })
-      manifestSyncManager.ask({ mode: 'now' })
-      manifestSyncManager.ask({ mode: 'due' })
+      manifestSyncManager.request('now')
+      manifestSyncManager.request('due')
 
-      expect(await manifestSyncManager.runPhase('afterRead', signal())).toMatchObject({ fetchedManifest: true })
-      expect(await manifestSyncManager.runPhase('afterRead', signal())).toBeNull()
+      expect(await manifestSyncManager.runDue(signal())).toMatchObject({ fetchedManifest: true })
+      expect(await manifestSyncManager.runDue(signal())).toBeNull()
 
       expect(mockFetchManifest).toHaveBeenCalledTimes(1)
     })
 
     // Rule 4: the poll fails and backs off, and tries again next time
-    it('throws when the manifest cannot be fetched, keeping what was asked for', async () => {
+    it('throws when the manifest cannot be fetched, keeping the request', async () => {
       mockListItemIds.mockResolvedValue(['item-1'])
       mockFetchManifest.mockRejectedValueOnce(new TypeError('Failed to fetch'))
-      manifestSyncManager.ask({ mode: 'now' })
+      manifestSyncManager.request('now')
 
-      await expect(manifestSyncManager.runPhase('afterRead', signal())).rejects.toThrow('Failed to fetch')
+      await expect(manifestSyncManager.runDue(signal())).rejects.toThrow('Failed to fetch')
 
       mockGetLastManifestSyncTime.mockResolvedValue(Date.now())
       mockFetchManifest.mockResolvedValue({ manifest: [] })
-      expect(await manifestSyncManager.runPhase('afterRead', signal())).toMatchObject({ fetchedManifest: true })
+      expect(await manifestSyncManager.runDue(signal())).toMatchObject({ fetchedManifest: true })
     })
 
     it('throws when the manifest cannot be fetched on a device with no items', async () => {
@@ -357,28 +357,8 @@ describe('ManifestSyncManager', () => {
       expect(mockUpdateLastManifestSyncTime).not.toHaveBeenCalled()
     })
 
-    describe('asks', () => {
-      type Row = {
-        ask: ManifestAskOptions
-        stage: ManifestStage
-        /** How the sync goes if one runs: it fetches the manifest, skips itself, or can't fetch it */
-        outcome: 'fetched' | 'skipped' | 'threw' | 'shutDown'
-        phase: 'ran' | 'none' | 'throws'
-        expected: 'met' | 'kept'
-      }
-
-      // The contract of `ask`: what a phase at each stage does with an ask, given how its sync goes
-      const table: Row[] = [
-        { ask: { mode: 'now' }, stage: 'afterRead', outcome: 'fetched', phase: 'ran', expected: 'met' },
-        { ask: { mode: 'force' }, stage: 'afterRead', outcome: 'fetched', phase: 'ran', expected: 'met' },
-        { ask: { mode: 'due' }, stage: 'afterRead', outcome: 'skipped', phase: 'ran', expected: 'met' },
-        { ask: { mode: 'now' }, stage: 'afterRead', outcome: 'threw', phase: 'throws', expected: 'kept' },
-        { ask: { mode: 'now' }, stage: 'afterRead', outcome: 'shutDown', phase: 'throws', expected: 'kept' },
-        { ask: { mode: 'now' }, stage: 'beforeRead', outcome: 'fetched', phase: 'none', expected: 'kept' },
-        { ask: { mode: 'now', beforeRead: true }, stage: 'beforeRead', outcome: 'fetched', phase: 'ran', expected: 'met' },
-        { ask: { mode: 'now', beforeRead: true }, stage: 'beforeRead', outcome: 'threw', phase: 'throws', expected: 'kept' },
-        { ask: { mode: 'now', beforeRead: true }, stage: 'beforeRead', outcome: 'shutDown', phase: 'throws', expected: 'kept' },
-      ]
+    describe('requests', () => {
+      const FETCH_FAILED = 'Failed to fetch'
 
       beforeEach(() => {
         mockListItemIds.mockResolvedValue(['item-1'])
@@ -386,103 +366,152 @@ describe('ManifestSyncManager', () => {
         mockFetchManifest.mockResolvedValue({ manifest: [] })
       })
 
-      it.each(table)(
-        '$ask.mode (before read: $ask.beforeRead), $stage phase, $outcome: phase $phase, ask $expected',
-        async row => {
-          if (row.outcome === 'threw') mockFetchManifest.mockRejectedValue(new TypeError('Failed to fetch'))
-          const manager = row.outcome === 'shutDown'
-            ? createManager({ ...depsObj, session: shutDownSession() })
-            : manifestSyncManager
-          const onMet = vi.fn()
-          const ask = manager.ask({ ...row.ask, onMet })
+      /** Whether a sync is requested. The periodic one is never due at this time. */
+      const isRequested = (manager = manifestSyncManager) => manager.getDueAt(1234) === 1234
 
-          const phase = await manager.runPhase(row.stage, signal()).then(
-            result => (result === null ? 'none' : 'ran'),
-            () => 'throws',
-          )
+      it.each<[ManifestMode, 'fetches' | 'skips']>([
+        ['due', 'skips'],
+        ['now', 'fetches'],
+        ['force', 'fetches'],
+      ])('uses up a `%s` request with a sync that %s the manifest', async (mode, outcome) => {
+        manifestSyncManager.request(mode)
+        expect(isRequested()).toBe(true)
 
-          expect(phase).toBe(row.phase)
-          const reachedServer = row.phase === 'ran' ? row.outcome === 'fetched' : row.outcome === 'threw'
-          expect(mockFetchManifest).toHaveBeenCalledTimes(reachedServer ? 1 : 0)
-          expect(ask.isOpen).toBe(row.expected === 'kept')
-          expect(onMet).toHaveBeenCalledTimes(row.expected === 'met' ? 1 : 0)
-        },
-      )
+        const result = await manifestSyncManager.runDue(signal())
 
-      it('stops items waiting for a snapshot the server doesn\'t have, deleted ones not among them', async () => {
-        const [live, deleted, missing] = ['item-1', 'item-2', 'item-3'] as ItemId[]
-        depsObj.itemSyncState.listAwaitingSnapshot.mockReturnValue([live, deleted, missing])
-        mockFetchManifest.mockResolvedValue({
-          manifest: [{ itemId: live, version: 1 }, { itemId: deleted, version: 2, isDeleted: true }],
+        const fetchedManifest = outcome === 'fetches'
+        expect(result).toEqual({ added: [], success: true, fetchedManifest })
+        expect(mockFetchManifest).toHaveBeenCalledTimes(fetchedManifest ? 1 : 0)
+        expect(isRequested()).toBe(false)
+        expect(await manifestSyncManager.runDue(signal())).toBeNull()
+      })
+
+      it('uses up the request with a sync the poll runs itself, so nothing is left for later', async () => {
+        manifestSyncManager.request('due')
+
+        await manifestSyncManager.sync('now', signal())
+
+        expect(mockFetchManifest).toHaveBeenCalledTimes(1)
+        expect(await manifestSyncManager.runDue(signal())).toBeNull()
+      })
+
+      describe('with an item only a forced sync fetches', () => {
+        beforeEach(() => {
+          mockReadManualRecoveryEntries.mockResolvedValue([{ itemId: 'item-1', serverVersion: 2 }])
+          mockFetchManifest.mockResolvedValue({ manifest: [{ itemId: 'item-1', version: 2 }] })
+          mockFetchSnapshotsByIds.mockResolvedValue({ items: [] })
         })
-        mockFetchSnapshotsByIds.mockResolvedValue({ items: [] })
 
-        await sync(manifestSyncManager, 'now')
+        it('isn\'t fetched at the mode the poll runs a sync at', async () => {
+          await manifestSyncManager.sync('now', signal())
 
-        expect(depsObj.itemSyncState.stopAwaitingSnapshots).toHaveBeenCalledWith([missing])
+          expect(mockFetchSnapshotsByIds).not.toHaveBeenCalled()
+        })
+
+        it('runs at the requested mode if it\'s stronger than the poll\'s', async () => {
+          manifestSyncManager.request('force')
+
+          await manifestSyncManager.sync('now', signal())
+
+          expect(mockFetchSnapshotsByIds).toHaveBeenCalledTimes(1)
+        })
+
+        it('never weakens a request, whichever comes first', async () => {
+          manifestSyncManager.request('force')
+          manifestSyncManager.request('due')
+
+          await manifestSyncManager.runDue(signal())
+
+          expect(mockFetchSnapshotsByIds).toHaveBeenCalledTimes(1)
+        })
+
+        it('keeps the stronger mode when a sync throws after a weaker request came in', async () => {
+          mockFetchManifest.mockImplementationOnce(async () => {
+            manifestSyncManager.request('due')
+            throw new TypeError(FETCH_FAILED)
+          })
+          manifestSyncManager.request('force')
+          await expect(manifestSyncManager.runDue(signal())).rejects.toThrow(FETCH_FAILED)
+
+          await manifestSyncManager.runDue(signal())
+
+          expect(mockFetchSnapshotsByIds).toHaveBeenCalledTimes(1)
+        })
       })
 
-      it('is due now until met', async () => {
-        manifestSyncManager.ask({ mode: 'now', beforeRead: true })
-        expect(manifestSyncManager.getDueAt(1234)).toBe(1234)
-
-        await manifestSyncManager.runPhase('beforeRead', signal())
-
-        expect(manifestSyncManager.getDueAt(1234)).not.toBe(1234)
-      })
-
-      it('meets every ask with one sync before the read, so nothing runs after it', async () => {
-        const catchUp = manifestSyncManager.ask({ mode: 'now', beforeRead: true })
-        const recovery = manifestSyncManager.ask({ mode: 'now' })
-        const event = manifestSyncManager.ask({ mode: 'due' })
-
-        await manifestSyncManager.runPhase('beforeRead', signal())
-
-        expect(await manifestSyncManager.runPhase('afterRead', signal())).toBeNull()
-        expect(mockFetchManifest).toHaveBeenCalledTimes(1)
-        expect([catchUp.isOpen, recovery.isOpen, event.isOpen]).toEqual([false, false, false])
-      })
-
-      it('runs at the strongest mode asked for and gives each ask the result', async () => {
-        const weak = manifestSyncManager.ask({ mode: 'due' })
-        const strong = manifestSyncManager.ask({ mode: 'force' })
-
-        const result = await manifestSyncManager.runPhase('afterRead', signal())
-
-        expect(mockFetchManifest).toHaveBeenCalledTimes(1)
-        expect(strong.close()).toBe(result)
-        expect(weak.close()).toBe(result)
-      })
-
-      it('gives a due ask the result of a sync that skipped itself', async () => {
-        const ask = manifestSyncManager.ask({ mode: 'due' })
-
-        await manifestSyncManager.runPhase('afterRead', signal())
-
-        expect(mockFetchManifest).not.toHaveBeenCalled()
-        expect(ask.close()).toEqual({ added: [], success: true, fetchedManifest: false })
-      })
-
-      it('is not met by a sync that started before it was placed', async () => {
-        let recovery: ReturnType<ManifestSyncManager['ask']> | undefined
+      it('keeps a request made while a sync runs for the next one', async () => {
         mockFetchManifest.mockImplementationOnce(async () => {
-          recovery = manifestSyncManager.ask({ mode: 'now' })
+          manifestSyncManager.request('now')
           return { manifest: [] }
         })
-        manifestSyncManager.ask({ mode: 'now' })
+        manifestSyncManager.request('now')
 
-        await manifestSyncManager.runPhase('afterRead', signal())
+        await manifestSyncManager.runDue(signal())
+        expect(isRequested()).toBe(true)
 
-        expect(recovery?.isOpen).toBe(true)
+        expect(await manifestSyncManager.runDue(signal())).toMatchObject({ fetchedManifest: true })
+        expect(isRequested()).toBe(false)
+        expect(mockFetchManifest).toHaveBeenCalledTimes(2)
       })
 
-      it('returns a failure for an ask closed before any sync met it, and leaves nothing asked for', async () => {
-        const ask = manifestSyncManager.ask({ mode: 'force' })
+      it('puts the request back when the sync throws', async () => {
+        mockFetchManifest.mockRejectedValueOnce(new TypeError(FETCH_FAILED))
+        manifestSyncManager.request('now')
 
-        expect(ask.close()).toEqual({ added: [], success: false, fetchedManifest: false })
-        expect(ask.isOpen).toBe(false)
-        expect(await manifestSyncManager.runPhase('afterRead', signal())).toBeNull()
+        await expect(manifestSyncManager.runDue(signal())).rejects.toThrow(FETCH_FAILED)
+
+        expect(isRequested()).toBe(true)
       })
+
+      it('puts the request back when the poll is aborted', async () => {
+        const controller = new AbortController()
+        mockFetchManifest.mockImplementationOnce(async () => {
+          controller.abort()
+          return { manifest: [] }
+        })
+        manifestSyncManager.request('now')
+
+        await expect(manifestSyncManager.runDue(controller.signal)).rejects.toThrow(AbortError)
+
+        expect(isRequested()).toBe(true)
+      })
+
+      // Whether catch-up still needs one is the puller's to say
+      it('leaves nothing requested when a sync the poll runs itself throws', async () => {
+        mockFetchManifest.mockRejectedValueOnce(new TypeError(FETCH_FAILED))
+
+        await expect(manifestSyncManager.sync('now', signal())).rejects.toThrow(FETCH_FAILED)
+
+        expect(isRequested()).toBe(false)
+      })
+
+      it('gives the last result, which a sync that throws leaves alone', async () => {
+        expect(manifestSyncManager.lastResult).toBeUndefined()
+
+        const first = await sync(manifestSyncManager, 'now')
+        expect(manifestSyncManager.lastResult).toBe(first)
+
+        mockFetchManifest.mockRejectedValueOnce(new TypeError(FETCH_FAILED))
+        await expect(sync(manifestSyncManager, 'now')).rejects.toThrow(FETCH_FAILED)
+        expect(manifestSyncManager.lastResult).toBe(first)
+
+        const second = await sync(manifestSyncManager, 'now')
+        expect(manifestSyncManager.lastResult).toBe(second)
+        expect(second).not.toBe(first)
+      })
+    })
+
+    it('stops items waiting for a snapshot the server doesn\'t have, deleted ones not among them', async () => {
+      const [live, deleted, missing] = ['item-1', 'item-2', 'item-3'] as ItemId[]
+      depsObj.itemSyncState.listAwaitingSnapshot.mockReturnValue([live, deleted, missing])
+      mockFetchManifest.mockResolvedValue({
+        manifest: [{ itemId: live, version: 1 }, { itemId: deleted, version: 2, isDeleted: true }],
+      })
+      mockFetchSnapshotsByIds.mockResolvedValue({ items: [] })
+
+      await sync(manifestSyncManager, 'now')
+
+      expect(depsObj.itemSyncState.stopAwaitingSnapshots).toHaveBeenCalledWith([missing])
     })
   })
 

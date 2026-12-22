@@ -363,7 +363,7 @@ describe('sync model', () => {
       const fetchManifest = vi.spyOn(w.server, 'fetchManifest').mockImplementation(() => {
         throw new Error('manifest unavailable')
       })
-      const recoveryDue = () => b.services.puller.isRecoveryAsked
+      const recoveryDue = () => b.services.manifestSyncManager.getDueAt(0) === 0
       expect(await b.poll()).toBe('failure')
       expect(recoveryDue()).toBe(true)
       expect(await b.poll()).toBe('failure')

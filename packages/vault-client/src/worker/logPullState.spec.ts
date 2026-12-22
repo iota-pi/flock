@@ -42,7 +42,7 @@ const rows: { name: string; from: LogPullState; event: LogPullEvent; to: LogPull
     to: catchingUp,
   },
 
-  // Catching up: the manifest syncs themselves are asks on ManifestSyncManager
+  // Catching up, whose manifest sync SyncPoller runs
   { name: 'reads a dropped page again at once', from: idle, event: { type: 'pageDropped' }, to: morePages },
   {
     name: 'reads the log once catch-up\'s manifest sync has run',

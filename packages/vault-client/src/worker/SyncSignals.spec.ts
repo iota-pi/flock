@@ -10,7 +10,7 @@ function handlers(overrides: Partial<SyncSignalHandlers> = {}): SyncSignalHandle
     unsentChanges: vi.fn(),
     localDataMissing: vi.fn(),
     metadataUpdated: vi.fn(),
-    askManifest: vi.fn(),
+    logRowsLost: vi.fn(),
     ...overrides,
   }
 }

@@ -505,10 +505,11 @@ export class ManifestSyncWithFailedFetch extends DeviceCommand {
     world.server.unfetchable = itemId
     try {
       const { manifestSyncManager } = device.services
-      const ask = manifestSyncManager.ask({ mode: 'now' })
+      const previous = manifestSyncManager.lastResult
+      manifestSyncManager.request('now')
       await asDevice(model, world, this.device, active => active.poll())
       // A sync that failed as a whole, as with a lost response, hasn't shown the device the snapshot
-      if (!ask.close().fetchedManifest) return
+      if (manifestSyncManager.lastResult === previous) return
       // Read only now, since the sync first uploads the device's own snapshot
       const snapshot = await readSnapshot(world, itemId)
       if ((await device.liveIds()).includes(itemId)) {

@@ -91,7 +91,7 @@ export interface PollContext {
   isOperational: boolean
   cadence: PollCadence
   snapshotDueAt: number | undefined
-  /** When the poll's manifest phase next has work */
+  /** When the poll next has a manifest sync to run */
   manifestDueAt: number | undefined
   /** Returns [0, 1), for jitter and for picking intervals from a range */
   random: () => number
