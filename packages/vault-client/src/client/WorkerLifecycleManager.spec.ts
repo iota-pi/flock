@@ -1,5 +1,6 @@
 import { WorkerLifecycleManager, type WorkerLifecycleCallbacks } from './WorkerLifecycleManager'
 import type { ItemId } from '@vault/shared'
+import { MAX_INIT_RETRIES } from './workerLifecycleState'
 import * as localDataCleanup from './localDataCleanup'
 import * as vaultModule from '../keys/vault'
 import * as sessionModule from '../keys/session'
@@ -491,6 +492,102 @@ describe('WorkerLifecycleManager', () => {
       expect(callbacks.onSyncWarning).toHaveBeenLastCalledWith(null)
 
       vi.useRealTimers()
+    })
+  })
+
+  describe('workers that fail while starting', () => {
+    /** What a worker fires when its script can't be loaded: a plain event with no error or message */
+    const loadFailure = () => new Event('error')
+    const neverAnswers = () => new Promise<void>(() => {})
+
+    beforeEach(() => {
+      vi.useFakeTimers()
+    })
+
+    afterEach(() => {
+      vi.useRealTimers()
+    })
+
+    /** Starts a worker that never answers, and lets the start get as far as waiting for it */
+    const startUnansweredWorker = async () => {
+      mockSyncApi.initRepo.mockImplementationOnce(neverAnswers)
+      const initPromise = manager.initialize('test-account')
+      initPromise.catch(() => {})
+      await vi.advanceTimersByTimeAsync(0)
+      expect(workers).toHaveLength(1)
+      return { initPromise }
+    }
+
+    it.each([
+      ['error', loadFailure, 'Sync Worker Error'],
+      ['messageerror', () => new MessageEvent('messageerror'), 'Could not read a message from the sync worker'],
+    ])('terminates a worker that fires %s before answering, and recovers if the next one starts', async (_, event, message) => {
+      const { initPromise } = await startUnansweredWorker()
+      const ensureReadyPromise = manager.ensureReady()
+
+      workers[0].dispatchEvent(event())
+      await vi.advanceTimersByTimeAsync(0)
+
+      expect(workers[0].terminate).toHaveBeenCalledTimes(1)
+      expect(callbacks.onSyncWarning).toHaveBeenLastCalledWith('Sync initialization failed. Retrying in 2s...')
+      await expect(initPromise).rejects.toThrow(message)
+
+      await vi.advanceTimersByTimeAsync(2000)
+
+      expect(workers).toHaveLength(2)
+      expect(workers[1].terminate).not.toHaveBeenCalled()
+      await expect(ensureReadyPromise).resolves.toBe(manager.getSyncApi())
+      expect(callbacks.onSyncWarning).toHaveBeenLastCalledWith(null)
+      expect(callbacks.onFatalError).not.toHaveBeenCalled()
+    })
+
+    it('gives up with a fatal error once every retry has failed to load', async () => {
+      const createWorker = callbacks.createWorker
+      callbacks.createWorker = () => {
+        const worker = createWorker()
+        setTimeout(() => worker.dispatchEvent(loadFailure()), 100)
+        return worker
+      }
+      mockSyncApi.initRepo.mockImplementation(neverAnswers)
+
+      const callers = Promise.allSettled([manager.initialize('test-account'), manager.ensureReady()])
+      await vi.advanceTimersByTimeAsync(5 * 60 * 1000)
+
+      expect(workers).toHaveLength(MAX_INIT_RETRIES + 1)
+      workers.forEach(worker => expect(worker.terminate).toHaveBeenCalledTimes(1))
+      expect(callbacks.onFatalError).toHaveBeenCalledTimes(1)
+      expect(callbacks.onFatalError).toHaveBeenCalledWith('Unable to start sync. Please refresh the page.')
+      expect(callbacks.onStatusChange).toHaveBeenLastCalledWith('offline')
+      expect(await callers).toEqual([
+        { status: 'rejected', reason: new Error('Sync Worker Error') },
+        { status: 'rejected', reason: new Error('SyncBridge not initialized') },
+      ])
+    })
+
+    it('leaves an error from a worker that has started to the crash handling', async () => {
+      await manager.initialize('test-account')
+
+      workers[0].dispatchEvent(new ErrorEvent('error', { message: 'crash' }))
+      await vi.advanceTimersByTimeAsync(0)
+
+      const warnings = vi.mocked(callbacks.onSyncWarning!).mock.calls.map(([warning]) => warning)
+      expect(warnings.filter(Boolean)).toEqual(['Sync connection lost. Reconnecting...'])
+      await vi.advanceTimersByTimeAsync(60000)
+      expect(workers).toHaveLength(2)
+      expect(callbacks.onFatalError).not.toHaveBeenCalled()
+    })
+
+    it('gives up quietly when a worker errors after a shutdown superseded its start', async () => {
+      const { initPromise } = await startUnansweredWorker()
+
+      const shutdownPromise = manager.shutdown()
+      workers[0].dispatchEvent(loadFailure())
+      await shutdownPromise
+      await expect(initPromise).resolves.toBeUndefined()
+
+      await vi.advanceTimersByTimeAsync(60000)
+      expect(workers).toHaveLength(1)
+      expect(callbacks.onStatusChange).toHaveBeenLastCalledWith('offline')
     })
   })
 

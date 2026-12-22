@@ -399,6 +399,8 @@ Inside the worker, components call each other through plain callbacks that `Sync
 
 `SyncWorkerHealthMonitor` pings every 15s and treats 30s of silence as a timeout. Two timeouts in a row mean the worker is unresponsive. A crashed worker restarts automatically until `MAX_CONSECUTIVE_CRASHES` (3) in a row, a count that resets after a minute without a crash. An unresponsive one restarts until `MAX_CONSECUTIVE_TIMEOUTS` (5), a count that resets only when a worker answers a ping, since each takes over a minute to confirm. Then sync stops and the user is asked to refresh.
 
+The monitor only watches a worker that is ready. While one is starting, an `error` or `messageerror` from it (usually because its script couldn't be loaded) fails that start, as any other failure does: `WorkerLifecycleManager` terminates it and tries again after each of `INIT_RETRY_DELAYS`, then asks the user to refresh. Starting has no time limit, because a healthy start can take as long as a large account's first download, or another tab's hold on the local data lock.
+
 ## Moving onto the log
 
 The log started empty at the cut. Nothing was copied from the table it replaced: snapshots carry the data across, and each device uploads what they lack. A device that synced before the log has server heads that can name changes only the old table held, so it resets its sync state once (`resetSyncState`, level 4 in [vault-extraction.md](vault-extraction.md)). Only the migration app runs the reset, and the main app's device gate sends any device below level 4 there first.
