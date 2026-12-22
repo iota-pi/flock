@@ -29,6 +29,7 @@ describe('ItemOperations', () => {
   let addItemIdsMock: any
   let removeItemIdsMock: any
   let markDocumentDirtyMock: any
+  let replaceServerSnapshotMock: any
   let getAutomergeItemMock: any
   let flushToStorageMock: any
 
@@ -43,6 +44,7 @@ describe('ItemOperations', () => {
     addItemIdsMock = vi.fn()
     removeItemIdsMock = vi.fn().mockResolvedValue(undefined)
     markDocumentDirtyMock = vi.fn().mockResolvedValue(undefined)
+    replaceServerSnapshotMock = vi.fn().mockResolvedValue(undefined)
     getAutomergeItemMock = vi.fn()
     flushToStorageMock = vi.fn().mockResolvedValue(undefined)
 
@@ -63,6 +65,7 @@ describe('ItemOperations', () => {
         emit: emitMock,
       } as any,
       markDocumentDirty: markDocumentDirtyMock,
+      replaceServerSnapshot: replaceServerSnapshotMock,
       recoveryManager: new RecoveryManager({ accountId: 'account-1', eventHub: { emit: emitMock } as any }),
     }
 

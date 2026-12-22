@@ -206,7 +206,7 @@ A manifest sync sets the same mark (`awaitSnapshots`) on each item whose newer s
 
 The mark works the same whatever set it:
 
-- **It ends** when a snapshot merges, when the doc turns out to hold the snapshot's heads already, when the item is deleted, or when a manifest fetched since lacks the item. All but the last go through `recordMerged`, which writes the server heads, base version and end of the mark in one transaction. Retrying the item never ends it.
+- **It ends** when a snapshot merges, when the doc turns out to hold the snapshot's heads already, when the item is deleted, or when a manifest fetched since lacks the item. The user choosing "Overwrite with local cache" also ends it (see below). A merge, a covered snapshot and a delete go through `recordMerged`, which writes the server heads, base version and end of the mark in one transaction. Retrying the item never ends it.
 - **The item stays dirty,** but holding it isn't a failure: that would make every dirty item due at each poll. It goes up after the snapshot merges.
 - **Log pushes carry on,** including those S1 asks for, so other devices get its edits. The check comes after S1's.
 - **Manifest sync treats its base version as 0,** whatever the record says, so it always fetches the snapshot or finds it covered. An older build ignores the mark but keeps it, and may upload and raise the base version.
@@ -215,7 +215,9 @@ The mark works the same whatever set it:
 - **A rewrite reports it as failed.** It stays dirty, so it's rewritten after it merges.
 - **The mark has a tick,** so a frozen tab that merged a snapshot can't clear one the new tab has set since.
 
-**Known limit:** once an item is held, a snapshot that never decrypts or merges is never replaced by this device. The item stays quarantined, and its edits are only in the log, until another device uploads a newer snapshot. Rows expire after 30 days, so edits made meanwhile could then be missing from a new device.
+**Overwriting ends the hold.** "Overwrite with local cache" (`forceOverwriteRecoveryItem`) is the user's explicit choice to replace the server's copy, so it ends the hold and marks the item dirty, due now, whether or not the item was held. It can't leave that to a push's acknowledgement, because a good local copy often has nothing to push. One transaction stores the end of the hold and the dirty flag before the quarantine clears (`ItemSyncState.replaceServerSnapshot`): a crash between them leaves the item quarantined with its upload owed, and that upload clears the quarantine. If it can't be stored, the user sees the error and the item stays quarantined.
+
+**Known limit:** nothing else on this device replaces a held item's snapshot that never decrypts or merges. Until the user overwrites it or another device uploads a newer one, the item stays quarantined and its edits are only in the log. Rows expire after 30 days, so edits made meanwhile could then be missing from a new device. A manifest sync that runs before the overwrite's upload, and can't merge the snapshot for a reason that sets the mark, holds the item again.
 
 ### Rewrites
 

@@ -20,6 +20,11 @@ export interface ItemOperationsDeps {
   eventHub: ClientEventHub
   /** Marks the item pending, resolving once the mark is stored, or rejecting if it can't be */
   markDocumentDirty: (itemId: ItemId) => Promise<void>
+  /**
+   * Has the item's snapshot replace the server's at the next poll, even if it was waiting for that one
+   * to merge. Resolves once what the item owes is stored, or rejects if it can't be.
+   */
+  replaceServerSnapshot: (itemId: ItemId) => Promise<void>
   recoveryManager: RecoveryManager
   hooks?: SyncDomainHooks
   mergedTextFields?: readonly string[]
@@ -219,14 +224,18 @@ export class ItemOperations {
   // --- Document-level Recovery Operations ---
 
   /**
-   * Finishes a recovery action once the item's doc is right: adds the item to the index, or for a
-   * deleted item removes it, then releases it from quarantine and pushes it.
+   * Finishes a recovery action once the item's doc is right: adds the item to the index and has its
+   * snapshot replace the server's, or for a deleted item removes it from the index, then pushes the
+   * item and releases it from quarantine.
    */
   private async releaseRecoveredItem(itemId: ItemId, index: 'add' | 'remove'): Promise<void> {
     // The doc reaches storage before the index records it, as in `createDocumentOrThrow`
     await this.deps.docStore.flushToStorage([itemId])
     if (index === 'add') {
       await this.deps.indexManager.addItemIds([itemId])
+      // Not left to the push's acknowledgement: with nothing to push, there is none. Stored before the
+      // quarantine clears, or a crash between the two would leave nothing to fix the server's copy.
+      await this.deps.replaceServerSnapshot(itemId)
     } else {
       await this.deps.indexManager.removeItemIds([itemId])
     }
@@ -234,6 +243,10 @@ export class ItemOperations {
     await this.deps.recoveryManager.unquarantine(itemId)
   }
 
+  /**
+   * Replaces the server's copy of an item with this device's, whatever the server's holds: the user chose
+   * to. Throws, leaving the item quarantined, if the upload it then owes can't be stored.
+   */
   async forceOverwriteRecoveryItem(itemId: ItemId): Promise<void> {
     const localItem = await this.deps.docStore.getAutomergeItem(itemId)
     if (!localItem) {

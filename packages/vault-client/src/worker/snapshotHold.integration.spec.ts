@@ -1,5 +1,5 @@
 import * as Automerge from '@automerge/automerge/slim'
-import { MAX_INCREMENTAL_MESSAGE_BYTES, SYNC_LOG_TTL_DAYS, type ItemId } from '@vault/shared'
+import { FRESH_LOG_GAP_MS, MAX_INCREMENTAL_MESSAGE_BYTES, SYNC_LOG_TTL_DAYS, type ItemId } from '@vault/shared'
 import type { Keyring } from '../keys/Keyring'
 import { SYNC_TIMEOUTS } from '../shared/syncConfig'
 import { FakeVaultServer } from './__test__/FakeVaultServer'
@@ -330,6 +330,86 @@ describe('holding a snapshot until the server\'s has merged', () => {
     await a.manifestSync()
     expect(await a.read(itemId)).toMatchObject({ title: 'second', note: 'newer', blob })
     expect(a.services.itemSyncState.isAwaitingSnapshot(itemId)).toBe(false)
+  })
+
+  describe('overwriting the server\'s copy with this device\'s', () => {
+    /** A holds a good copy with nothing left to push. The server's newer snapshot won't decrypt, so A quarantined it. */
+    async function itemWithBrokenServerCopy({ isHeld }: { isHeld: boolean }) {
+      const a = await startDevice('device-a')
+      const b = await startDevice('device-b')
+      const itemId = await a.create('item-1', { title: 'first' })
+      await a.sync()
+      await b.sync()
+      // Not in the log, or A would hold the snapshot's heads already and never fetch it
+      await b.editInSnapshotOnly(itemId, { note: 'lost' })
+      await b.stop()
+      const stored = server.items.get(itemId)!
+      const { cipher } = stored.snapshot!
+      stored.snapshot = { ...stored.snapshot!, cipher: `${cipher[0] === 'A' ? 'B' : 'A'}${cipher.slice(1)}` }
+
+      await a.manifestSync()
+      if (isHeld) await expect(a.replaceFromServer(itemId)).rejects.toThrow(/could not be downloaded/)
+
+      expect(await a.quarantined()).toEqual([itemId])
+      expect(await a.pending()).toEqual([])
+      expect(a.services.itemSyncState.isAwaitingSnapshot(itemId)).toBe(isHeld)
+      return { a, itemId, version: stored.version }
+    }
+
+    async function expectReplaced(a: Device, itemId: ItemId, version: number): Promise<void> {
+      expect(server.items.get(itemId)!.version).toBe(version + 1)
+      expect(await a.quarantined()).toEqual([])
+      expect(a.services.itemSyncState.isAwaitingSnapshot(itemId)).toBe(false)
+      expect(await readFromServer(itemId)).toMatchObject({ title: 'first' })
+    }
+
+    describe.each([
+      ['not held', false],
+      ['held after a failed "Replace from server"', true],
+    ])('an item %s', (_, isHeld) => {
+      it('replaces the server\'s snapshot, which a new device can then read without the log', async () => {
+        const { a, itemId, version } = await itemWithBrokenServerCopy({ isHeld })
+
+        await a.services.itemOperations.forceOverwriteRecoveryItem(itemId)
+        // Due by itself, without a flush
+        await a.poll()
+        await a.manifestSync()
+        await a.manifestSync()
+        await expectReplaced(a, itemId, version)
+
+        server.expireLog()
+        const later = Date.now() + FRESH_LOG_GAP_MS
+        server.clock = () => later
+        const newcomer = await startDevice('device-c')
+        await newcomer.sync()
+        expect(await newcomer.read(itemId)).toMatchObject({ title: 'first' })
+      })
+
+      it('still replaces it after a crash straight after the overwrite', async () => {
+        const { a, itemId, version } = await itemWithBrokenServerCopy({ isHeld })
+
+        await a.services.itemOperations.forceOverwriteRecoveryItem(itemId)
+        expect(await a.quarantined()).toEqual([])
+        await a.crash()
+        await a.start()
+        await a.uploadSnapshots()
+
+        await expectReplaced(a, itemId, version)
+      })
+
+      it('fails and stays quarantined if the upload it owes can\'t be stored, and can be tried again', async () => {
+        const { a, itemId, version } = await itemWithBrokenServerCopy({ isHeld })
+        a.failNextStateSave()
+
+        await expect(a.services.itemOperations.forceOverwriteRecoveryItem(itemId)).rejects.toThrow('The disk is full')
+        expect(await a.quarantined()).toEqual([itemId])
+        expect(a.services.itemSyncState.isAwaitingSnapshot(itemId)).toBe(isHeld)
+
+        await a.services.itemOperations.forceOverwriteRecoveryItem(itemId)
+        await a.poll()
+        await expectReplaced(a, itemId, version)
+      })
+    })
   })
 
   it('queues a held item again at the startup audit, and holds it there', async () => {
