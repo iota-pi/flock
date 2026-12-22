@@ -10,6 +10,7 @@ describe('ItemRecoveryService', () => {
   let mockRecoveryManager: any
   let mockSnapshotSchedule: any
   let mockOversizedItems: any
+  let mockOutbox: any
   let mockReconciler: any
   let mockItemOperations: any
   let mockPuller: any
@@ -37,6 +38,7 @@ describe('ItemRecoveryService', () => {
     mockOversizedItems = {
       clear: vi.fn(),
     }
+    mockOutbox = { mark: vi.fn().mockResolvedValue(undefined) }
     mockReconciler = { reconcile: vi.fn() }
     mockItemOperations = {
       recreateOversizedItem: vi.fn().mockResolvedValue('item-new'),
@@ -62,6 +64,7 @@ describe('ItemRecoveryService', () => {
       recoveryManager: mockRecoveryManager,
       snapshotSchedule: mockSnapshotSchedule,
       oversizedItems: mockOversizedItems,
+      outbox: mockOutbox,
       reconciler: mockReconciler,
       orchestrator: mockOrchestrator,
       puller: mockPuller,
@@ -209,6 +212,7 @@ describe('ItemRecoveryService', () => {
 
       expect(mockRecoveryManager.unquarantine).toHaveBeenCalledWith('item-1')
       expect(mockOversizedItems.clear).toHaveBeenCalledWith('item-1')
+      expect(mockOutbox.mark).toHaveBeenCalledWith('item-1')
       expect(mockSnapshotSchedule.markItemDirty).toHaveBeenCalledWith('item-1', 0)
       expect(mockReconciler.reconcile).toHaveBeenCalledWith('item-1', { fetch: true })
     })

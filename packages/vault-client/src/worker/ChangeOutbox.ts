@@ -4,7 +4,7 @@ import type { AutomergeDocStore } from './docStore'
 import type { ItemSyncState } from './ItemSyncState'
 import type { LogExchange } from './LogExchange'
 import type { OversizedItems } from './OversizedItems'
-import type { SnapshotSchedule } from './SnapshotSchedule'
+import type { RecoveryManager } from './RecoveryManager'
 import type { SyncSessionState } from './SyncSessionState'
 import { areHeadsEqual } from './utils/automerge'
 import { compressChange } from './utils/compressChange'
@@ -30,6 +30,7 @@ interface PreparedPush {
   /** The tick the mark had before the changes were read */
   tick: number | undefined
   heads: string[]
+  isDeleted: boolean
   messages: SyncLogMessage[]
 }
 
@@ -50,19 +51,19 @@ export interface ChangeOutboxDeps {
   docStore: Pick<AutomergeDocStore, 'readChangesSince' | 'hasDataInStorage' | 'flushToStorage'>
   keys: KeyProvider
   session: SyncSessionState
-  /** Each item's server heads and pending mark, and whether only a snapshot can deliver it */
+  /** Each item's server heads and pending mark */
   itemSyncState: Pick<
     ItemSyncState,
-    | 'getServerHeads' | 'setServerHeads' | 'isSnapshotOnly' | 'save' | 'requestSave' | 'hasUnsaved'
+    | 'getServerHeads' | 'setServerHeads' | 'save' | 'requestSave' | 'hasUnsaved'
     | 'markPending' | 'clearPending' | 'recordPendingBlocked' | 'getPendingTick' | 'listPending'
     | 'isAwaitingSnapshot'
   >
   /** Sends messages in one `pollLog` and handles the log it reads (see LogExchange) */
   exchange: LogExchange
-  /** Marks an item snapshot-only, with its snapshot due now, which delivers what the server refuses in the log */
-  snapshotSchedule: Pick<SnapshotSchedule, 'markSnapshotOnly'>
   /** Quarantines an item with a change too large for the log */
   oversizedItems: Pick<OversizedItems, 'quarantine'>
+  /** Quarantines an item whose changes the server refuses */
+  recoveryManager: Pick<RecoveryManager, 'quarantine'>
   /**
    * Called once a mark is written, so the session pushes and the unsynced count updates
    */
@@ -147,6 +148,11 @@ function packRequests(messages: SyncLogMessage[]): SyncLogMessage[][] {
 export class ChangeOutbox {
   /** Items with a change too large for a row, so that it isn't compressed again at every poll to find that out */
   private readonly tooLarge = new Map<ItemId, TooLargeChange>()
+  /**
+   * Items whose changes the server refused this session, each with the tick of the mark they were
+   * pushed for. They're sent again only once the item is marked again, as an edit or a retry does.
+   */
+  private readonly refused = new Map<ItemId, number | undefined>()
 
   constructor(private readonly deps: ChangeOutboxDeps) {}
 
@@ -167,6 +173,11 @@ export class ChangeOutbox {
     if (itemIds.length === 0) return
     await this.deps.itemSyncState.markPending(itemIds)
     this.deps.onMarked()
+  }
+
+  /** Whether the server refused the item's changes this session, and the item hasn't been pushed again since */
+  isRefused(itemId: ItemId): boolean {
+    return this.refused.has(itemId)
   }
 
   private async clearMark(itemId: ItemId, tick: number | undefined): Promise<void> {
@@ -245,7 +256,7 @@ export class ChangeOutbox {
 
   /**
    * Sends the pushes, and if the server refuses the request itself, finds the items it refuses on
-   * their own and delivers those by snapshot. Otherwise one such item would fail every push for good.
+   * their own and quarantines those. Otherwise one such item would fail every push for good.
    * Resending what an earlier request stored only repeats changes, which Automerge ignores. Returns
    * whether a push read the log.
    */
@@ -255,9 +266,7 @@ export class ChangeOutbox {
     } catch (error) {
       if (!isRefusedRequest(error)) throw error
       if (prepared.length === 1) {
-        const [{ itemId }] = prepared
-        log.warn(`The server refused the log rows of item ${itemId}; delivering it with a snapshot`, error)
-        this.deps.snapshotSchedule.markSnapshotOnly(itemId)
+        await this.setAsideRefused(prepared[0], error)
         return false
       }
       // A full request holds dozens of items, so halve it rather than resend them one at a time
@@ -267,19 +276,45 @@ export class ChangeOutbox {
     }
   }
 
+  /** Quarantines an item whose rows the server refused, keeping its mark. If that can't be stored, the next push tries again. */
+  private async setAsideRefused(push: PreparedPush, cause: unknown): Promise<void> {
+    const { itemId, tick, isDeleted } = push
+    log.error(`The server refused the log rows of item ${itemId}`, cause)
+    if (isDeleted) {
+      await this.leaveToTombstone(push)
+      return
+    }
+    try {
+      await this.deps.recoveryManager.quarantine(itemId, 'pushRefused', { code: 'pushRefused' })
+      this.refused.set(itemId, tick)
+    } catch (error) {
+      // Not thrown, so that the other items are still pushed
+      log.error(`Failed to record the quarantine of item ${itemId}; leaving it to a later poll`, error)
+    }
+  }
+
+  /**
+   * Records that a deleted item owes the server its tombstone, which is all the server needs of it, so
+   * nothing is left to push of changes the log can't take
+   */
+  private async leaveToTombstone(push: Omit<PreparedPush, 'messages'>): Promise<void> {
+    // It couldn't be marked dirty
+    if (this.deps.session.isShutdown) return
+    await this.recordAcknowledged([push])
+  }
+
   /**
    * Reads and encrypts an item's outgoing rows. Returns null when there's nothing to send.
    * `retrySave` saves the item sync records again, for server heads a failed save left unsaved.
    */
   private async preparePush(itemId: ItemId, retrySave: () => Promise<boolean>): Promise<PreparedPush | null> {
     const state = this.deps.itemSyncState
-    if (state.isSnapshotOnly(itemId)) {
-      await state.recordPendingBlocked(itemId, 'snapshotOnly')
-      return null
-    }
-
     // Read before the changes, so a mark set after they're read survives the push
     const tick = state.getPendingTick(itemId)
+    if (this.refused.has(itemId)) {
+      if (this.refused.get(itemId) === tick) return null
+      this.refused.delete(itemId)
+    }
     const serverHeads = state.getServerHeads(itemId)
     const outgoing = await this.deps.docStore.readChangesSince(itemId, serverHeads)
     if (!outgoing) {
@@ -322,7 +357,7 @@ export class ChangeOutbox {
       itemId,
       encryptedMessage: await this.deps.keys.encryptBytes(row, itemId),
     })))
-    return { itemId, tick, heads, messages }
+    return { itemId, tick, heads, isDeleted, messages }
   }
 
   /**
@@ -337,10 +372,7 @@ export class ChangeOutbox {
     isDeleted: boolean,
   ): Promise<void> {
     if (isDeleted) {
-      // It couldn't be marked dirty
-      if (this.deps.session.isShutdown) return
-      // Its tombstone is all the server needs, so nothing is left to push once the item owes that
-      await this.recordAcknowledged([{ itemId, tick, heads, messages: [] }])
+      await this.leaveToTombstone({ itemId, tick, heads, isDeleted })
       return
     }
     // Recreating it now would copy an item that may lack what the server's snapshot holds
@@ -416,7 +448,7 @@ export class ChangeOutbox {
    * (`preparePush`). The item stays queued for its snapshot in this session. Should the device crash
    * first, the log cursor hasn't passed the rows (`SyncLogPuller`), so it reads them back.
    */
-  private async recordAcknowledged(pushes: PreparedPush[]): Promise<void> {
+  private async recordAcknowledged(pushes: Omit<PreparedPush, 'messages'>[]): Promise<void> {
     if (pushes.length === 0) return
     for (const { itemId, heads } of pushes) {
       this.deps.itemSyncState.setServerHeads(itemId, heads)

@@ -19,13 +19,14 @@ describe('countStuckItems', () => {
     expect(countStuckItems([mark(RECENT), mark(RECENT)], NOW)).toBeUndefined()
   })
 
-  it('counts each by what the push recorded', () => {
+  // Builds before 2026-12-22 also recorded `snapshotOnly`
+  it('counts each by what the push recorded, taking a reason it doesn\'t know as unknown', () => {
     const counts = countStuckItems(
-      [mark(OLD, 'unloadable'), mark(OLD), mark(OLD, 'snapshotOnly'), mark(OLD, 'unloadable')],
+      [mark(OLD, 'unloadable'), mark(OLD), mark(OLD, 'snapshotOnly' as PendingMark['blocked']), mark(OLD, 'unloadable')],
       NOW,
     )
 
-    expect(counts).toEqual({ unknown: 1, snapshotOnly: 1, unloadable: 2 })
+    expect(counts).toEqual({ unknown: 2, unloadable: 2 })
   })
 })
 

@@ -14,7 +14,8 @@ export function countStuckItems(
   let hasStuck = false
   for (const mark of marks) {
     if (now - mark.createdAt < SYNC_TIMEOUTS.stuckPendingAge) continue
-    const reason: StuckReason = mark.blocked ?? 'unknown'
+    // Marks from builds before 2026-12-22 may hold a reason that no longer exists
+    const reason: StuckReason = mark.blocked === 'unloadable' ? 'unloadable' : 'unknown'
     counts[reason] = (counts[reason] ?? 0) + 1
     hasStuck = true
   }

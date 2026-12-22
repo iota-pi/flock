@@ -51,10 +51,9 @@ export interface MergedSnapshot {
 
 /**
  * What this device knows of each item's copy on the server, kept in each item's sync record: its
- * server heads, its base version, whether it owes the server a snapshot (`dirty`), whether only a
- * snapshot can deliver its changes (`snapshotOnly`), when it first pulled changes no snapshot has
- * confirmed (`pulledAt`), whether its snapshot waits for the server's to merge first
- * (`awaitingSnapshot`), and whether it may have changes the server lacks (its pending mark, which
+ * server heads, its base version, whether it owes the server a snapshot (`dirty`), when it
+ * first pulled changes no snapshot has confirmed (`pulledAt`), whether its snapshot waits for the
+ * server's to merge first (`awaitingSnapshot`), and whether it may have changes the server lacks (its pending mark, which
  * `ChangeOutbox` pushes). It also holds the session's queue of items owing a snapshot, with a tick
  * for each, which the stored `dirty` flag follows (`markDirty`, `clearDirty`). `SnapshotSchedule`
  * decides only when their uploads are due.
@@ -398,11 +397,6 @@ export class ItemSyncState {
       .map(([itemId]) => itemId)
   }
 
-  /** Whether only a snapshot can deliver the item's changes, so `isCovered` lets it through */
-  isSnapshotOnly(itemId: ItemId): boolean {
-    return this.items.get(itemId)?.snapshotOnly === true
-  }
-
   /**
    * Snapshot coverage keeps each server snapshot a superset of every one it replaced, and every change
    * in some snapshot. Snapshot uploads stay unconditional and last-write-wins, so this is two rules on
@@ -415,38 +409,12 @@ export class ItemSyncState {
    *   pulls kept here.
    *
    * S1 is synchronous, so that `SnapshotBuilder` can run it in the same section as `Automerge.save`.
-   * The one exception has no log to wait for: an item whose rows the server refused (`snapshotOnly`).
    */
   isCovered(itemId: ItemId, doc: Automerge.Doc<unknown>): boolean {
-    if (this.isSnapshotOnly(itemId)) return true
-
     const serverHeads = this.getServerHeads(itemId)
     if (areHeadsEqual(Automerge.getHeads(doc), serverHeads)) return true
     const since = Automerge.hasHeads(doc, serverHeads) ? serverHeads : []
     return Automerge.getChangesSince(doc, since).length === 0
-  }
-
-  /**
-   * Records that the server refused the item's changes in the log, and queues the item
-   * for the snapshot that delivers them instead: a snapshot-only item is always dirty, and both flags
-   * go in the same save. `SnapshotSchedule.markSnapshotOnly` also makes the snapshot due.
-   */
-  setSnapshotOnly(itemId: ItemId): void {
-    if (this.stopped) return
-    this.markDirty(itemId)
-    if (this.isSnapshotOnly(itemId)) return
-    this.entry(itemId).snapshotOnly = true
-    this.markUnsaved(itemId, 'snapshotOnly')
-  }
-
-  /** Records a stored snapshot that carried what the log couldn't, which puts the server at its heads */
-  confirmSnapshotOnly(itemId: ItemId, heads: string[] | undefined): void {
-    if (this.stopped || !this.isSnapshotOnly(itemId)) return
-    delete this.entry(itemId).snapshotOnly
-    this.markUnsaved(itemId, 'snapshotOnly')
-    if (heads && heads.length > 0) {
-      this.setServerHeads(itemId, heads)
-    }
   }
 
   /**

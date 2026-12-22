@@ -17,7 +17,6 @@ function pluralItems(count: number): string {
 
 /** What holds up stuck items, in the order the details list them */
 const STUCK_REASONS: Array<{ reasons: StuckReason[]; text: string }> = [
-  { reasons: ['snapshotOnly'], text: 'waiting to upload a full copy' },
   { reasons: ['unloadable'], text: "can't be read on this device" },
   { reasons: ['unknown'], text: 'not accepted by the server yet' },
 ]

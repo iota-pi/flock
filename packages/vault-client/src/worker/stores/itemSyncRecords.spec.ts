@@ -60,9 +60,9 @@ describe('item sync records', () => {
   })
 
   it('renews a mark with a new tick, keeping its age and why a push skipped it', () => {
-    const renewed = renewPendingMark({ tick: 1, createdAt: 100, blocked: 'snapshotOnly' }, 500)
+    const renewed = renewPendingMark({ tick: 1, createdAt: 100, blocked: 'unloadable' }, 500)
 
-    expect(renewed).toEqual({ tick: expect.any(Number), createdAt: 100, blocked: 'snapshotOnly' })
+    expect(renewed).toEqual({ tick: expect.any(Number), createdAt: 100, blocked: 'unloadable' })
     expect(renewed.tick).not.toBe(1)
     expect(renewPendingMark(undefined, 500)).toEqual({ tick: expect.any(Number), createdAt: 500 })
   })
@@ -179,14 +179,14 @@ describe('item sync records', () => {
       await db.put(
         SYNC_LOG_STORES.items,
         { itemId: ITEM_1, baseVersion: 4, pending: { tick: 5, createdAt: 3_000 } },
-        { itemId: ITEM_2, dirty: true, pending: { tick: 6, createdAt: 3_000, blocked: 'snapshotOnly' } },
+        { itemId: ITEM_2, dirty: true, pending: { tick: 6, createdAt: 3_000, blocked: 'unloadable' } },
       )
 
       await importPendingMarks('account-1', 7_000)
 
       expect(await readItemSyncRecords(db)).toEqual([
         { itemId: ITEM_1, baseVersion: 4, pending: { tick: 5, createdAt: 1_000 } },
-        { itemId: ITEM_2, dirty: true, pending: { tick: 6, createdAt: 3_000, blocked: 'snapshotOnly' } },
+        { itemId: ITEM_2, dirty: true, pending: { tick: 6, createdAt: 3_000, blocked: 'unloadable' } },
       ])
     })
 

@@ -58,15 +58,6 @@ describe('SnapshotSchedule', () => {
     expect(onDueChanged).toHaveBeenCalledTimes(1)
   })
 
-  it('queues a snapshot-only item, flagged dirty, and makes it due now', () => {
-    schedule.markSnapshotOnly('item-1' as ItemId)
-
-    expect(state.isSnapshotOnly('item-1' as ItemId)).toBe(true)
-    expect(state.isDirty('item-1' as ItemId)).toBe(true)
-    expect(schedule.isDue()).toBe(true)
-    expect(onDueChanged).toHaveBeenCalledTimes(1)
-  })
-
   describe('restored items', () => {
     let restored: ItemId[]
 

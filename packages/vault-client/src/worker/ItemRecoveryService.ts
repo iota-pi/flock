@@ -2,6 +2,7 @@ import type { DocumentId } from '@automerge/automerge-repo/slim'
 import type { ItemId } from '@vault/shared'
 import type { AutomergeDocStore } from './docStore'
 import type { AutomergeRepoManager } from './AutomergeRepoManager'
+import type { ChangeOutbox } from './ChangeOutbox'
 import type { ItemOperations } from './ItemOperations'
 import type { ItemReconciler } from './ItemReconciler'
 import type { ItemSyncState } from './ItemSyncState'
@@ -22,6 +23,7 @@ export interface ItemRecoveryServiceDeps {
   recoveryManager: RecoveryManager
   snapshotSchedule: Pick<SnapshotSchedule, 'markItemDirty'>
   oversizedItems: Pick<OversizedItems, 'clear'>
+  outbox: Pick<ChangeOutbox, 'mark'>
   reconciler: Pick<ItemReconciler, 'reconcile'>
   orchestrator: Pick<SyncOrchestrator, 'pollNow' | 'runBetweenPolls'>
   puller: Pick<SyncLogPuller, 'rewind' | 'hasImmediatePendingPulls'>
@@ -132,8 +134,10 @@ export class ItemRecoveryService {
    * still waits: a retry never lets its upload replace one that won't merge.
    */
   async retryRecoveryItem(itemId: ItemId): Promise<void> {
-    const { recoveryManager, snapshotSchedule, oversizedItems, reconciler } = this.deps
+    const { recoveryManager, snapshotSchedule, oversizedItems, outbox, reconciler } = this.deps
     await recoveryManager.unquarantine(itemId)
+    // A new mark, so that a push the server refused is sent again
+    await outbox.mark(itemId)
     oversizedItems.clear(itemId)
     snapshotSchedule.markItemDirty(itemId, 0)
     reconciler.reconcile(itemId, { fetch: true })

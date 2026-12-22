@@ -229,13 +229,13 @@ describe('ItemSyncState', () => {
       await Promise.all([activeTab.load(), staleTab.load()])
 
       activeTab.setServerHeads(ITEM_1, ['new'])
-      activeTab.setSnapshotOnly(ITEM_1)
+      activeTab.markDirty(ITEM_1)
       await activeTab.save()
       staleTab.markDirty(ITEM_1)
       await staleTab.save()
 
       expect(staleTab.getServerHeads(ITEM_1)).toEqual(['old'])
-      expect(await storedRecord(ITEM_1)).toEqual({ itemId: ITEM_1, serverHeads: ['new'], snapshotOnly: true, dirty: true })
+      expect(await storedRecord(ITEM_1)).toEqual({ itemId: ITEM_1, serverHeads: ['new'], dirty: true })
     })
 
     it('keeps the new active tab\'s fields when a displaced tab saves after it loaded', async () => {
@@ -303,7 +303,7 @@ describe('ItemSyncState', () => {
       await db.put(
         SYNC_LOG_STORES.items,
         { itemId: ITEM_1, dirty: true },
-        { itemId: ITEM_2, dirty: true, snapshotOnly: true },
+        { itemId: ITEM_2, dirty: true },
         { itemId: 'item-3' as ItemId, baseVersion: 2 },
       )
       const state = createState()
@@ -606,57 +606,6 @@ describe('ItemSyncState', () => {
     })
   })
 
-  describe('snapshot-only items', () => {
-    it('are queued and flagged dirty in the same save', async () => {
-      const state = createState()
-      state.setSnapshotOnly(ITEM_1)
-      const tick = state.getDirtyTick(ITEM_1)
-      await state.save()
-
-      expect(state.isDirty(ITEM_1)).toBe(true)
-      expect(await stored()).toEqual([{ itemId: ITEM_1, snapshotOnly: true, dirty: true }])
-
-      // Marking it again moves its tick, as a new edit would
-      state.setSnapshotOnly(ITEM_1)
-      expect(state.getDirtyTick(ITEM_1)).toBeGreaterThan(tick!)
-    })
-
-    it('survive a reload', async () => {
-      const state = createState()
-      state.setSnapshotOnly(ITEM_1)
-      await state.shutdown()
-
-      const reloaded = createState()
-      await reloaded.load()
-
-      expect(reloaded.isSnapshotOnly(ITEM_1)).toBe(true)
-      expect(reloaded.listFlagged()).toEqual([ITEM_1])
-    })
-
-    it('take the confirmed snapshot\'s heads as their server heads', async () => {
-      const state = createState()
-      state.setServerHeads(ITEM_1, ['old'])
-      state.setSnapshotOnly(ITEM_1)
-
-      state.confirmSnapshotOnly(ITEM_1, ['snapshot'])
-      await state.save()
-
-      expect(state.isSnapshotOnly(ITEM_1)).toBe(false)
-      expect(state.getServerHeads(ITEM_1)).toEqual(['snapshot'])
-      // The upload that confirms it clears the dirty flag, which this doesn't touch
-      expect(await stored()).toEqual([{ itemId: ITEM_1, serverHeads: ['snapshot'], dirty: true }])
-    })
-
-    it('confirm nothing for an item that is not snapshot-only', () => {
-      const state = createState()
-      state.setServerHeads(ITEM_1, ['old'])
-
-      state.confirmSnapshotOnly(ITEM_1, ['snapshot'])
-
-      expect(state.getServerHeads(ITEM_1)).toEqual(['old'])
-    })
-  })
-
   describe('unconfirmed pulls (S2)', () => {
     it('keeps when an item first gained pulled changes, which the next save stores', async () => {
       const now = vi.fn().mockReturnValueOnce(100).mockReturnValueOnce(200)
@@ -740,13 +689,6 @@ describe('ItemSyncState', () => {
 
     it('defers a doc with no known server heads, which is all unpushed', () => {
       expect(createState().isCovered(ITEM_1, base())).toBe(false)
-    })
-
-    it('lets through a change too large for a row', () => {
-      const state = createState()
-      state.setSnapshotOnly(ITEM_1)
-
-      expect(state.isCovered(ITEM_1, base())).toBe(true)
     })
   })
 

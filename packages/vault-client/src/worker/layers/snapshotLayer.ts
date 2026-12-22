@@ -44,11 +44,9 @@ export function buildSnapshotLayer(context: LayerContext, deps: SnapshotLayerDep
     state: itemSyncState,
     builder: new SnapshotBuilder(docStore, keys, domain.codec, itemSyncState),
     pushToLog: (itemIds, signal) => changeOutbox.pushItems(itemIds, signal),
+    isRefused: itemId => changeOutbox.isRefused(itemId),
     storeDocs: itemIds => docStore.flushToStorage(itemIds),
-    onSnapshotStored: details => {
-      itemSyncState.confirmSnapshotOnly(details.itemId, details.heads)
-      snapshotRewriter.onSnapshotStored(details)
-    },
+    onSnapshotStored: details => snapshotRewriter.onSnapshotStored(details),
     eventHub: clientEventHub,
     recoveryManager,
     oversizedItems,
