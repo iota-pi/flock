@@ -1,7 +1,8 @@
 import type { SyncApiClient } from './SyncApiClient'
 import { classifySyncError, isRequestFailure } from '../utils/errorClassifier'
-import { type ItemId, MAX_ITEM_SIZE_BYTES, MAX_ITEM_SIZE_KB, type VaultSnapshotInput } from '@vault/shared'
+import { type ItemId, MAX_ITEM_SIZE_BYTES, type VaultSnapshotInput } from '@vault/shared'
 import type { ClientEventHub } from './SyncEventHub'
+import type { OversizedItems } from './OversizedItems'
 import type { RecoveryManager } from './RecoveryManager'
 import { ConsecutiveFailureCounter } from '../utils/ConsecutiveFailureCounter'
 import { checkAlive, isAbortError } from '../utils/abort'
@@ -45,7 +46,8 @@ export interface SnapshotPusherOptions {
    */
   state: Pick<
     ItemSyncState,
-    'flushPendingSave' | 'dirtyCount' | 'listDirty' | 'getDirtyTick' | 'clearDirty' | 'raiseBaseVersion'
+    | 'flushPendingSave' | 'dirtyCount' | 'listDirty' | 'getDirtyTick' | 'clearDirty' | 'raiseBaseVersion'
+    | 'isAwaitingSnapshot'
   >
   builder: Pick<SnapshotBuilder, 'build'>
   /** Pushes items' changes to the log, which comes before their snapshots */
@@ -58,6 +60,7 @@ export interface SnapshotPusherOptions {
   /** Called with each snapshot the server stored */
   onSnapshotStored: (details: StoredSnapshotDetails) => void
   recoveryManager: RecoveryManager
+  oversizedItems: OversizedItems
   apiClient: SyncApiClient
   eventHub: ClientEventHub
   maxPayloadBytes?: number
@@ -105,8 +108,6 @@ export class SnapshotPusher {
   private readonly maxPayloadBytes: number
 
   private readonly consecutiveFailures = new ConsecutiveFailureCounter<ItemId>(MAX_CONSECUTIVE_SNAPSHOT_FAILURES)
-  /** Items quarantined as too large to upload this session, so each is recorded and warned about only once */
-  private readonly oversizedItems = new Set<ItemId>()
 
   constructor(private readonly deps: SnapshotPusherOptions) {
     this.maxPayloadBytes = deps.maxPayloadBytes ?? MAX_ITEM_SIZE_BYTES
@@ -243,34 +244,8 @@ export class SnapshotPusher {
    * push settles it.
    */
   private async handleOversizedItem(itemId: ItemId, tick: number, snapshotSize: number): Promise<boolean> {
-    if (!await this.ensureOversizedQuarantined(itemId, snapshotSize)) return false
+    if (!await this.deps.oversizedItems.quarantine(itemId, snapshotSize)) return false
     this.deps.state.clearDirty(itemId, tick)
-    return true
-  }
-
-  /** Quarantines an oversized item and warns about it, unless that's been done. Returns false if it can't be stored. */
-  private async ensureOversizedQuarantined(itemId: ItemId, snapshotSize: number): Promise<boolean> {
-    if (this.oversizedItems.has(itemId)) return true
-    // Added before the awaits, so a retry during them still removes it (`clearOversized`)
-    this.oversizedItems.add(itemId)
-    // An earlier session quarantined it, and gave the warning then
-    if (await this.isQuarantinedAsOversized(itemId)) return true
-
-    const sizeKb = Math.round(snapshotSize / 1024)
-    if (!await this.tryQuarantine(itemId, 'oversized', { code: 'oversized', sizeKb })) {
-      // Or the next push would take it as quarantined
-      this.oversizedItems.delete(itemId)
-      return false
-    }
-
-    log.error(
-      `Snapshot for item ${itemId} exceeds maxPayloadBytes (${snapshotSize} > ${this.maxPayloadBytes}). Skipping.`,
-    )
-    this.deps.eventHub.emit({
-      type: 'snapshotFailed',
-      itemId,
-      message: `Snapshot for item ${itemId} (${sizeKb} KB) exceeds the ${MAX_ITEM_SIZE_KB} KB limit. Recreating the item with fresh history is required to resume sync.`,
-    })
     return true
   }
 
@@ -288,21 +263,6 @@ export class SnapshotPusher {
     }
   }
 
-  private async isQuarantinedAsOversized(itemId: ItemId): Promise<boolean> {
-    try {
-      const entries = await this.deps.recoveryManager.listRecoveryItems()
-      return entries.some(entry => entry.itemId === itemId && entry.kind === 'oversized')
-    } catch (error) {
-      log.warn('Failed to read manual recovery entries', error)
-      return false
-    }
-  }
-
-  /** Forgets that the item was found oversized, so finding it again warns again, such as after a retry */
-  clearOversized(itemId: ItemId): void {
-    this.oversizedItems.delete(itemId)
-  }
-
   private async prepareItemForPush(itemId: ItemId, signal: AbortSignal): Promise<ItemPreparationResult> {
     // The tick goes with its snapshot, so the upload clears the item only if no edit has marked it since
     const tick = this.deps.state.getDirtyTick(itemId)
@@ -317,6 +277,18 @@ export class SnapshotPusher {
     // dirty, so it goes up once the server's snapshot has merged (`ItemSyncState.stopAwaitingSnapshots`).
     if (buildResult.type === 'held') {
       return { type: 'skip' }
+    }
+
+    if (buildResult.type === 'deferred') {
+      // The push found a change too large for a row and quarantined the item, so it would be deferred
+      // for good. Unless it's deleted, its snapshot would be too large as well.
+      if (this.deps.oversizedItems.has(itemId)) {
+        this.deps.state.clearDirty(itemId, tick)
+        return { type: 'skip' }
+      }
+      // An item that waits for the server's snapshot isn't quarantined until that has merged, so it
+      // waits as a held one does
+      if (this.deps.state.isAwaitingSnapshot(itemId)) return { type: 'skip' }
     }
 
     if (buildResult.type === 'not-ready' || buildResult.type === 'deferred') {
@@ -337,7 +309,7 @@ export class SnapshotPusher {
       // The full history can never be uploaded, but the server still needs to learn of the deletion.
       // The builder only gives a deleted item its history when the server has never seen it, and then
       // this tombstone writes nothing; manifest sync doesn't push it again (calculateSyncDeltas).
-      this.clearOversized(itemId)
+      this.deps.oversizedItems.clear(itemId)
       log.warn(`Uploading metadata-only tombstone for oversized deleted item ${itemId}`)
       const tombstone = toTombstoneSnapshot(snapshot)
       return {
@@ -352,7 +324,7 @@ export class SnapshotPusher {
       return { type: recorded ? 'skip' : 'fail' }
     }
 
-    this.clearOversized(itemId)
+    this.deps.oversizedItems.clear(itemId)
 
     return {
       type: 'ready',
@@ -436,6 +408,5 @@ export class SnapshotPusher {
   /** Called once polling has stopped, so no upload is in flight */
   shutdown(): void {
     this.consecutiveFailures.clear()
-    this.oversizedItems.clear()
   }
 }

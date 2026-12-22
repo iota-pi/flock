@@ -8,6 +8,7 @@ import type { RepoDoc } from '../docStore/AutomergeDocStore'
 import { ItemOperations } from '../ItemOperations'
 import { ItemSyncState } from '../ItemSyncState'
 import type { LocalStorage } from '../localEncryption/openLocalStorage'
+import { OversizedItems } from '../OversizedItems'
 import { RecoveryManager } from '../RecoveryManager'
 import { SnapshotSchedule } from '../SnapshotSchedule'
 import { IndexStore } from '../stores/IndexStore'
@@ -33,6 +34,7 @@ export interface StorageLayer {
   docStore: AutomergeDocStore
   indexManager: AutomergeIndexManager
   recoveryManager: RecoveryManager
+  oversizedItems: OversizedItems
   /** Here rather than in the snapshot layer, because the layers before that one mark items due */
   snapshotSchedule: SnapshotSchedule
   itemOperations: ItemOperations
@@ -73,6 +75,7 @@ export function buildStorageLayer(context: LayerContext, deps: StorageLayerDeps)
   })
 
   const recoveryManager = new RecoveryManager({ accountId, eventHub: clientEventHub })
+  const oversizedItems = new OversizedItems({ recoveryManager, eventHub: clientEventHub })
 
   const snapshotSchedule = new SnapshotSchedule({
     state: itemSyncState,
@@ -114,6 +117,7 @@ export function buildStorageLayer(context: LayerContext, deps: StorageLayerDeps)
     docStore,
     indexManager,
     recoveryManager,
+    oversizedItems,
     snapshotSchedule,
     itemOperations,
     accountSettings,

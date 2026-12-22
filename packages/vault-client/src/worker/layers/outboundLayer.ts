@@ -6,7 +6,7 @@ import type { LayerContext } from './layerContext'
 import type { StorageLayer } from './storageLayer'
 
 export interface OutboundLayerDeps extends
-  Pick<StorageLayer, 'docStore' | 'itemSyncState' | 'snapshotSchedule'>,
+  Pick<StorageLayer, 'docStore' | 'itemSyncState' | 'oversizedItems' | 'snapshotSchedule'>,
   Pick<InboundLayer, 'puller'> {
   syncProgress: SyncProgressTracker
 }
@@ -20,7 +20,7 @@ export interface OutboundLayer {
 
 export function buildOutboundLayer(context: LayerContext, deps: OutboundLayerDeps): OutboundLayer {
   const { accountId, session, apiClient, keys, signals } = context
-  const { docStore, itemSyncState, snapshotSchedule, puller, syncProgress } = deps
+  const { docStore, itemSyncState, oversizedItems, snapshotSchedule, puller, syncProgress } = deps
 
   const logExchange = createLogExchange({ accountId, session, puller, apiClient })
 
@@ -31,6 +31,7 @@ export function buildOutboundLayer(context: LayerContext, deps: OutboundLayerDep
     itemSyncState,
     exchange: logExchange,
     snapshotSchedule,
+    oversizedItems,
     onMarked: () => {
       signals.raise.workDue()
       syncProgress.scheduleRecount()

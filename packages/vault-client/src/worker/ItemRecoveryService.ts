@@ -6,8 +6,8 @@ import type { ItemOperations } from './ItemOperations'
 import type { ItemReconciler } from './ItemReconciler'
 import type { ItemSyncState } from './ItemSyncState'
 import type { ManifestSyncManager } from './ManifestSyncManager'
+import type { OversizedItems } from './OversizedItems'
 import type { RecoveryManager } from './RecoveryManager'
-import type { SnapshotPusher } from './SnapshotPusher'
 import type { SnapshotSchedule } from './SnapshotSchedule'
 import type { SyncLogPuller } from './SyncLogPuller'
 import type { SyncOrchestrator } from './SyncOrchestrator'
@@ -21,7 +21,7 @@ export interface ItemRecoveryServiceDeps {
   docStore: AutomergeDocStore
   recoveryManager: RecoveryManager
   snapshotSchedule: Pick<SnapshotSchedule, 'markItemDirty'>
-  snapshotPusher: Pick<SnapshotPusher, 'clearOversized'>
+  oversizedItems: Pick<OversizedItems, 'clear'>
   reconciler: Pick<ItemReconciler, 'reconcile'>
   orchestrator: Pick<SyncOrchestrator, 'pollNow' | 'runBetweenPolls'>
   puller: Pick<SyncLogPuller, 'rewind' | 'hasImmediatePendingPulls'>
@@ -132,19 +132,19 @@ export class ItemRecoveryService {
    * still waits: a retry never lets its upload replace one that won't merge.
    */
   async retryRecoveryItem(itemId: ItemId): Promise<void> {
-    const { recoveryManager, snapshotSchedule, snapshotPusher, reconciler } = this.deps
+    const { recoveryManager, snapshotSchedule, oversizedItems, reconciler } = this.deps
     await recoveryManager.unquarantine(itemId)
-    snapshotPusher.clearOversized(itemId)
+    oversizedItems.clear(itemId)
     snapshotSchedule.markItemDirty(itemId, 0)
     reconciler.reconcile(itemId, { fetch: true })
   }
 
   /** Copies an oversized item to a new ID and deletes the old one. Returns the new item's ID. */
   async recreateOversizedItem(itemId: ItemId): Promise<ItemId> {
-    const { itemOperations, snapshotPusher, snapshotSchedule } = this.deps
+    const { itemOperations, oversizedItems, snapshotSchedule } = this.deps
     const newItemId = await itemOperations.recreateOversizedItem(itemId)
     // The deleted old item is too large to upload, so it is pushed as a metadata-only tombstone, due now
-    snapshotPusher.clearOversized(itemId)
+    oversizedItems.clear(itemId)
     snapshotSchedule.markItemDirty(itemId, 0)
     return newItemId
   }

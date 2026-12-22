@@ -1,12 +1,13 @@
 import type { Mock } from 'vitest'
 import { IDBFactory } from 'fake-indexeddb'
-import { MAX_INCREMENTAL_MESSAGE_BYTES, type ItemId } from '@vault/shared'
+import { MAX_INCREMENTAL_MESSAGE_BYTES, MAX_ITEM_SIZE_BYTES, type ItemId } from '@vault/shared'
 import { ChangeOutbox, type ChangeOutboxDeps } from './ChangeOutbox'
 import type { LogExchange } from './LogExchange'
 import { ItemSyncState } from './ItemSyncState'
 import { SyncLogDatabase } from './stores/SyncLogDatabase'
 import { readItemSyncRecords, type ItemSyncRecord, type PendingMark } from './stores/itemSyncRecords'
 import { SyncSessionState } from './SyncSessionState'
+import * as compressChangeModule from './utils/compressChange'
 import { SYNC_LOG_STORES } from '../shared/syncLogStorage'
 import { SYNC_BATCH_SIZES, SYNC_TIMEOUTS } from '../shared/syncConfig'
 import type { KeyProvider } from '../keys/Keyring'
@@ -29,6 +30,7 @@ describe('ChangeOutbox', () => {
   let exchange: Mock<LogExchange>
   let encryptBytes: AnyMock
   let markSnapshotOnly: AnyMock
+  let quarantineOversized: AnyMock
   let onMarked: AnyMock
   let onAcknowledged: AnyMock
   let now: number
@@ -65,6 +67,7 @@ describe('ChangeOutbox', () => {
     encryptBytes = vi.fn(async (data: Uint8Array) => ({ iv: 'iv', cipher: 'c'.repeat(data.byteLength), kver: '1', format: 2 }))
     // As the schedule's does, which also makes the snapshot due
     markSnapshotOnly = vi.fn((itemId: ItemId) => itemSyncState.setSnapshotOnly(itemId))
+    quarantineOversized = vi.fn().mockResolvedValue(true)
     onMarked = vi.fn()
     // As the context's does, through the snapshot schedule
     onAcknowledged = vi.fn((itemId: ItemId) => itemSyncState.markDirty(itemId))
@@ -76,6 +79,7 @@ describe('ChangeOutbox', () => {
       itemSyncState,
       exchange,
       snapshotSchedule: { markSnapshotOnly },
+      oversizedItems: { quarantine: quarantineOversized },
       onMarked,
       onAcknowledged,
       now: () => now,
@@ -121,9 +125,9 @@ describe('ChangeOutbox', () => {
   })
 
   describe('why a push skipped an item', () => {
-    it('records a change only a snapshot can deliver, once', async () => {
-      docStore.readChangesSince.mockResolvedValue({ changes: [bytes(MAX_INCREMENTAL_MESSAGE_BYTES + 1)], heads: ['h'] })
+    it('records an item only a snapshot can deliver, once', async () => {
       await outbox.mark(ITEM)
+      itemSyncState.setSnapshotOnly(ITEM)
       const update = vi.spyOn(db, 'update')
 
       await outbox.pushPending(signal)
@@ -392,27 +396,76 @@ describe('ChangeOutbox', () => {
     expect(await listPending()).toEqual([ITEM])
   })
 
-  it('sends a single oversized change by snapshot instead, keeping the mark', async () => {
-    docStore.readChangesSince.mockResolvedValue({ changes: [bytes(MAX_INCREMENTAL_MESSAGE_BYTES + 1)], heads: ['head-2'] })
-    await outbox.mark(ITEM)
+  describe('a change too large for a row', () => {
+    const tooLarge = { changes: [bytes(10), bytes(MAX_INCREMENTAL_MESSAGE_BYTES + 1)], heads: ['head-2'], isDeleted: false }
 
-    await outbox.pushPending(signal)
+    beforeEach(async () => {
+      docStore.readChangesSince.mockResolvedValue(tooLarge)
+      await outbox.mark(ITEM)
+    })
 
-    expect(exchange).not.toHaveBeenCalled()
-    expect(markSnapshotOnly).toHaveBeenCalledWith(ITEM)
-    expect(itemSyncState.isSnapshotOnly(ITEM)).toBe(true)
-    expect(await listPending()).toEqual([ITEM])
+    it('quarantines the item with its encrypted size, sending nothing and keeping the mark', async () => {
+      await outbox.pushPending(signal)
 
-    itemSyncState.confirmSnapshotOnly(ITEM, ['head-2'])
+      expect(quarantineOversized).toHaveBeenCalledExactlyOnceWith(ITEM, expect.any(Number))
+      expect(quarantineOversized.mock.calls[0][1]).toBeGreaterThan(MAX_ITEM_SIZE_BYTES)
+      expect(exchange).not.toHaveBeenCalled()
+      expect(markSnapshotOnly).not.toHaveBeenCalled()
+      expect(itemSyncState.isDirty(ITEM)).toBe(false)
+      expect(await listPending()).toEqual([ITEM])
+    })
 
-    expect(itemSyncState.isSnapshotOnly(ITEM)).toBe(false)
-    expect(itemSyncState.getServerHeads(ITEM)).toEqual(['head-2'])
+    it('compresses it again only once the item has changed', async () => {
+      const compress = vi.spyOn(compressChangeModule, 'compressChange')
+      await outbox.pushPending(signal)
+      await outbox.pushPending(signal)
+      expect(compress).toHaveBeenCalledTimes(2)
+      // Asked for each time, in case the quarantine couldn't be stored or the user retried the item
+      expect(quarantineOversized).toHaveBeenCalledTimes(2)
+
+      docStore.readChangesSince.mockResolvedValue({ ...tooLarge, heads: ['head-3'] })
+      await outbox.pushPending(signal)
+      expect(compress).toHaveBeenCalledTimes(4)
+    })
+
+    it('still pushes the other items', async () => {
+      const other = 'item-2' as ItemId
+      docStore.readChangesSince.mockImplementation(async (itemId: ItemId) => (
+        itemId === ITEM ? tooLarge : { changes: [bytes(10)], heads: ['head-2'], isDeleted: false }
+      ))
+      await outbox.mark(other)
+
+      await outbox.pushPending(signal)
+
+      expect(itemSyncState.getServerHeads(other)).toEqual(['head-2'])
+      expect(await listPending()).toEqual([ITEM])
+    })
+
+    // Recreating it would copy an item that may lack what the server's snapshot holds
+    it('quarantines nothing while the item waits for the server\'s snapshot', async () => {
+      await itemSyncState.awaitSnapshots([ITEM])
+
+      await outbox.pushPending(signal)
+
+      expect(quarantineOversized).not.toHaveBeenCalled()
+      expect(await listPending()).toEqual([ITEM])
+    })
+
+    it('leaves a deleted item\'s delete to its tombstone, clearing the mark', async () => {
+      docStore.readChangesSince.mockResolvedValue({ ...tooLarge, isDeleted: true })
+
+      await outbox.pushPending(signal)
+
+      expect(quarantineOversized).not.toHaveBeenCalled()
+      expect(exchange).not.toHaveBeenCalled()
+      expect(await db.get(SYNC_LOG_STORES.items, ITEM)).toEqual({ itemId: ITEM, serverHeads: ['head-2'], dirty: true })
+      expect(await listPending()).toEqual([])
+    })
   })
 
-  it('still sends a snapshot-only item by snapshot after a reload', async () => {
-    docStore.readChangesSince.mockResolvedValue({ changes: [bytes(MAX_INCREMENTAL_MESSAGE_BYTES + 1)], heads: ['head-2'] })
+  it('still leaves an item to its snapshot after a reload once the server has refused it', async () => {
     await outbox.mark(ITEM)
-    await outbox.pushPending(signal)
+    itemSyncState.setSnapshotOnly(ITEM)
     await itemSyncState.shutdown()
 
     itemSyncState = new ItemSyncState({ db, session })
@@ -424,6 +477,7 @@ describe('ChangeOutbox', () => {
       itemSyncState,
       exchange,
       snapshotSchedule: { markSnapshotOnly },
+      oversizedItems: { quarantine: quarantineOversized },
       onMarked,
       onAcknowledged,
     })

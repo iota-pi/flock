@@ -9,7 +9,7 @@ describe('ItemRecoveryService', () => {
   let mockDocStore: any
   let mockRecoveryManager: any
   let mockSnapshotSchedule: any
-  let mockSnapshotPusher: any
+  let mockOversizedItems: any
   let mockReconciler: any
   let mockItemOperations: any
   let mockPuller: any
@@ -34,8 +34,8 @@ describe('ItemRecoveryService', () => {
     mockSnapshotSchedule = {
       markItemDirty: vi.fn(),
     }
-    mockSnapshotPusher = {
-      clearOversized: vi.fn(),
+    mockOversizedItems = {
+      clear: vi.fn(),
     }
     mockReconciler = { reconcile: vi.fn() }
     mockItemOperations = {
@@ -61,7 +61,7 @@ describe('ItemRecoveryService', () => {
       docStore: mockDocStore,
       recoveryManager: mockRecoveryManager,
       snapshotSchedule: mockSnapshotSchedule,
-      snapshotPusher: mockSnapshotPusher,
+      oversizedItems: mockOversizedItems,
       reconciler: mockReconciler,
       orchestrator: mockOrchestrator,
       puller: mockPuller,
@@ -208,7 +208,7 @@ describe('ItemRecoveryService', () => {
       await service.retryRecoveryItem('item-1' as ItemId)
 
       expect(mockRecoveryManager.unquarantine).toHaveBeenCalledWith('item-1')
-      expect(mockSnapshotPusher.clearOversized).toHaveBeenCalledWith('item-1')
+      expect(mockOversizedItems.clear).toHaveBeenCalledWith('item-1')
       expect(mockSnapshotSchedule.markItemDirty).toHaveBeenCalledWith('item-1', 0)
       expect(mockReconciler.reconcile).toHaveBeenCalledWith('item-1', { fetch: true })
     })
@@ -220,7 +220,7 @@ describe('ItemRecoveryService', () => {
 
       expect(newItemId).toBe('item-new')
       expect(mockItemOperations.recreateOversizedItem).toHaveBeenCalledWith('item-big')
-      expect(mockSnapshotPusher.clearOversized).toHaveBeenCalledWith('item-big')
+      expect(mockOversizedItems.clear).toHaveBeenCalledWith('item-big')
       expect(mockSnapshotSchedule.markItemDirty).toHaveBeenCalledWith('item-big', 0)
     })
   })
