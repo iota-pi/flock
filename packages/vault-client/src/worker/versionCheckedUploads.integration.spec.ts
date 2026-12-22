@@ -488,7 +488,7 @@ describe('version-checked uploads', () => {
       failFetches(itemId)
       await b.services.recoveryManager.quarantine(itemId, 'localDecryption', { code: 'decryptionFailed' })
       await expect(b.replaceFromServer(itemId)).rejects.toThrow(/could not be downloaded/)
-      expect(b.services.itemSyncState.isAwaitingSnapshot(itemId)).toBe(true)
+      expect(b.services.itemSyncState.isHeld(itemId)).toBe(true)
       return { a, b, itemId, version }
     }
 

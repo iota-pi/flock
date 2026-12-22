@@ -65,7 +65,7 @@ describe('ItemOperations', () => {
       } as any,
       markDocumentDirty: markDocumentDirtyMock,
       replaceServerSnapshot: replaceServerSnapshotMock,
-      isAwaitingSnapshot: () => false,
+      isHeld: () => false,
       recoveryManager: new RecoveryManager({ accountId: 'account-1', eventHub: { emit: emitMock } as any }),
     }
 

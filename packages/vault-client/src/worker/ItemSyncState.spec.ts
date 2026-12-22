@@ -431,7 +431,7 @@ describe('ItemSyncState', () => {
       await state.resetBaseVersion(ITEM_1)
       expect(state.getBaseVersion(ITEM_1)).toBe(0)
       await state.save()
-      expect(await storedRecord(ITEM_1)).toEqual({ itemId: ITEM_1, serverHeads: ['a'], awaitingSnapshot: expect.any(Number) })
+      expect(await storedRecord(ITEM_1)).toEqual({ itemId: ITEM_1, serverHeads: ['a'], baseVersion: 0 })
 
       await state.recordMerged([{ itemId: ITEM_1, version: 1 }])
       expect(await storedRecord(ITEM_1)).toEqual({ itemId: ITEM_1, serverHeads: ['a'], baseVersion: 1 })
@@ -445,7 +445,6 @@ describe('ItemSyncState', () => {
       await expect(state.resetBaseVersion(ITEM_1)).rejects.toThrow('quota')
 
       expect(state.getBaseVersion(ITEM_1)).toBe(5)
-      expect(state.isAwaitingSnapshot(ITEM_1)).toBe(false)
     })
 
     it('records base versions and saves them, logging a failure', async () => {
@@ -461,7 +460,7 @@ describe('ItemSyncState', () => {
   })
 
   describe('recording merged snapshots', () => {
-    /** An item that waits for the server's snapshot, with a pulled change no snapshot has confirmed */
+    /** An item whose local copy was given up, with a pulled change no snapshot has confirmed */
     async function waitingItem() {
       const state = createState(() => 100)
       await state.resetBaseVersion(ITEM_1)
@@ -470,7 +469,7 @@ describe('ItemSyncState', () => {
       return state
     }
 
-    it('writes the heads, version, confirmed pull and end of the wait in one transaction', async () => {
+    it('writes the heads, version, and confirmed pull in one transaction', async () => {
       const state = await waitingItem()
       const update = vi.spyOn(db, 'update')
 
@@ -484,7 +483,6 @@ describe('ItemSyncState', () => {
         { itemId: ITEM_1, serverHeads: ['a'], baseVersion: 3 },
         { itemId: ITEM_2, baseVersion: 1 },
       ])
-      expect(state.isAwaitingSnapshot(ITEM_1)).toBe(false)
       expect(state.listUnconfirmedPulls().size).toBe(0)
     })
 
@@ -496,7 +494,7 @@ describe('ItemSyncState', () => {
       expect(await stored()).toEqual([{ itemId: ITEM_1, baseVersion: 3, pulledAt: 100 }])
     })
 
-    it('changes nothing in storage and goes on waiting when the write fails', async () => {
+    it('changes nothing in storage when the write fails, and the next save writes it', async () => {
       const state = await waitingItem()
       const before = await stored()
       vi.spyOn(db, 'update').mockRejectedValueOnce(new Error('quota'))
@@ -504,130 +502,101 @@ describe('ItemSyncState', () => {
       await state.recordMerged([{ itemId: ITEM_1, version: 3, heads: ['a'] }])
 
       expect(await stored()).toEqual(before)
-      expect(state.isAwaitingSnapshot(ITEM_1)).toBe(true)
-      // The next save writes the rest, and only merging the snapshot again ends the wait
       await state.save()
-      expect(await storedRecord(ITEM_1)).toMatchObject({ baseVersion: 3, serverHeads: ['a'], awaitingSnapshot: expect.any(Number) })
-      await state.recordMerged([{ itemId: ITEM_1, version: 3, heads: ['a'] }])
-      expect(await storedRecord(ITEM_1)).not.toHaveProperty('awaitingSnapshot')
+      expect(await storedRecord(ITEM_1)).toMatchObject({ baseVersion: 3, serverHeads: ['a'] })
     })
   })
 
-  describe('items awaiting the server\'s snapshot', () => {
-    async function awaiting() {
+  describe('items whose local copy was given up', () => {
+    async function givenUp() {
       const state = createState()
+      await state.recordMerged([{ itemId: ITEM_1, version: 3 }])
       await state.resetBaseVersion(ITEM_1)
       return state
     }
 
-    it('are marked though nothing was known of them, and in a later session', async () => {
-      await awaiting()
+    it('may replace no snapshot, readable or not, until one has merged, in a later session too', async () => {
+      await givenUp()
       const later = createState()
       await later.load()
+      later.allowReplacing(ITEM_1, 4)
 
-      expect(later.isAwaitingSnapshot(ITEM_1)).toBe(true)
-      expect(later.listAwaitingSnapshot()).toEqual([ITEM_1])
+      expect(later.getReplaceableVersion(ITEM_1)).toBe(0)
+      expect(later.noteServerVersion(ITEM_1, 4)).toBe(true)
+
+      await later.recordMerged([{ itemId: ITEM_1, version: 5 }])
+      expect(later.isHeld(ITEM_1)).toBe(false)
+      expect(later.getReplaceableVersion(ITEM_1)).toBe(5)
     })
 
-    it('keep their base versions and local copies when a manifest sync marks them', async () => {
+    it('differ from items only the log has, which may replace a snapshot that won\'t decrypt', () => {
+      const state = createState()
+      state.allowReplacing(ITEM_1, 4)
+
+      expect(state.getReplaceableVersion(ITEM_1)).toBe(4)
+      expect(state.noteServerVersion(ITEM_1, 4)).toBe(false)
+    })
+
+    it('are held at once if the server is known to have a snapshot', async () => {
       const state = createState()
       await state.recordMerged([{ itemId: ITEM_1, version: 3 }])
+      state.noteServerVersion(ITEM_1, 3)
 
-      await state.awaitSnapshots([ITEM_1, ITEM_2])
+      await state.resetBaseVersion(ITEM_1)
 
-      expect(state.listAwaitingSnapshot()).toEqual([ITEM_1, ITEM_2])
-      expect(await stored()).toEqual([
-        { itemId: ITEM_1, baseVersion: 3, awaitingSnapshot: expect.any(Number) },
-        { itemId: ITEM_2, awaitingSnapshot: expect.any(Number) },
-      ])
+      expect(state.isHeld(ITEM_1)).toBe(true)
     })
 
-    it('wait in this session though the marks can\'t be stored', async () => {
-      const state = createState()
-      vi.spyOn(db, 'update').mockRejectedValueOnce(new Error('quota'))
+    it('stay so when a frozen session saves a version it merged into the old copy', async () => {
+      const frozen = createState()
+      await frozen.recordMerged([{ itemId: ITEM_1, version: 2 }])
+      const newer = createState()
+      await newer.load()
+      await newer.resetBaseVersion(ITEM_1)
 
-      await expect(state.awaitSnapshots([ITEM_1])).rejects.toThrow('quota')
+      await frozen.recordMerged([{ itemId: ITEM_1, version: 3, heads: ['a'] }])
 
-      expect(state.isAwaitingSnapshot(ITEM_1)).toBe(true)
+      expect(await storedRecord(ITEM_1)).toEqual({ itemId: ITEM_1, serverHeads: ['a'], baseVersion: 0 })
+      await newer.recordMerged([{ itemId: ITEM_1, version: 3 }])
+      expect(await storedRecord(ITEM_1)).toMatchObject({ baseVersion: 3 })
     })
 
-    it('go on waiting when this device uploads a snapshot or saves the record', async () => {
-      const state = await awaiting()
-      state.raiseBaseVersion(ITEM_1, 3)
-      state.markDirty(ITEM_1)
-      await state.save()
-
-      expect(state.isAwaitingSnapshot(ITEM_1)).toBe(true)
-      expect(await storedRecord(ITEM_1)).toMatchObject({ baseVersion: 3, dirty: true, awaitingSnapshot: expect.any(Number) })
-    })
-
-    it('stop once a snapshot has merged, still queued if they were', async () => {
-      const state = await awaiting()
-      await state.resetBaseVersion(ITEM_2)
-      state.markDirty(ITEM_1)
-
-      await state.recordMerged([{ itemId: ITEM_1, version: 3 }, { itemId: ITEM_2, version: 1 }])
-
-      expect(state.listAwaitingSnapshot()).toEqual([])
-      expect(state.listDirty()).toEqual([ITEM_1])
-      expect(await storedRecord(ITEM_2)).toEqual({ itemId: ITEM_2, baseVersion: 1 })
-    })
-
-    it('go on waiting when that can\'t be stored', async () => {
-      const state = await awaiting()
-      vi.spyOn(db, 'update').mockRejectedValueOnce(new Error('quota'))
-
-      await state.stopAwaitingSnapshots([ITEM_1])
-      expect(state.isAwaitingSnapshot(ITEM_1)).toBe(true)
-
-      await state.stopAwaitingSnapshots([ITEM_1])
-      expect(state.isAwaitingSnapshot(ITEM_1)).toBe(false)
-    })
-
-    it('end in the same write as the dirty flag when this device\'s snapshot is to replace the server\'s', async () => {
-      const state = await awaiting()
+    it('stop being held in the same write as the dirty flag when this device\'s snapshot is to replace the server\'s', async () => {
+      const state = await givenUp()
+      state.noteServerVersion(ITEM_1, 4)
       const update = vi.spyOn(db, 'update')
 
       await state.replaceServerSnapshot(ITEM_1)
 
       expect(update).toHaveBeenCalledTimes(1)
-      expect(state.isAwaitingSnapshot(ITEM_1)).toBe(false)
-      expect(state.isDirty(ITEM_1)).toBe(true)
-      const stored = await storedRecord(ITEM_1)
-      expect(stored).toMatchObject({ dirty: true })
-      expect(stored).not.toHaveProperty('awaitingSnapshot')
+      expect(state.isHeld(ITEM_1)).toBe(false)
+      expect(await storedRecord(ITEM_1)).toMatchObject({ baseVersion: 4, dirty: true })
     })
 
     it('reject a replacement that can\'t be stored, such as after shutdown', async () => {
-      const state = await awaiting()
+      const state = await givenUp()
+      state.noteServerVersion(ITEM_1, 4)
       vi.spyOn(db, 'update').mockRejectedValueOnce(new Error('quota'))
 
       await expect(state.replaceServerSnapshot(ITEM_1)).rejects.toThrow('quota')
-      expect(state.isAwaitingSnapshot(ITEM_1)).toBe(true)
+      expect(state.isHeld(ITEM_1)).toBe(true)
 
       await state.shutdown()
       await expect(state.replaceServerSnapshot(ITEM_1)).rejects.toThrow('shut down')
     })
 
-    it('keep a mark a newer session has set since', async () => {
-      const frozen = await awaiting()
-      const newer = createState()
-      await newer.load()
-      await newer.resetBaseVersion(ITEM_1)
-
-      await frozen.recordMerged([{ itemId: ITEM_1, version: 3 }])
-
-      const later = createState()
-      await later.load()
-      expect(later.isAwaitingSnapshot(ITEM_1)).toBe(true)
-    })
-
-    it('are none in records from builds before the mark existed', async () => {
-      await db.put(SYNC_LOG_STORES.items, { itemId: ITEM_1, serverHeads: ['a'], baseVersion: 2, dirty: true })
+    it('are recognised in records an older build marked as awaiting the server\'s snapshot', async () => {
+      await db.put(SYNC_LOG_STORES.items, { itemId: ITEM_1, awaitingSnapshot: 7, serverHeads: ['a'] })
+      await db.put(SYNC_LOG_STORES.items, { itemId: ITEM_2, awaitingSnapshot: 8, baseVersion: 2 })
       const state = createState()
       await state.load()
+      state.allowReplacing(ITEM_1, 4)
 
-      expect(state.listAwaitingSnapshot()).toEqual([])
+      expect(state.getReplaceableVersion(ITEM_1)).toBe(0)
+      expect(state.getReplaceableVersion(ITEM_2)).toBe(2)
+      expect(state.noteServerVersion(ITEM_2, 3)).toBe(true)
+      await state.recordMerged([{ itemId: ITEM_1, version: 5 }])
+      expect(await storedRecord(ITEM_1)).toMatchObject({ baseVersion: 5, serverHeads: ['a'] })
     })
   })
 
@@ -640,7 +609,6 @@ describe('ItemSyncState', () => {
       expect(state.noteServerVersion(ITEM_1, 4)).toBe(true)
       expect(state.noteServerVersion(ITEM_1, 3)).toBe(true)
       expect(state.isHeld(ITEM_1)).toBe(true)
-      expect(state.isAwaitingSnapshot(ITEM_1)).toBe(false)
 
       await state.recordMerged([{ itemId: ITEM_1, version: 3 }])
       expect(state.isHeld(ITEM_1)).toBe(true)

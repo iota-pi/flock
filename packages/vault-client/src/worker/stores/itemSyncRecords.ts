@@ -21,7 +21,7 @@ export interface PendingMark {
   blocked?: PendingBlockReason
 }
 
-export function createTick(): number {
+function createTick(): number {
   return Math.floor(Math.random() * Number.MAX_SAFE_INTEGER)
 }
 
@@ -39,13 +39,12 @@ export interface ItemSyncRecord {
   itemId: ItemId
   /** Heads whose every ancestor is on the server, in the log or in the item's snapshot (see ItemSyncState) */
   serverHeads?: string[]
-  /** The server version of the latest snapshot this device uploaded or merged (sync rule 8) */
-  baseVersion?: number
   /**
-   * Set while the local doc may lack what only the server's snapshot holds, so this device mustn't
-   * replace that snapshot (see ItemSyncState.isAwaitingSnapshot). Each setting gets a new tick. Like
-   * the pending mark, it's written at once. Builds before it existed ignore it, and keep it.
+   * The server version of the latest snapshot this device uploaded or merged (sync rule 8), or 0 once it
+   * has given up its local copy and merged none since (see ItemSyncState.resetBaseVersion)
    */
+  baseVersion?: number
+  /** Written by older builds to hold the item's uploads, and never cleared (see ItemSyncState.load). The name stays reserved. */
   awaitingSnapshot?: number
   /** Set while the item owes the server a snapshot (see ItemSyncState.markDirty) */
   dirty?: true
