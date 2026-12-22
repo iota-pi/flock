@@ -466,6 +466,29 @@ describe('holding a snapshot until the server\'s has merged', () => {
     expect(server.items.get(itemId)!.version).toBe(version)
   })
 
+  it('refuses to recreate an oversized item that is held, until the server\'s snapshot merges', async () => {
+    const { a, itemId, blob } = await itemWithServerOnlyChange()
+    await a.services.recoveryManager.quarantine(itemId, 'oversized', { code: 'oversized', sizeKb: 400 })
+    const restoreFetches = failFetches(a, 'left out')
+    a.services.manifestSyncManager.request('force')
+    await a.poll()
+    expect(a.services.itemSyncState.isAwaitingSnapshot(itemId)).toBe(true)
+
+    await expect(a.services.itemRecoveryService.recreateOversizedItem(itemId)).rejects.toThrow(/hasn't merged the server's copy/)
+    expect(await a.liveIds()).toEqual([itemId])
+    expect(await a.quarantined()).toEqual([itemId])
+
+    restoreFetches()
+    a.services.manifestSyncManager.request('force')
+    await a.poll()
+    const newId = await a.services.itemRecoveryService.recreateOversizedItem(itemId)
+    expect(await a.liveIds()).toEqual([newId])
+    const copy = await a.read(newId)
+    expect(copy?.title).toBe('second')
+    // Copied as JSON, which turns bytes into an object
+    expect(Object.values(copy!.blob as object)).toEqual(Array.from(blob))
+  })
+
   it('reports a held item as not rewritten, and rewrites it once it has merged', async () => {
     const { a, itemId, blob, version, restoreFetches } = await heldItem()
     const other = await a.create('item-2', { title: 'other' })

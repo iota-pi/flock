@@ -97,6 +97,7 @@ export function buildStorageLayer(context: LayerContext, deps: StorageLayerDeps)
       // Only now, or a poll could find the item still held, and leave it until something else is due
       snapshotSchedule.markItemDirty(itemId, 0)
     },
+    isAwaitingSnapshot: itemId => itemSyncState.isAwaitingSnapshot(itemId),
     recoveryManager,
     hooks: domain.hooks,
     mergedTextFields: domain.mergedTextFields,
