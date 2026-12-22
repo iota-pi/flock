@@ -272,8 +272,8 @@ export class ItemSyncState {
   }
 
   /**
-   * Whether the local doc may lack what only the server's snapshot holds, such as a change too large
-   * for the log. Uploads are unconditional, so one now could lose that for good: the builder holds the
+   * Whether the local doc may lack what only the server's snapshot holds, such as a change
+   * whose log row is gone. Uploads are unconditional, so one now could lose that for good: the builder holds the
    * item's snapshot until the server's has merged, or a manifest shows that it has none. The item stays
    * dirty, and its log pushes carry on.
    */
@@ -415,7 +415,7 @@ export class ItemSyncState {
    *   pulls kept here.
    *
    * S1 is synchronous, so that `SnapshotBuilder` can run it in the same section as `Automerge.save`.
-   * The one exception has no log to wait for: a change too large for a row (`snapshotOnly`).
+   * The one exception has no log to wait for: an item whose rows the server refused (`snapshotOnly`).
    */
   isCovered(itemId: ItemId, doc: Automerge.Doc<unknown>): boolean {
     if (this.isSnapshotOnly(itemId)) return true
@@ -427,7 +427,7 @@ export class ItemSyncState {
   }
 
   /**
-   * Records that the log refused the item's changes or can't hold one of them, and queues the item
+   * Records that the server refused the item's changes in the log, and queues the item
    * for the snapshot that delivers them instead: a snapshot-only item is always dirty, and both flags
    * go in the same save. `SnapshotSchedule.markSnapshotOnly` also makes the snapshot due.
    */

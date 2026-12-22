@@ -1,10 +1,13 @@
-import { MAX_INCREMENTAL_MESSAGE_BYTES, type ItemId, type SyncLogMessage } from '@vault/shared'
+import { AES_GCM_TAG_BYTES, MAX_INCREMENTAL_MESSAGE_BYTES, type ItemId, type SyncLogMessage } from '@vault/shared'
 import type { KeyProvider } from '../keys/Keyring'
 import type { AutomergeDocStore } from './docStore'
 import type { ItemSyncState } from './ItemSyncState'
 import type { LogExchange } from './LogExchange'
+import type { OversizedItems } from './OversizedItems'
 import type { SnapshotSchedule } from './SnapshotSchedule'
 import type { SyncSessionState } from './SyncSessionState'
+import { areHeadsEqual } from './utils/automerge'
+import { compressChange } from './utils/compressChange'
 import { SYNC_BATCH_SIZES, SYNC_TIMEOUTS } from '../shared/syncConfig'
 import { checkAlive } from '../utils/abort'
 import { classifySyncError } from '../utils/errorClassifier'
@@ -30,6 +33,14 @@ interface PreparedPush {
   messages: SyncLogMessage[]
 }
 
+/** A change too large for a log row, found between these heads */
+interface TooLargeChange {
+  serverHeads: string[]
+  heads: string[]
+  /** Its size once compressed */
+  size: number
+}
+
 export interface LogPushResult {
   itemId: ItemId
   seq: number
@@ -44,11 +55,14 @@ export interface ChangeOutboxDeps {
     ItemSyncState,
     | 'getServerHeads' | 'setServerHeads' | 'isSnapshotOnly' | 'save' | 'requestSave' | 'hasUnsaved'
     | 'markPending' | 'clearPending' | 'recordPendingBlocked' | 'getPendingTick' | 'listPending'
+    | 'isAwaitingSnapshot'
   >
   /** Sends messages in one `pollLog` and handles the log it reads (see LogExchange) */
   exchange: LogExchange
-  /** Marks an item snapshot-only, with its snapshot due now, which delivers what the log can't */
+  /** Marks an item snapshot-only, with its snapshot due now, which delivers what the server refuses in the log */
   snapshotSchedule: Pick<SnapshotSchedule, 'markSnapshotOnly'>
+  /** Quarantines an item with a change too large for the log */
+  oversizedItems: Pick<OversizedItems, 'quarantine'>
   /**
    * Called once a mark is written, so the session pushes and the unsynced count updates
    */
@@ -93,6 +107,11 @@ function groupIntoRows(changes: Uint8Array[]): Uint8Array[] {
   return rows.map(concatenate)
 }
 
+/** The length of `size` bytes once encrypted, as base64 */
+function encryptedLength(size: number): number {
+  return Math.ceil((size + AES_GCM_TAG_BYTES) / 3) * 4
+}
+
 function messageChars(messages: SyncLogMessage[]): number {
   return messages.reduce((total, message) => total + message.encryptedMessage.cipher.length, 0)
 }
@@ -126,6 +145,9 @@ function packRequests(messages: SyncLogMessage[]): SyncLogMessage[][] {
  * A pending mark is a hint. A false one costs an empty check at push time.
  */
 export class ChangeOutbox {
+  /** Items with a change too large for a row, so that it isn't compressed again at every poll to find that out */
+  private readonly tooLarge = new Map<ItemId, TooLargeChange>()
+
   constructor(private readonly deps: ChangeOutboxDeps) {}
 
   private now(): number {
@@ -223,9 +245,9 @@ export class ChangeOutbox {
 
   /**
    * Sends the pushes, and if the server refuses the request itself, finds the items it refuses on
-   * their own and delivers those by snapshot, as it does a change too large for a row. Otherwise one
-   * such item would fail every push for good. Resending what an earlier request
-   * stored only repeats changes, which Automerge ignores. Returns whether a push read the log.
+   * their own and delivers those by snapshot. Otherwise one such item would fail every push for good.
+   * Resending what an earlier request stored only repeats changes, which Automerge ignores. Returns
+   * whether a push read the log.
    */
   private async sendSettingAsideRefused(prepared: PreparedPush[], signal: AbortSignal): Promise<boolean> {
     try {
@@ -258,7 +280,8 @@ export class ChangeOutbox {
 
     // Read before the changes, so a mark set after they're read survives the push
     const tick = state.getPendingTick(itemId)
-    const outgoing = await this.deps.docStore.readChangesSince(itemId, this.deps.itemSyncState.getServerHeads(itemId))
+    const serverHeads = state.getServerHeads(itemId)
+    const outgoing = await this.deps.docStore.readChangesSince(itemId, serverHeads)
     if (!outgoing) {
       // A doc that exists but won't load keeps its mark, and so do its unpushed changes
       if (await this.deps.docStore.hasDataInStorage(itemId)) {
@@ -279,18 +302,50 @@ export class ChangeOutbox {
       return null
     }
 
-    if (outgoing.changes.some(change => change.byteLength > MAX_INCREMENTAL_MESSAGE_BYTES)) {
-      log.warn(`A change to item ${itemId} is over the row limit; delivering it with a snapshot`)
-      this.deps.snapshotSchedule.markSnapshotOnly(itemId)
-      await state.recordPendingBlocked(itemId, 'snapshotOnly')
+    const { heads, isDeleted } = outgoing
+    const known = this.tooLarge.get(itemId)
+    if (known && areHeadsEqual(known.serverHeads, serverHeads) && areHeadsEqual(known.heads, heads)) {
+      await this.setAsideTooLarge(itemId, tick, known, isDeleted)
       return null
     }
+    const changes = await Promise.all(outgoing.changes.map(compressChange))
+    const size = changes.reduce((largest, change) => Math.max(largest, change.byteLength), 0)
+    if (size > MAX_INCREMENTAL_MESSAGE_BYTES) {
+      const tooLarge = { serverHeads, heads, size }
+      this.tooLarge.set(itemId, tooLarge)
+      await this.setAsideTooLarge(itemId, tick, tooLarge, isDeleted)
+      return null
+    }
+    this.tooLarge.delete(itemId)
 
-    const messages = await Promise.all(groupIntoRows(outgoing.changes).map(async row => ({
+    const messages = await Promise.all(groupIntoRows(changes).map(async row => ({
       itemId,
       encryptedMessage: await this.deps.keys.encryptBytes(row, itemId),
     })))
-    return { itemId, tick, heads: outgoing.heads, messages }
+    return { itemId, tick, heads, messages }
+  }
+
+  /**
+   * Quarantines an item with a change too large for a row, which leaves it too large for a snapshot too
+   * (`MAX_INCREMENTAL_MESSAGE_BYTES`), for the user to recreate it. It keeps its mark. If the
+   * quarantine can't be stored, the next push tries again.
+   */
+  private async setAsideTooLarge(
+    itemId: ItemId,
+    tick: number | undefined,
+    { heads, size }: TooLargeChange,
+    isDeleted: boolean,
+  ): Promise<void> {
+    if (isDeleted) {
+      // It couldn't be marked dirty
+      if (this.deps.session.isShutdown) return
+      // Its tombstone is all the server needs, so nothing is left to push once the item owes that
+      await this.recordAcknowledged([{ itemId, tick, heads, messages: [] }])
+      return
+    }
+    // Recreating it now would copy an item that may lack what the server's snapshot holds
+    if (this.deps.itemSyncState.isAwaitingSnapshot(itemId)) return
+    await this.deps.oversizedItems.quarantine(itemId, encryptedLength(size))
   }
 
   /**

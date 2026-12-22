@@ -3,6 +3,7 @@ import { SnapshotPusher } from './SnapshotPusher'
 import { SnapshotSchedule } from './SnapshotSchedule'
 import type { ItemSyncState } from './ItemSyncState'
 import type { ItemId, ManifestEntry } from '@vault/shared'
+import { OversizedItems } from './OversizedItems'
 import { RecoveryManager } from './RecoveryManager'
 import { ClientEventHub } from './SyncEventHub'
 import type { SnapshotBuilder } from './SnapshotBuilder'
@@ -21,6 +22,7 @@ class DirtyQueue {
   readonly flushPendingSave = vi.fn()
   readonly raiseBaseVersion = vi.fn()
   readonly confirmSnapshotOnly = vi.fn()
+  readonly isAwaitingSnapshot = vi.fn(() => false)
 
   markDirty(itemId: ItemId): void {
     this.lastTick += 1
@@ -132,6 +134,7 @@ function setUp({ items = ['item-1', 'item-2'], ...options }: {
     catchUp,
     runPollNow: poll,
   })
+  const recoveryManager = new RecoveryManager({ accountId: 'test-account', eventHub: new ClientEventHub() })
   parts.pusher = new SnapshotPusher({
     accountId: 'test-account',
     session,
@@ -141,7 +144,8 @@ function setUp({ items = ['item-1', 'item-2'], ...options }: {
     pushToLog: vi.fn().mockResolvedValue(undefined),
     storeDocs: vi.fn().mockResolvedValue(undefined),
     onSnapshotStored: details => parts.rewriter.onSnapshotStored(details),
-    recoveryManager: new RecoveryManager({ accountId: 'test-account', eventHub: new ClientEventHub() }),
+    recoveryManager,
+    oversizedItems: new OversizedItems({ recoveryManager, eventHub: new ClientEventHub() }),
     apiClient,
     eventHub: new ClientEventHub(),
     maxPayloadBytes: options.maxPayloadBytes,

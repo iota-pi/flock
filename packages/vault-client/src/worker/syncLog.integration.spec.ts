@@ -1,4 +1,5 @@
-import { FRESH_LOG_GAP_MS, MAX_INCREMENTAL_MESSAGE_BYTES, type ItemId } from '@vault/shared'
+import * as Automerge from '@automerge/automerge/slim'
+import { FRESH_LOG_GAP_MS, MAX_INCREMENTAL_MESSAGE_BYTES, MAX_ITEM_SIZE_BYTES, type ItemId } from '@vault/shared'
 import type { Keyring } from '../keys/Keyring'
 import * as manualRecoveryStoreModule from '../shared/manualRecoveryStore'
 import { SYNC_TIMEOUTS } from '../shared/syncConfig'
@@ -1201,13 +1202,11 @@ describe('sync log', () => {
     it('fetches the snapshot after a restart when the log restored the item but the fetch failed', async () => {
       const { a, itemId } = await editedSinceSnapshot()
       await a.uploadSnapshots()
-      // Only a snapshot delivers this change, so the log restores the item without it and nothing shows it's missing
+      // Only a snapshot holds this change, so the log restores the item without it and nothing shows it's missing
       const b = await startDevice('device-b')
       await b.poll()
-      const blob = randomBytes(MAX_INCREMENTAL_MESSAGE_BYTES + 1024)
-      await b.services.docStore.changeDocument(itemId, draft => { draft.blob = blob })
-      await b.services.changeOutbox.mark(itemId)
-      await b.sync()
+      const blob = randomBytes(1024)
+      await b.editInSnapshotOnly(itemId, { blob })
       await a.manifestSync()
       expect((await a.read(itemId))?.blob).toEqual(blob)
       await a.restart()
@@ -1341,28 +1340,115 @@ describe('sync log', () => {
     expect(await a.pending()).toEqual([])
   })
 
-  it('delivers a change too large for a row with a snapshot, writing no row', async () => {
-    const a = await startDevice('device-a')
-    const b = await startDevice('device-b')
-    const itemId = await a.create('item-1', { title: 'first' })
-    await a.sync()
-    await b.sync()
-    const rows = server.rows.length
+  describe('large changes', () => {
+    /** Text that deflates to about 60% of its length, as prose does */
+    function text(length: number): string {
+      return Array.from(randomBytes(length), byte => ' abcdefghijklmnopqrstuvwxyz,.-\n'[byte % 31]).join('')
+    }
 
-    await a.services.docStore.changeDocument(itemId, draft => {
-      draft.blob = randomBytes(MAX_INCREMENTAL_MESSAGE_BYTES + 1024)
+    /** Two devices in sync with one item, which A then gives a large change */
+    async function largeChange(changes: Record<string, unknown>) {
+      const a = await startDevice('device-a')
+      const b = await startDevice('device-b')
+      const itemId = await a.create('item-1', { title: 'first' })
+      await a.sync()
+      await b.sync()
+      await a.services.docStore.changeDocument(itemId, draft => { Object.assign(draft, changes) })
+      await a.services.changeOutbox.mark(itemId)
+      return { a, b, itemId }
+    }
+
+    it.each([
+      ['text over the limit until it\'s compressed', () => text(380_000)],
+      ['binary just under the limit', () => randomBytes(MAX_INCREMENTAL_MESSAGE_BYTES - 512)],
+    ])('delivers %s in a log row', async (_, value) => {
+      const large = value()
+      const { a, b, itemId } = await largeChange({ large })
+      const rows = server.rows.length
+
+      expect(await a.poll()).toBe('success')
+      expect(server.rows).toHaveLength(rows + 1)
+      expect(await a.pending()).toEqual([])
+      expect(await a.quarantined()).toEqual([])
+
+      expect(await b.poll()).toBe('success')
+      expect((await b.read(itemId))?.large).toEqual(large)
+      expect(await b.heads(itemId)).toEqual(await a.heads(itemId))
     })
-    await a.services.changeOutbox.mark(itemId)
-    a.services.snapshotSchedule.markItemDirty(itemId)
-    await a.poll()
-    await a.uploadSnapshots()
 
-    expect(server.rows).toHaveLength(rows)
-    await a.poll()
-    expect(await a.pending()).toEqual([])
+    // An upload is unconditional, so A's replaced the only copy when just B's snapshot held the change
+    it('keeps a large edit when its author never returns and another device uploads before a manifest sync', async () => {
+      const large = text(380_000)
+      const { a: author, b: other, itemId } = await largeChange({ large })
+      await author.sync()
+      await author.stop()
 
-    await b.manifestSync()
-    expect((await b.read(itemId))?.blob).toBeInstanceOf(Uint8Array)
+      await other.edit(itemId, { title: 'second' })
+      await other.sync()
+
+      expect(await other.read(itemId)).toMatchObject({ title: 'second', large })
+      server.expireLog()
+      const later = Date.now() + FRESH_LOG_GAP_MS
+      server.clock = () => later
+      const newcomer = await startDevice('device-c')
+      await newcomer.sync()
+      expect(await newcomer.read(itemId)).toMatchObject({ title: 'second', large })
+    })
+
+    describe.each([
+      ['text', () => text(500_000)],
+      ['binary', () => randomBytes(MAX_INCREMENTAL_MESSAGE_BYTES + 1)],
+    ])('%s too large for a row even compressed', (_, value) => {
+      it('quarantines the item as oversized, uploading nothing and not retrying it', async () => {
+        const { a, itemId } = await largeChange({ large: value() })
+        const rows = server.rows.length
+        const { version } = server.items.get(itemId)!
+        // As when an earlier edit still owes its snapshot
+        a.services.snapshotSchedule.markItemDirty(itemId, 0)
+
+        expect(await a.poll()).toBe('success')
+        await a.poll()
+
+        expect(server.rows).toHaveLength(rows)
+        expect(server.items.get(itemId)!.version).toBe(version)
+        expect((await a.services.recoveryManager.listRecoveryItems()).map(entry => entry.kind)).toEqual(['oversized'])
+        expect(a.services.itemSyncState.isDirty(itemId)).toBe(false)
+        expect(a.services.snapshotSchedule.isDue()).toBe(false)
+        // Its snapshot would have been too large too
+        const { cipher } = await keys.encryptBytes(Automerge.save((await a.readDoc(itemId))!), itemId)
+        expect(cipher.length).toBeGreaterThan(MAX_ITEM_SIZE_BYTES)
+      })
+    })
+
+    it('quarantines the item again when the user retries it', async () => {
+      const { a, itemId } = await largeChange({ large: text(500_000) })
+      await a.poll()
+
+      await a.services.itemRecoveryService.retryRecoveryItem(itemId)
+      await a.poll()
+
+      expect(await a.quarantined()).toEqual([itemId])
+      expect(a.services.snapshotSchedule.isDue()).toBe(false)
+    })
+
+    it('syncs again once the user shortens and recreates the item', async () => {
+      const { a, b, itemId } = await largeChange({ large: text(500_000) })
+      await a.poll()
+      await a.edit(itemId, { large: 'short' })
+
+      const newId = await a.services.itemRecoveryService.recreateOversizedItem(itemId)
+      await a.sync()
+
+      expect(await a.pending()).toEqual([])
+      expect(await a.quarantined()).toEqual([])
+      expect(server.items.get(itemId)!.deleted).toBe(true)
+      const { version } = server.items.get(itemId)!
+      await a.sync()
+      expect(server.items.get(itemId)!.version).toBe(version)
+      await b.manifestSync()
+      expect(await b.liveIds()).toEqual([newId])
+      expect(await b.read(newId)).toMatchObject({ title: 'first', large: 'short' })
+    })
   })
 
   // Its base version would otherwise say the device has what a crash would leave its doc without
@@ -1375,11 +1461,7 @@ describe('sync log', () => {
     const version = server.items.get(itemId)!.version
 
     const allowDocWrites = a.failDocWrites()
-    await a.services.docStore.changeDocument(itemId, draft => {
-      draft.blob = randomBytes(MAX_INCREMENTAL_MESSAGE_BYTES + 1024)
-    })
-    await a.services.changeOutbox.mark(itemId)
-    a.services.snapshotSchedule.markItemDirty(itemId)
+    await a.edit(itemId, { title: 'second' })
     await a.poll()
     await a.uploadSnapshots()
     expect(server.items.get(itemId)?.version).toBe(version)
@@ -1390,7 +1472,7 @@ describe('sync log', () => {
     await a.uploadSnapshots()
     expect(server.items.get(itemId)?.version).toBe(version + 1)
     await b.manifestSync()
-    expect((await b.read(itemId))?.blob).toBeInstanceOf(Uint8Array)
+    expect((await b.read(itemId))?.title).toBe('second')
   })
 
   describe('catching up', () => {

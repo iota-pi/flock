@@ -223,6 +223,17 @@ export class Device {
     await this.services.itemOperations.mutateItem(id, changes as Partial<VaultDoc>)
   }
 
+  /**
+   * Edits the item so that only its snapshot holds the change, with no log row, as builds before
+   * log rows were compressed delivered a change too large for one
+   */
+  async editInSnapshotOnly(id: ItemId, changes: Record<string, unknown>): Promise<void> {
+    await this.services.docStore.changeDocument(id, draft => { Object.assign(draft, changes) })
+    this.services.itemSyncState.setServerHeads(id, (await this.heads(id))!)
+    this.services.snapshotSchedule.markItemDirty(id, 0)
+    await this.uploadSnapshots()
+  }
+
   /** Changes account settings, which only reach the settings document if the domain syncs their keys */
   async changeSettings(changes: Record<string, unknown>): Promise<void> {
     await this.services.accountSettings.mutate(changes)

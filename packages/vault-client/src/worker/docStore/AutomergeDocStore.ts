@@ -481,20 +481,22 @@ export class AutomergeDocStore implements ItemLockCoordinator {
 
   /**
    * What the doc has after `serverHeads`, with the heads it was read at. Heads the doc lacks would
-   * return its whole history anyway, so they count as empty. Returns null when the doc can't be loaded.
+   * return its whole history anyway, so they count as empty. `isDeleted` says whether the doc is a
+   * tombstone. Returns null when the doc can't be loaded.
    */
   async readChangesSince(
     itemId: ItemId,
     serverHeads: string[],
-  ): Promise<{ changes: Uint8Array[]; heads: string[] } | null> {
+  ): Promise<{ changes: Uint8Array[]; heads: string[]; isDeleted: boolean } | null> {
     return this.withItemLock(itemId, async () => {
       const handle = await this.findHandleInternal(itemId)
       const doc = handle?.isReady() ? handle.doc() : undefined
       if (!doc) return null
       const heads = Automerge.getHeads(doc)
-      if (areHeadsEqual(heads, serverHeads)) return { changes: [], heads }
+      const isDeleted = (doc as Record<string, unknown>).deleted === true
+      if (areHeadsEqual(heads, serverHeads)) return { changes: [], heads, isDeleted }
       const since = Automerge.hasHeads(doc, serverHeads) ? serverHeads : []
-      return { changes: Automerge.getChangesSince(doc, since), heads }
+      return { changes: Automerge.getChangesSince(doc, since), heads, isDeleted }
     })
   }
 

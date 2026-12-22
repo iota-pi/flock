@@ -1143,7 +1143,10 @@ describe('AutomergeDocStore Unit Tests', () => {
 
       expect(read?.changes).toHaveLength(1)
       expect(read?.heads).toEqual(Automerge.getHeads(handle.doc()!))
+      expect(read?.isDeleted).toBe(false)
       expect((await docStore.readChangesSince(itemId, read!.heads))?.changes).toEqual([])
+      handle.change(d => { d.deleted = true })
+      expect((await docStore.readChangesSince(itemId, read!.heads))?.isDeleted).toBe(true)
     })
 
     it('reads the whole history for heads the doc lacks', async () => {

@@ -54,9 +54,12 @@ There's no write-ahead log. The doc is the only copy of a change, so nothing can
   - A mark clears only if its tick is still the one the push read before reading the changes, compared with the stored mark in one transaction.
   - If storage is full, the edit stands: the mark stays in memory, the user is told, and `StorageRecoveryService.retrySave` writes it later, along with the docs of every pending or dirty item. Those cover every edit that may be unsaved, since a mark clears only once its doc is stored.
   - A new mark keeps the old one's `createdAt`, so a stuck item's age shows however often it's edited. `blocked` records why a push skipped it.
-- **Push** (`ChangeOutbox.pushItems`) reads the changes under the item lock and splits them into rows of at most `MAX_INCREMENTAL_MESSAGE_BYTES`. **After the acknowledgement, the order matters:** store the doc, save the server heads and dirty flag together, then clear the mark. The push reads the doc in memory, so clearing the mark first could lose changes that never reached storage. If a step fails the mark stays, and the next push repeats the save. A resend is harmless, because Automerge ignores duplicates.
+- **Push** (`ChangeOutbox.pushItems`) reads the changes under the item lock, compresses the larger ones (`compressChange`) and splits them into rows of at most `MAX_INCREMENTAL_MESSAGE_BYTES`. A compressed change is part of Automerge's own format, so every build's `loadIncremental` reads it. **After the acknowledgement, the order matters:** store the doc, save the server heads and dirty flag together, then clear the mark. The push reads the doc in memory, so clearing the mark first could lose changes that never reached storage. If a step fails the mark stays, and the next push repeats the save. A resend is harmless, because Automerge ignores duplicates.
 - **One exchange at a time.** Exchanges run only in polls, so each reads from the cursor the last one left, and `LogExchange` needs no lock. An acknowledgement is recorded before the entries that came with it are applied, and even if the poll was aborted meanwhile, since the rows are stored by then. A session that is shutting down records nothing, because it can't mark the items dirty; its next start resends them.
-- **Changes the log can't carry** become `snapshotOnly`: a single change over the row limit, or an item the server still refuses on its own (400, 413 or 422), which would otherwise fail every push for good. The flag is saved with the dirty flag, and stays until a stored snapshot confirms it. Other devices get the change at their next manifest sync, or sooner if a later row depends on it. A snapshot over the item limit goes to `recreateOversizedItem`.
+- **A change too large for a row, even compressed,** quarantines its item as `oversized` (`OversizedItems`), for the user to recreate. The row limit is what the snapshot limit allows, so the item's snapshot would be too large as well. The snapshot build can't find that out itself: the item stays `deferred`, as its change never reaches the log, so `SnapshotPusher` takes it out of the queue. The mark stays.
+  - A deleted item needs only its tombstone, so its mark is cleared once the item owes that.
+  - An item awaiting the server's snapshot is quarantined only once that has merged (see "Held snapshots").
+- **An item the server refuses on its own** (400, 413 or 422), which would otherwise fail every push for good, becomes `snapshotOnly`. The flag is saved with the dirty flag, and stays until a stored snapshot confirms it. Other devices get the change at their next manifest sync, or sooner if a later row depends on it.
 
 ### Inbound: `SyncLogPuller`
 
@@ -149,7 +152,7 @@ Coming back to a tab polls now and resets backoff, unless one finished in the la
 
 Two rules (`ItemSyncState.isCovered`) keep every change in some snapshot, and make a snapshot that replaced another device's a superset of it again. That matters because a device that hydrates after the TTL has only snapshots to go on.
 
-- **S1. Log before snapshot.** `SnapshotBuilder` builds a snapshot only when the doc has nothing after its server heads, checked in the same synchronous section as `Automerge.save`. Otherwise it returns `deferred`, and the caller pushes and builds again. So every change in a snapshot is already in the log, except a change the log can't carry (`snapshotOnly`).
+- **S1. Log before snapshot.** `SnapshotBuilder` builds a snapshot only when the doc has nothing after its server heads, checked in the same synchronous section as `Automerge.save`. Otherwise it returns `deferred`, and the caller pushes and builds again. So every change in a snapshot is already in the log, except those of an item whose rows the server refused (`snapshotOnly`).
 - **S2. Backstop at manifest sync.** A device that holds a change must upload it if nobody else does. `ManifestSyncManager` marks an item dirty when its doc contains the server snapshot's heads and has others too. It checks:
   - snapshots newer than `baseVersion`. The dirty flag is set before the new base version is saved, so one save writes both: after a crash that kept only the version, nothing would look at the item until the grace period below ends;
   - items with pulled changes no snapshot has confirmed after a day (`pulledAt` in the sync record, `pulledChangesGrace`), which gives the author its chance first. A `pulledAt` later than now came from a clock that was ahead, and counts as past the day. Their server version equals `baseVersion`, so nothing else would look at them. `pulledAt` must be saved before the cursor passes the row, or a parked row is deleted.
@@ -180,7 +183,7 @@ OCC would be harmful. A blind relay can't resolve conflicts, so concurrent or of
 
 ### Held snapshots
 
-The log can restore an item without a change that only the server's snapshot holds: one too large for a row, or one whose row is gone. If the item's fetch then fails on its own (the server refuses it, or it won't decrypt), the poll goes on, and an upload would replace that snapshot with less. If no other device that has the change comes back, it's lost for good. S2 can't help, because nothing here shows that anything is missing.
+The log can restore an item without a change that only the server's snapshot holds: one whose row is gone, or one an older build delivered by snapshot alone because it was too large for a row. If the item's fetch then fails on its own (the server refuses it, or it won't decrypt), the poll goes on, and an upload would replace that snapshot with less. If no other device that has the change comes back, it's lost for good. S2 can't help, because nothing here shows that anything is missing.
 
 So an item whose local copy is being replaced or restored gets an `awaitingSnapshot` mark in its sync record, in the same write that resets its base version, before the copy goes. While it's set, `SnapshotBuilder` returns `held` and no snapshot of the item goes up.
 
@@ -280,7 +283,7 @@ An item whose hydration throws at `REPEATED_ERROR_LIMIT` (3) manifest syncs in a
 
 ### Oversized items (ID rotation, never in-place compaction)
 
-Snapshots are limited to 350 KB. A fresh `Automerge.init()` doc under the same ID would have disjoint heads, and any peer or snapshot with the old history would merge it back in. So `ItemOperations.recreateOversizedItem`:
+Snapshots are limited to 350 KB, and a log row to what encrypts to about the same. A fresh `Automerge.init()` doc under the same ID would have disjoint heads, and any peer or snapshot with the old history would merge it back in. So `ItemOperations.recreateOversizedItem`:
 1. Rejects the request if the content without history is over 300 KB, because the user has to reduce it.
 2. Creates and indexes a new doc under a new ID, then remaps group memberships to it.
 3. Only then soft-deletes the old item. If any step fails, the old item stays indexed and quarantined, so a retry is safe. If the source is already deleted, it finalises the previous recreation rather than creating another copy.
@@ -333,6 +336,7 @@ Items that can't be synced are quarantined in `manualRecoveryStore` and shown to
 - **The store is unsealed,** so `detail` (`ManualRecoveryDetail`) holds a fixed code plus at most a size or a stage. `quarantine` takes no error, because an error message can quote decrypted content; callers log it instead.
 - **What clears an entry.** A server-confirmed snapshot upload or an explicit user action clears any kind. `pullDecryption` also clears when an entry from another device applies, `missingChanges` when the item heals, and `snapshotDecryption` or `hydrationFailed` when the server copy merges.
 - **The inbound phases await the quarantines they record and clear,** so one that can't be written fails the poll and is tried again. Nothing that would stop the retry moves first: `ManifestHydrator` clears quarantines before recording base versions.
+- **`SnapshotPusher` and `ChangeOutbox` share `OversizedItems`,** so an item either finds too large is recorded and warned about once, until the user retries or recreates it.
 - **`SnapshotPusher` takes an item out of the queue only once its quarantine is stored.** If it can't be, the item stays dirty for the next poll, but the poll doesn't fail, so other items still upload. It clears the item by the tick it was built at, so an edit, retry or deletion made during the write stays queued.
 - **Reading the store returns every entry.** The engine takes an item that isn't listed as healthy, so a page of entries would have it sync quarantined items again.
 - A weaker quarantine never overwrites an `oversized` entry. Check `kind`, never reason text.

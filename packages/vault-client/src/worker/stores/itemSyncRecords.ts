@@ -49,7 +49,7 @@ export interface ItemSyncRecord {
   awaitingSnapshot?: number
   /** Set while the item owes the server a snapshot (see ItemSyncState.markDirty) */
   dirty?: true
-  /** Set while only a snapshot can deliver the item's changes, which the log refused or can't hold */
+  /** Set while only a snapshot can deliver the item's changes, which the server refused in the log */
   snapshotOnly?: true
   /**
    * When this device first pulled changes to the item that no snapshot has confirmed yet (rule S2 of

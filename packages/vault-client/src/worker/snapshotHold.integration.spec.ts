@@ -62,7 +62,7 @@ describe('holding a snapshot until the server\'s has merged', () => {
   }
 
   /**
-   * B, which never comes back, put a blob in the server's snapshot that the log can't carry. A hasn't
+   * B, which never comes back, put a blob in the server's snapshot that isn't in the log. A hasn't
    * merged it, has an edit of its own in the log, and owes the server a snapshot.
    */
   async function itemWithServerOnlyChange() {
@@ -71,9 +71,8 @@ describe('holding a snapshot until the server\'s has merged', () => {
     const itemId = await a.create('item-1', { title: 'first' })
     await a.sync()
     await b.poll()
-    const blob = randomBytes(MAX_INCREMENTAL_MESSAGE_BYTES + 1024)
-    await changeTooLargeForTheLog(b, itemId, 'blob', blob)
-    await b.sync()
+    const blob = randomBytes(1024)
+    await b.editInSnapshotOnly(itemId, { blob })
     await b.stop()
     await a.edit(itemId, { title: 'second' })
     await a.poll()
@@ -554,9 +553,8 @@ describe('holding a snapshot until the server\'s has merged', () => {
       const b = await startDevice('device-b')
       const itemId = await b.create('item-1', { title: 'first' })
       await b.poll()
-      const blob = randomBytes(MAX_INCREMENTAL_MESSAGE_BYTES + 1024)
-      await changeTooLargeForTheLog(b, itemId, 'blob', blob)
-      await b.sync()
+      const blob = randomBytes(1024)
+      await b.editInSnapshotOnly(itemId, { blob })
       await b.stop()
       const { version } = server.items.get(itemId)!
 

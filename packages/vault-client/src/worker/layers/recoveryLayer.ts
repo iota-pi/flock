@@ -11,7 +11,7 @@ export interface RecoveryLayerDeps extends
   Pick<
     StorageLayer,
     | 'indexStore' | 'itemSyncState' | 'repoManager' | 'docStore' | 'recoveryManager' | 'snapshotSchedule'
-    | 'itemOperations'
+    | 'oversizedItems' | 'itemOperations'
   >,
   Pick<InboundLayer, 'itemReconciler' | 'puller'>,
   Pick<OutboundLayer, 'changeOutbox'>,
@@ -29,7 +29,7 @@ export interface RecoveryLayer {
 export function buildRecoveryLayer(context: LayerContext, deps: RecoveryLayerDeps): RecoveryLayer {
   const { session, clientEventHub } = context
   const {
-    indexStore, itemSyncState, repoManager, docStore, recoveryManager, snapshotSchedule, itemOperations,
+    indexStore, itemSyncState, repoManager, docStore, recoveryManager, oversizedItems, snapshotSchedule, itemOperations,
     itemReconciler, puller, changeOutbox, snapshotPusher, orchestrator, manifestSyncManager,
   } = deps
 
@@ -48,7 +48,7 @@ export function buildRecoveryLayer(context: LayerContext, deps: RecoveryLayerDep
     docStore,
     recoveryManager,
     snapshotSchedule,
-    snapshotPusher,
+    oversizedItems,
     reconciler: itemReconciler,
     orchestrator,
     puller,

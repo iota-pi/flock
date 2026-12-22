@@ -7,7 +7,10 @@ import type { OutboundLayer } from './outboundLayer'
 import type { StorageLayer } from './storageLayer'
 
 export interface SnapshotLayerDeps extends
-  Pick<StorageLayer, 'docStore' | 'indexManager' | 'itemSyncState' | 'recoveryManager' | 'snapshotSchedule'>,
+  Pick<
+    StorageLayer,
+    'docStore' | 'indexManager' | 'itemSyncState' | 'recoveryManager' | 'oversizedItems' | 'snapshotSchedule'
+  >,
   Pick<InboundLayer, 'puller'>,
   Pick<OutboundLayer, 'changeOutbox'> {}
 
@@ -19,7 +22,9 @@ export interface SnapshotLayer {
 
 export function buildSnapshotLayer(context: LayerContext, deps: SnapshotLayerDeps): SnapshotLayer {
   const { accountId, session, clientEventHub, apiClient, keys, domain, signals } = context
-  const { docStore, indexManager, itemSyncState, recoveryManager, snapshotSchedule, puller, changeOutbox } = deps
+  const {
+    docStore, indexManager, itemSyncState, recoveryManager, oversizedItems, snapshotSchedule, puller, changeOutbox,
+  } = deps
 
   const snapshotRewriter = new SnapshotRewriter({
     accountId,
@@ -46,6 +51,7 @@ export function buildSnapshotLayer(context: LayerContext, deps: SnapshotLayerDep
     },
     eventHub: clientEventHub,
     recoveryManager,
+    oversizedItems,
     apiClient,
     runPollNow: () => signals.raise.pollNow(),
     hasPendingMarks: () => itemSyncState.listPending().length > 0,

@@ -24,8 +24,8 @@ export interface UnsyncedChanges {
 }
 
 /**
- * What holds up an item's changes: a change only a snapshot can deliver (`snapshotOnly`), a doc this
- * device can't load (`unloadable`), or nothing known (`unknown`)
+ * What holds up an item's changes: the server refused them in the log, so a snapshot delivers them
+ * (`snapshotOnly`), this device can't load the doc (`unloadable`), or nothing known (`unknown`)
  */
 export type StuckReason = 'snapshotOnly' | 'unloadable' | 'unknown'
 

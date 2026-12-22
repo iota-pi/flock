@@ -8,6 +8,7 @@ import { type ItemId, MAX_ITEM_SIZE_KB } from '@vault/shared'
 import { AuthError, SyncApiClient } from './SyncApiClient'
 import { VaultNotInitializedError } from '../keys/Keyring'
 import { RecoveryManager } from './RecoveryManager'
+import { OversizedItems } from './OversizedItems'
 import { getApiAuthToken, setApiAuthToken } from '../keys/runtime'
 import { createMemoryItemRecords, createMockKeyProvider, createMockVault, docLookupFromRepo, noLogCoverage, spyOnVaultTrpc } from './__test__/testUtils'
 import { spyOnExports } from '../../test/moduleMocks'
@@ -34,6 +35,7 @@ describe('SnapshotPusher', () => {
   let mockOnSnapshotStored: any
   let mockApiClient: any
   let mockRecoveryManager: any
+  let oversizedItems: OversizedItems
   let mockEventHub: any
 
   /** Expects the stored snapshot to have cleared the item at its tick and raised its base version */
@@ -59,6 +61,7 @@ describe('SnapshotPusher', () => {
       clearDirty: vi.fn().mockReturnValue(true),
       raiseBaseVersion: vi.fn(),
       flushPendingSave: vi.fn(),
+      isAwaitingSnapshot: vi.fn().mockReturnValue(false),
     }
 
     mockBuilder = {
@@ -95,6 +98,7 @@ describe('SnapshotPusher', () => {
     }
 
     mockSession = new SyncSessionState()
+    oversizedItems = new OversizedItems({ recoveryManager: mockRecoveryManager, eventHub: mockEventHub })
     pusher = new SnapshotPusher({
       accountId: 'test-acc',
       session: mockSession,
@@ -108,6 +112,7 @@ describe('SnapshotPusher', () => {
       onSnapshotStored: mockOnSnapshotStored,
       apiClient: mockApiClient,
       recoveryManager: mockRecoveryManager,
+      oversizedItems,
       eventHub: mockEventHub,
       maxPayloadBytes: 1000,
     })
@@ -242,7 +247,7 @@ describe('SnapshotPusher', () => {
     expect(mockRecoveryManager.quarantine).toHaveBeenCalledTimes(1)
     expect(mockEventHub.emit).toHaveBeenCalledTimes(1)
 
-    pusher.clearOversized('item-1' as ItemId)
+    oversizedItems.clear('item-1' as ItemId)
     await push()
     expect(mockRecoveryManager.quarantine).toHaveBeenCalledTimes(2)
   })
@@ -265,6 +270,39 @@ describe('SnapshotPusher', () => {
     await push()
 
     expect(mockRecoveryManager.quarantine).toHaveBeenCalledWith('item-1', 'oversized', expect.anything())
+  })
+
+  describe('an item whose push leaves changes the log lacks', () => {
+    beforeEach(() => {
+      vi.spyOn(console, 'error').mockImplementation(() => {})
+      mockBuilder.build.mockResolvedValue({ type: 'deferred' })
+    })
+
+    it('retries it at the next poll', async () => {
+      await push()
+
+      expect(mockTracker.retryNextPoll).toHaveBeenCalled()
+      expect(mockTracker.clearDirty).not.toHaveBeenCalled()
+    })
+
+    // It would otherwise be deferred at every poll, and make every dirty item due with it
+    it('takes it out of the queue if the push quarantined it as oversized', async () => {
+      mockPushToLog.mockImplementation(() => oversizedItems.quarantine('item-1' as ItemId, 400 * 1024))
+
+      await push()
+
+      expect(mockTracker.clearDirty).toHaveBeenCalledExactlyOnceWith('item-1', 1)
+      expect(mockTracker.retryNextPoll).not.toHaveBeenCalled()
+    })
+
+    it('keeps it dirty without a retry while it waits for the server\'s snapshot', async () => {
+      mockTracker.isAwaitingSnapshot.mockReturnValue(true)
+
+      await push()
+
+      expect(mockTracker.clearDirty).not.toHaveBeenCalled()
+      expect(mockTracker.retryNextPoll).not.toHaveBeenCalled()
+    })
   })
 
   it('uploads a deleted item without a payload', async () => {
@@ -309,7 +347,7 @@ describe('SnapshotPusher', () => {
       expectStored('item-1', 1, 2)
       expect(mockRecoveryManager.resolveQuarantines).toHaveBeenCalledWith(['item-1'], expect.any(Function))
       expect(mockOnSnapshotStored).toHaveBeenCalledWith(expect.objectContaining({ itemId: 'item-1', heads: undefined }))
-      expect(pusher['oversizedItems'].has('item-1' as ItemId)).toBe(false)
+      expect(oversizedItems.has('item-1' as ItemId)).toBe(false)
     })
 
     it('batches a tombstone alongside normal snapshots and confirms each, with heads only for the normal one', async () => {
@@ -538,6 +576,7 @@ describe('SnapshotPusher', () => {
         onSnapshotStored: mockOnSnapshotStored,
         apiClient: mockApiClient,
         recoveryManager: mockRecoveryManager,
+        oversizedItems,
         eventHub: mockEventHub,
         maxPayloadBytes: 10_000,
       })
@@ -624,6 +663,7 @@ describe('SnapshotPusher', () => {
     /** Replaces `tracker` and `pusher` with a real tracker wired to a pusher, as the context wires them */
     function createPusher(options: { maxPayloadBytes?: number } = {}): void {
       session = new SyncSessionState()
+      oversizedItems = new OversizedItems({ recoveryManager: mockRecoveryManager, eventHub: mockEventHub })
       state = new ItemSyncState({ db: records.db, session })
       tracker = new SnapshotSchedule({ state, session })
       pusher = new SnapshotPusher({
@@ -638,6 +678,7 @@ describe('SnapshotPusher', () => {
         storeDocs: mockStoreDocs,
         onSnapshotStored: mockOnSnapshotStored,
         recoveryManager: mockRecoveryManager,
+        oversizedItems,
         apiClient: new SyncApiClient(),
         eventHub: mockEventHub,
         maxPayloadBytes: options.maxPayloadBytes,
@@ -944,7 +985,7 @@ describe('SnapshotPusher', () => {
         expect(mockPutSnapshots.mock.calls[1][0].snapshots).toHaveLength(1)
       })
 
-      it('skips a single snapshot if it exceeds maxPayloadBytes', async () => {
+      it('skips a single snapshot if it is too large to sync', async () => {
         createPusher({ maxPayloadBytes: 10 })
 
         mockPutSnapshots.mockResolvedValue({
@@ -1194,7 +1235,7 @@ describe('SnapshotPusher', () => {
         await uploadNow()
 
         // First attempt logs error and upserts manual recovery
-        const firstErrorCallCount = consoleErrorSpy.mock.calls.filter(c => String(c[0]).includes('exceeds maxPayloadBytes')).length
+        const firstErrorCallCount = consoleErrorSpy.mock.calls.filter(c => String(c[0]).includes('is too large to sync')).length
         expect(firstErrorCallCount).toBe(1)
         expect(mockUpsertManualRecoveryEntry).toHaveBeenCalledTimes(1)
 
@@ -1203,7 +1244,7 @@ describe('SnapshotPusher', () => {
         await uploadNow()
 
         // Should NOT log error again or re-upsert manual recovery
-        const secondErrorCallCount = consoleErrorSpy.mock.calls.filter(c => String(c[0]).includes('exceeds maxPayloadBytes')).length
+        const secondErrorCallCount = consoleErrorSpy.mock.calls.filter(c => String(c[0]).includes('is too large to sync')).length
         expect(secondErrorCallCount).toBe(1)
         expect(mockUpsertManualRecoveryEntry).toHaveBeenCalledTimes(1)
 
@@ -1264,7 +1305,7 @@ describe('SnapshotPusher', () => {
         await uploadNow()
 
         expect(mockPutSnapshots).not.toHaveBeenCalled()
-        expect(pusher['oversizedItems'].has('item-1' as ItemId)).toBe(true)
+        expect(oversizedItems.has('item-1' as ItemId)).toBe(true)
 
         // Step 2: Compaction occurs -> encrypted payload is now small (< 200 bytes)
         vi.mocked(encryptBytes).mockResolvedValueOnce({
@@ -1280,7 +1321,7 @@ describe('SnapshotPusher', () => {
         // Now successfully pushed and cleared from oversizedItems
         expect(mockPutSnapshots).toHaveBeenCalledTimes(1)
         expect(mockPutSnapshots.mock.calls[0][0].snapshots[0].itemId).toBe('item-1')
-        expect(pusher['oversizedItems'].has('item-1' as ItemId)).toBe(false)
+        expect(oversizedItems.has('item-1' as ItemId)).toBe(false)
         expect(state.listDirty()).not.toContain('item-1' as ItemId)
       })
     })
@@ -1362,7 +1403,7 @@ describe('SnapshotPusher', () => {
       vi.spyOn(console, 'error').mockImplementation(() => {})
       createPusher({ maxPayloadBytes: 10 })
       mockUpsertManualRecoveryEntry.mockImplementationOnce(async () => {
-        pusher.clearOversized(itemId)
+        oversizedItems.clear(itemId)
         tracker.markItemDirty(itemId, 0)
         return { entry: { id: itemId }, changed: true }
       })

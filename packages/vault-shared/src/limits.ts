@@ -19,14 +19,14 @@ export const MAX_ITEM_CONTENT_KB = 300
 export const MAX_ITEM_CONTENT_BYTES = MAX_ITEM_CONTENT_KB * 1024
 
 /**
- * Maximum size in bytes for a single incremental sync message. Encryption and base64 encoding
- * add roughly 37% overhead, so this keeps stored messages well under DynamoDB's 400 KB item limit.
- * Larger messages fall back to snapshot sync.
+ * Maximum size in bytes of a log row before it's encrypted (262.5 KiB): what base64 makes as long as the
+ * largest snapshot, which keeps a row under DynamoDB's 400 KB item limit. So a compressed change too
+ * large for a row leaves its item too large for a snapshot as well.
  */
-export const MAX_INCREMENTAL_MESSAGE_BYTES = 256 * 1024
+export const MAX_INCREMENTAL_MESSAGE_BYTES = MAX_ITEM_SIZE_BYTES / 4 * 3
 
 /** The bytes AES-GCM adds to what it encrypts (its authentication tag) */
-const AES_GCM_TAG_BYTES = 16
+export const AES_GCM_TAG_BYTES = 16
 
 /**
  * The longest log row ciphertext the server accepts, in base64 characters: a full

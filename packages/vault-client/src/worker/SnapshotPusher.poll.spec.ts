@@ -3,6 +3,7 @@ import { SnapshotPusher, type SnapshotPusherOptions } from './SnapshotPusher'
 import { SnapshotSchedule } from './SnapshotSchedule'
 import { SyncSessionState } from './SyncSessionState'
 import { ItemSyncState } from './ItemSyncState'
+import { OversizedItems } from './OversizedItems'
 import { RecoveryManager } from './RecoveryManager'
 import { passthroughCodec, type DocCodec } from './domain'
 import { SnapshotBuilder } from './SnapshotBuilder'
@@ -63,7 +64,7 @@ function abortPoll(target: Snapshots): void {
 
 type ItemRecordsDb = ReturnType<typeof createMemoryItemRecords>['db']
 
-type PusherContext = Omit<SnapshotPusherOptions, 'session' | 'schedule' | 'state' | 'builder' | 'runPollNow'> & {
+type PusherContext = Omit<SnapshotPusherOptions, 'session' | 'schedule' | 'state' | 'oversizedItems' | 'builder' | 'runPollNow'> & {
   repo: Repo
   keys: KeyProvider
   codec?: DocCodec
@@ -90,6 +91,7 @@ function createSnapshots(
       session,
       schedule,
       state,
+      oversizedItems: new OversizedItems(deps),
       builder: new SnapshotBuilder(docLookupFromRepo(repo), keys, codec, noLogCoverage),
       runPollNow: () => runPollNow(created),
     }),
