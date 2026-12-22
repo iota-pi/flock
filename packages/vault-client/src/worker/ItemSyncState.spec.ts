@@ -584,6 +584,31 @@ describe('ItemSyncState', () => {
       expect(state.isAwaitingSnapshot(ITEM_1)).toBe(false)
     })
 
+    it('end in the same write as the dirty flag when this device\'s snapshot is to replace the server\'s', async () => {
+      const state = await awaiting()
+      const update = vi.spyOn(db, 'update')
+
+      await state.replaceServerSnapshot(ITEM_1)
+
+      expect(update).toHaveBeenCalledTimes(1)
+      expect(state.isAwaitingSnapshot(ITEM_1)).toBe(false)
+      expect(state.isDirty(ITEM_1)).toBe(true)
+      const stored = await storedRecord(ITEM_1)
+      expect(stored).toMatchObject({ dirty: true })
+      expect(stored).not.toHaveProperty('awaitingSnapshot')
+    })
+
+    it('reject a replacement that can\'t be stored, such as after shutdown', async () => {
+      const state = await awaiting()
+      vi.spyOn(db, 'update').mockRejectedValueOnce(new Error('quota'))
+
+      await expect(state.replaceServerSnapshot(ITEM_1)).rejects.toThrow('quota')
+      expect(state.isAwaitingSnapshot(ITEM_1)).toBe(true)
+
+      await state.shutdown()
+      await expect(state.replaceServerSnapshot(ITEM_1)).rejects.toThrow('shut down')
+    })
+
     it('keep a mark a newer session has set since', async () => {
       const frozen = await awaiting()
       const newer = createState()

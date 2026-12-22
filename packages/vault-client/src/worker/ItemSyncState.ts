@@ -24,7 +24,8 @@ const log = createLogger('ItemSyncState')
 /**
  * A field of an item's sync record, which a save writes only if this tab changed it. The pending and
  * awaiting marks aren't: they're written at once (`markPending`, `resetBaseVersion`, `awaitSnapshots`),
- * and a save clears only the awaiting marks it's given (`recordMerged`, `stopAwaitingSnapshots`).
+ * and a save clears only the awaiting marks it's given (`recordMerged`, `stopAwaitingSnapshots`,
+ * `replaceServerSnapshot`).
  */
 type ItemSyncField = Exclude<keyof ItemSyncRecord, 'itemId' | 'pending' | 'awaitingSnapshot'>
 
@@ -273,8 +274,8 @@ export class ItemSyncState {
   /**
    * Whether the local doc may lack what only the server's snapshot holds, such as a change
    * whose log row is gone. Uploads are unconditional, so one now could lose that for good: the builder holds the
-   * item's snapshot until the server's has merged, or a manifest shows that it has none. The item stays
-   * dirty, and its log pushes carry on.
+   * item's snapshot until the server's has merged, a manifest shows that it has none, or the user chooses
+   * to replace it. The item stays dirty, and its log pushes carry on.
    */
   isAwaitingSnapshot(itemId: ItemId): boolean {
     return this.items.get(itemId)?.awaitingSnapshot !== undefined
@@ -294,6 +295,17 @@ export class ItemSyncState {
   async stopAwaitingSnapshots(itemIds: ItemId[]): Promise<void> {
     const ticks = this.awaitingTicks(itemIds)
     if (ticks.size > 0) await this.persist(ticks)
+  }
+
+  /**
+   * Marks the item dirty and stops it waiting for the server's snapshot, because the user chose to replace
+   * that one with this device's. One transaction writes both, so a crash can't end the wait with no upload
+   * owed. Throws if it can't be stored, and the item then goes on waiting.
+   */
+  async replaceServerSnapshot(itemId: ItemId): Promise<void> {
+    if (this.stopped) throw new Error('Item sync state is shut down')
+    this.markDirty(itemId)
+    await this.save(this.awaitingTicks([itemId]))
   }
 
   /** The ticks of the items' awaiting marks, for those that have one */
