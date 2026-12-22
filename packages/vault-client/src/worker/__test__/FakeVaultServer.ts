@@ -142,11 +142,7 @@ export class FakeVaultServer implements VaultServerBackend {
       if (conflict) conflicts.push(conflict)
       else results.push({ itemId: snapshot.itemId, version: this.write(snapshot) })
     }
-    const total = input.snapshots.length
     return {
-      success: results.length + conflicts.length === total,
-      persisted: results.length,
-      total,
       results,
       ...(conflicts.length > 0 ? { conflicts } : {}),
     }

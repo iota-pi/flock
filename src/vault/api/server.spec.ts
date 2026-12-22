@@ -62,6 +62,24 @@ describe('createServer error reporting', () => {
     }
   })
 
+  // Its snapshot has no `baseVersion`, which on its own would be a validation error
+  it('turns a build from before base versions were required away as outdated', async () => {
+    const server = await createTestServer(true)
+    try {
+      const response = await server.inject({
+        method: 'POST',
+        url: '/trpc/items.putSnapshots',
+        headers: { 'content-type': 'application/json', [PROTOCOL_VERSION_HEADER]: '6' },
+        payload: { account: 'test-account', snapshots: [{ itemId: 'item-1', snapshot: { iv: 'iv', cipher: 'cipher' } }] },
+      })
+
+      expect(response.statusCode).toBe(412)
+      expect(response.json().error.message).toBe('CLIENT_OUTDATED')
+    } finally {
+      await server.close()
+    }
+  })
+
   // CLIENT_OUTDATED isn't reported, so nothing else would show a minimum that turns away current builds
   it('never turns away the current build', () => {
     expect(MIN_PROTOCOL_VERSION).toBeLessThanOrEqual(VAULT_PROTOCOL_VERSION)

@@ -1,7 +1,7 @@
 import { itemsRouter } from './items'
 import { hashSessionToken, SESSION_EXPIRY_MS } from '../../sessions'
 import { DEFAULT_ACCOUNT_QUOTAS } from '../../quotas'
-import { QUOTA_EXCEEDED_MESSAGE, type ItemId } from '@vault/shared'
+import { CLIENT_OUTDATED_MESSAGE, QUOTA_EXCEEDED_MESSAGE, type ItemId } from '@vault/shared'
 
 function createContext(overrides?: { authToken?: string, sessionValid?: boolean, storageBytes?: number }) {
   const sessionValid = overrides?.sessionValid ?? true
@@ -39,6 +39,7 @@ describe('itemsRouter.putSnapshots', () => {
         {
           itemId: 'item-1',
           type: 'todo',
+          baseVersion: 0,
           snapshot: {
             iv: 'iv-1',
             cipher: 'cipher-1',
@@ -47,6 +48,7 @@ describe('itemsRouter.putSnapshots', () => {
         {
           itemId: 'item-2',
           type: 'todo',
+          baseVersion: 0,
           snapshot: {
             iv: 'iv-2',
             cipher: 'cipher-2',
@@ -58,9 +60,6 @@ describe('itemsRouter.putSnapshots', () => {
     const result = await caller.putSnapshots(input)
 
     expect(result).toEqual({
-      success: true,
-      persisted: 2,
-      total: 2,
       results: [
         { itemId: 'item-1', version: 1 },
         { itemId: 'item-2', version: 1 },
@@ -70,7 +69,7 @@ describe('itemsRouter.putSnapshots', () => {
     expect(ctx.vault.set).toHaveBeenCalledTimes(2)
   })
 
-  it('returns success: false when one snapshot write fails', async () => {
+  it('leaves a snapshot whose write fails out of the results', async () => {
     const ctx = createContext()
     ;(ctx.vault.set as any)
       .mockResolvedValueOnce({ version: 1 })
@@ -83,11 +82,13 @@ describe('itemsRouter.putSnapshots', () => {
         {
           itemId: 'item-1',
           type: 'todo',
+          baseVersion: 0,
           snapshot: { iv: 'iv-1', cipher: 'cipher-1' },
         },
         {
           itemId: 'item-2',
           type: 'todo',
+          baseVersion: 0,
           snapshot: { iv: 'iv-2', cipher: 'cipher-2' },
         },
       ],
@@ -96,16 +97,13 @@ describe('itemsRouter.putSnapshots', () => {
     const result = await caller.putSnapshots(input)
 
     expect(result).toEqual({
-      success: false,
-      persisted: 1,
-      total: 2,
       results: [
         { itemId: 'item-1', version: 1 },
       ],
     })
   })
 
-  it('returns success: false and persisted: 0 when all snapshot writes fail', async () => {
+  it('returns no results when all snapshot writes fail', async () => {
     const ctx = createContext()
     ;(ctx.vault.set as any).mockRejectedValue(new Error('All writes fail'))
     const caller = itemsRouter.createCaller(ctx as any)
@@ -116,6 +114,7 @@ describe('itemsRouter.putSnapshots', () => {
         {
           itemId: 'item-1',
           type: 'todo',
+          baseVersion: 0,
           snapshot: { iv: 'iv-1', cipher: 'cipher-1' },
         },
       ],
@@ -124,9 +123,6 @@ describe('itemsRouter.putSnapshots', () => {
     const result = await caller.putSnapshots(input)
 
     expect(result).toEqual({
-      success: false,
-      persisted: 0,
-      total: 1,
       results: [],
     })
     expect(ctx.vault.updateAccountData).not.toHaveBeenCalled()
@@ -241,10 +237,41 @@ describe('itemsRouter.fetchSnapshotsByIds', () => {
   })
 })
 
+describe('itemsRouter.putSnapshots base versions', () => {
+  const unversioned = { itemId: 'item-1' as ItemId, snapshot: { iv: 'iv', cipher: 'cipher' } }
+
+  it('rejects a live snapshot without one, and stores nothing', async () => {
+    const ctx = createContext()
+    const caller = itemsRouter.createCaller(ctx as any)
+
+    await expect(caller.putSnapshots({ account: 'acct-1', snapshots: [unversioned] }))
+      .rejects.toMatchObject({ code: 'BAD_REQUEST' })
+    expect(ctx.vault.set).not.toHaveBeenCalled()
+  })
+
+  it('needs none for a delete', async () => {
+    const caller = itemsRouter.createCaller(createContext() as any)
+
+    await expect(caller.putSnapshots({ account: 'acct-1', snapshots: [{ ...unversioned, deleted: true }] }))
+      .resolves.toMatchObject({ results: [{ itemId: 'item-1' }] })
+  })
+
+  // A validation error would make it quarantine the item rather than update
+  it('tells a build from before they were required to update, not that its request is invalid', async () => {
+    const ctx = createContext()
+    const caller = itemsRouter.createCaller({ ...ctx, protocolVersion: 6, minProtocolVersion: 7 } as any)
+
+    await expect(caller.putSnapshots({ account: 'acct-1', snapshots: [unversioned] }))
+      .rejects.toMatchObject({ code: 'PRECONDITION_FAILED', message: CLIENT_OUTDATED_MESSAGE })
+    expect(ctx.vault.set).not.toHaveBeenCalled()
+  })
+})
+
 describe('itemsRouter.putSnapshots storage quota', () => {
   const snapshots = [{
     itemId: 'item-1' as ItemId,
     snapshot: { iv: 'iv', cipher: 'cipher' },
+    baseVersion: 0,
   }]
 
   it('answers TOO_MANY_REQUESTS with QUOTA_EXCEEDED for an account at its quota', async () => {
@@ -262,6 +289,6 @@ describe('itemsRouter.putSnapshots storage quota', () => {
     const ctx = createContext({ storageBytes: DEFAULT_ACCOUNT_QUOTAS.storageBytes - 1 })
     const caller = itemsRouter.createCaller(ctx as any)
 
-    await expect(caller.putSnapshots({ account: 'acct-1', snapshots })).resolves.toMatchObject({ success: true })
+    await expect(caller.putSnapshots({ account: 'acct-1', snapshots })).resolves.toMatchObject({ results: [{ itemId: 'item-1' }] })
   })
 })

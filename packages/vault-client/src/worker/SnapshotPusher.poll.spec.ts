@@ -112,16 +112,14 @@ async function shutDown(target: Snapshots, options?: { clearLocalData?: boolean 
 
 /**
  * The server always lists the stored items in `results`. A mocked response that leaves them out stores
- * the whole batch when it persisted every item and nothing otherwise.
+ * the whole batch.
  */
 async function withSnapshotResults(input: any, response: any) {
   const resolved = await response
   if (!resolved || resolved.results) {
     return resolved
   }
-  const results = resolved.persisted === input.snapshots.length
-    ? input.snapshots.map((s: any) => ({ itemId: s.itemId, version: 1 }))
-    : []
+  const results = input.snapshots.map((s: any) => ({ itemId: s.itemId, version: 1 }))
   return { ...resolved, results }
 }
 
@@ -223,7 +221,7 @@ describe('SnapshotPusher in a poll', () => {
   })
 
   it('uploads at a poll once the debounce has passed, and not before', async () => {
-    mockPutSnapshots.mockResolvedValue({ success: true, persisted: 1 })
+    mockPutSnapshots.mockResolvedValue({})
     snapshots.schedule.markItemDirty('item-1' as ItemId)
 
     await poll(snapshots)
@@ -235,7 +233,7 @@ describe('SnapshotPusher in a poll', () => {
   })
 
   it('flushes by running a poll with every snapshot due now', async () => {
-    mockPutSnapshots.mockResolvedValue({ success: true, persisted: 1 })
+    mockPutSnapshots.mockResolvedValue({})
     snapshots.schedule.markItemDirty('item-1' as ItemId)
 
     await snapshots.pusher.flushPendingSnapshots()
@@ -323,11 +321,7 @@ describe('SnapshotPusher in a poll', () => {
     })
 
     it('pushes items an earlier session left un-snapshotted', async () => {
-      mockPutSnapshots.mockResolvedValue({
-        success: true,
-        persisted: 1,
-        total: 1,
-      })
+      mockPutSnapshots.mockResolvedValue({})
       records.records.set('item-from-earlier' as ItemId, { itemId: 'item-from-earlier' as ItemId, dirty: true })
 
       await fresh.load()

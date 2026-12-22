@@ -164,7 +164,7 @@ Two rules (`ItemSyncState.isCovered`) keep every change in some snapshot, and ma
   - snapshots newer than `baseVersion`. The dirty flag is set before the new base version is saved, so one save writes both: after a crash that kept only the version, nothing would look at the item until the grace period below ends;
   - items with pulled changes no snapshot has confirmed after a day (`pulledAt` in the sync record, `pulledChangesGrace`), which gives the author its chance first. A `pulledAt` later than now came from a clock that was ahead, and counts as past the day. Their server version equals `baseVersion`, so nothing else would look at them. `pulledAt` must be saved before the cursor passes the row, or a parked row is deleted.
 
-**Why a stale snapshot can't stay stale.** The server refuses such an upload from a build that sends base versions, so this takes an older one. Say A and B upload snapshots that each lack the other's change, and B's, from an older build, wins. A's base version is now behind, so its next manifest sync looks at the item, finds changes B's snapshot lacks and uploads. If A never comes back, another device that pulled its change uploads once the grace period is over. So the server's snapshot can lack a change for up to an hour, or a day if A never returns. Only a device that hydrates without reading the log is affected, and a new or long-away device reads the whole retained log. If A never returns and every device that pulled the change stops syncing within the day, the log row is its only copy on the server, and it goes when the row expires.
+**Why a stale snapshot can't stay stale.** The server refuses such an upload since protocol 7, so this covers those from before it. Say A and B uploaded snapshots that each lack the other's change, and B's, from an older build, won. A's base version is now behind, so its next manifest sync looks at the item, finds changes B's snapshot lacks and uploads. If A never comes back, another device that pulled its change uploads once the grace period is over. So the server's snapshot can lack a change for up to an hour, or a day if A never returns. Only a device that hydrates without reading the log is affected, and a new or long-away device reads the whole retained log. If A never returns and every device that pulled the change stops syncing within the day, the log row is its only copy on the server, and it goes when the row expires.
 
 Don't add a recheck by the later writer: an earlier one needed a store, a log-head read on every upload and a step on every pulled page, and S2 heals the same race.
 
@@ -180,15 +180,15 @@ Don't add a recheck by the later writer: an earlier one needed a store, a log-he
 
 ### Version-checked uploads
 
-The server refuses a live snapshot that would replace a newer one than its device has merged. The server still never merges: it only compares versions, and the device does the rest. Each live snapshot in `putSnapshots` carries a `baseVersion`, the server version the device has merged (0 for none), which `SnapshotBuilder` reads in the same synchronous step as the doc's save, so it describes exactly what's uploaded.
+The server refuses a live snapshot that would replace a newer one than its device has merged. The server still never merges: it only compares versions, and the device does the rest. Each live snapshot in `putSnapshots` must carry a `baseVersion`, the server version the device has merged (0 for none), which `SnapshotBuilder` reads in the same synchronous step as the doc's save, so it describes exactly what's uploaded.
 
 What the server does:
 
 - **The write succeeds only if the stored version is no newer,** or the row has none.
-- **A refused snapshot is listed in `conflicts`,** with the stored `version` and encrypted `heads` as the manifest gives them. The field is left out when there are none, as an older server always does.
-- **A conflict isn't a failure.** The rest of the batch is written, `success` is false only if some write failed, and nothing is added to the storage used. The item is in neither `results` nor `persisted`.
+- **A refused snapshot is listed in `conflicts`,** with the stored `version` and encrypted `heads` as the manifest gives them. The field is left out when there are none.
+- **A conflict isn't a failure.** The rest of the batch is written, and nothing is added to the storage used. A snapshot in neither `results` nor `conflicts` is one whose write failed.
 - **Deletes are never checked,** and a tombstone still takes a late snapshot as it always has: the item stays deleted, its version goes up, and that isn't a conflict.
-- **Without a `baseVersion`, nothing is checked,** so an older client still replaces whatever is there (last write wins). That's why S1 and S2 are still needed. For those uploads, S2 has the replaced snapshot's author upload again, and hydration merges rather than replaces, so a stale snapshot never takes anything from a local doc.
+- **A live snapshot without a `baseVersion` is rejected** since protocol 7. A build that doesn't send one is told to update first (`CLIENT_OUTDATED`), because the protocol check comes before the input is read. So no build can replace a newer snapshot it hasn't merged. S1 and S2 stay: S2 also covers pulled changes that no snapshot has confirmed, and snapshots replaced before protocol 7. Hydration merges rather than replaces, so a stale snapshot never takes anything from a local doc.
 
 What the client does with a conflict (`SnapshotConflicts`):
 

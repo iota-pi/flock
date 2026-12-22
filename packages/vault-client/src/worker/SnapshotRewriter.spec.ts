@@ -85,8 +85,6 @@ function setUp({ items = ['item-1', 'item-2'], ...options }: {
   const store = (input: { snapshots: Array<{ itemId: ItemId; heads?: ManifestEntry['heads'] }> }) => {
     for (const { itemId, heads } of input.snapshots) stored.set(itemId, { version: 2, heads })
     return {
-      success: true,
-      persisted: input.snapshots.length,
       results: input.snapshots.map(({ itemId }) => ({ itemId, version: 2 })),
     }
   }

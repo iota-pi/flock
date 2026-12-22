@@ -70,7 +70,6 @@ Paths starting `worker/`, `keys/` or `shared/` are in `packages/vault-client/src
 | Taking an unknown `blocked` reason as `unknown` in `countStuckItems` | `worker/stuckItems.ts` | Pending marks from builds before 2026-12-22, which may say `snapshotOnly` | Devices that haven't opened the app since are accepted as abandoned |
 | `parseLegacyRecord` | `keys/storedMetadata.ts` | Account metadata stored before 2026-11-15, in a single-account format | Devices that haven't opened the app since are accepted as abandoned. Without it they forget the account ID and salt, not local data. |
 | `deleteStoredSessionToken` | `shared/workerAuthStore.ts` | Session tokens that earlier builds stored in `authDatabase` | As for `parseLegacyRecord` |
-| `success`, `persisted` and `total` in the `items.putSnapshots` response | `packages/vault-server/src/services/snapshotService.ts` | Builds from before 2026-12-19, which read the first two to tell whether a whole batch was stored. Now `results` says it. | `MIN_PROTOCOL_VERSION` has been raised past such builds |
 | GET queries, and the API's Function URL (`legacyVaultEndpoint`) | `src/vault/api/index.ts`, `sst.config.ts` | Builds from before POST queries and the API's own domain, which have to reach a mutation to get `CLIENT_OUTDATED` and update | Such builds are accepted as abandoned |
 
 ## Levels

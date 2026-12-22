@@ -12,8 +12,8 @@ export const VaultSnapshotSchema = z.object({
    */
   heads: CryptoResultSchema.optional(),
   /**
-   * The server version of the item this device has merged, or 0 for none. When given, the server
-   * refuses the snapshot, unless it's a delete, if it has a newer version stored.
+   * The server version of the item this device has merged, or 0 for none. The server refuses the
+   * snapshot if it has a newer version stored. Required unless `deleted`, as deletes aren't checked.
    */
   baseVersion: z.number().int().min(0).optional(),
 }).superRefine((s, ctx) => {
@@ -22,6 +22,13 @@ export const VaultSnapshotSchema = z.object({
       code: 'custom',
       path: ['snapshot'],
       message: 'snapshot payload is required unless deleted',
+    })
+  }
+  if (s.baseVersion === undefined && s.deleted !== true) {
+    ctx.addIssue({
+      code: 'custom',
+      path: ['baseVersion'],
+      message: 'baseVersion is required unless deleted',
     })
   }
 })
