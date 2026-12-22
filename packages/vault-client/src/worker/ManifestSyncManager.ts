@@ -13,6 +13,7 @@ import type { ManifestHydrator } from './ManifestHydrator'
 import { findSnapshotsCoveredLocally } from './findSnapshotsCoveredLocally'
 import { areHeadsEqual } from './utils/automerge'
 import type { ItemSyncState } from './ItemSyncState'
+import type { Level4Migration } from './Level4Migration'
 import type { KeyProvider } from '../keys/Keyring'
 import { createLogger } from '../utils/logger'
 
@@ -22,6 +23,15 @@ const MANIFEST_SYNC_MIN_GAP_MS = SYNC_TIMEOUTS.manifestSyncMinGap
 const MANIFEST_SYNC_INTERVAL_MS = SYNC_TIMEOUTS.manifestSyncInterval
 const PULLED_CHANGES_GRACE_MS = SYNC_TIMEOUTS.pulledChangesGrace
 
+/** The parts of a manifest sync that `LegacyHooks` turns on, each absent without its hook */
+export interface LegacySyncSteps {
+  /** Fetches the manifest on every sync, rather than at most every `manifestSyncMinGap` on a device that has items */
+  fetchManifestEverySync?: boolean
+  /** Moves settings that predate the settings document into it (see AccountSettings). Level 1. */
+  migrateSettings?: () => Promise<void>
+  level4?: Pick<Level4Migration, 'queueHeadlessSnapshots' | 'reapplyLostDeletes'>
+}
+
 export interface ManifestSyncManagerDeps {
   accountId: string
   /** Nothing starts once the session is shutting down */
@@ -29,7 +39,7 @@ export interface ManifestSyncManagerDeps {
   docStore: AutomergeDocStore
   indexManager: AutomergeIndexManager
   /** Queues items owing the server a snapshot, and makes the queued ones due */
-  snapshotSchedule: Pick<SnapshotSchedule, 'requestNow' | 'markItemDirty' | 'markItemsDirtyNow' | 'deleteDirtyItem'>
+  snapshotSchedule: Pick<SnapshotSchedule, 'requestNow' | 'markItemDirty' | 'deleteDirtyItem'>
   keys: KeyProvider
   recoveryManager: RecoveryManager
   apiClient: SyncApiClient
@@ -46,22 +56,12 @@ export interface ManifestSyncManagerDeps {
     | 'listUnconfirmedPulls'
     | 'confirmPulledChanges'
     | 'dirtyCount'
-    | 'isDirty'
     | 'awaitSnapshots'
     | 'listAwaitingSnapshot'
     | 'stopAwaitingSnapshots'
   >
-  /** Fetches the manifest on every sync, rather than at most every `manifestSyncMinGap` on a device that has items */
-  fetchManifestEverySync?: boolean
-  /**
-   * Uploads a snapshot of every known, live item whose server snapshot has no heads (see
-   * `LegacyHooks.uploadHeadlessSnapshots`). Level 4.
-   */
-  uploadHeadlessSnapshots?: boolean
-  /** Deletes docs the index has tombstoned but that are live (see `LegacyHooks.reapplyLostDeletes`). Level 4. */
-  reapplyLostDeletes?: boolean
-  /** Moves settings that predate the settings document into it (see AccountSettings) */
-  migrateLegacySettings?: () => Promise<void>
+  /** What only the migration app's syncs do, none of it in the main app */
+  legacy?: LegacySyncSteps
   /**
    * Called, without waiting for it, after a sync in which every item hydrated, or one skipped because
    * such a sync ran recently
@@ -109,8 +109,6 @@ export class ManifestSyncManager {
   private lastCleanAt: number | undefined
   /** When a sync last fetched the manifest, clean or not, so one with item failures retries hourly */
   private lastAttemptAt = 0
-  /** The items the last manifest sync found with a headless snapshot, or null before one has run */
-  private headlessUploads: Set<ItemId> | null = null
 
   constructor(private readonly deps: ManifestSyncManagerDeps) {}
 
@@ -185,7 +183,7 @@ export class ManifestSyncManager {
   }
 
   private shouldSkipSync(mode: ManifestMode, hasKnownItems: boolean, timeSinceLastSync: number): boolean {
-    if (this.deps.fetchManifestEverySync) return false
+    if (this.deps.legacy?.fetchManifestEverySync) return false
     return mode === 'due' && hasKnownItems && timeSinceLastSync < MANIFEST_SYNC_MIN_GAP_MS
   }
 
@@ -316,7 +314,7 @@ export class ManifestSyncManager {
     const localState = await this.collectLocalSyncState(signal)
     checkAlive(signal, this.isAlive)
 
-    this.uploadHeadlessSnapshots(manifest, gating.knownItemIds, localState)
+    this.deps.legacy?.level4?.queueHeadlessSnapshots({ manifest, knownItemIds: gating.knownItemIds, ...localState })
 
     if (!force) {
       await this.skipSnapshotsCoveredLocally(manifest, gating.knownItemIds, localState, signal)
@@ -396,34 +394,10 @@ export class ManifestSyncManager {
       )
     }
 
-    if (this.deps.reapplyLostDeletes) {
-      await this.reapplyLostDeletes(deltas)
-    }
+    await this.deps.legacy?.level4?.reapplyLostDeletes(deltas)
 
     for (const id of deltas.upstreamIds) {
       this.deps.snapshotSchedule.markItemDirty(id, 0)
-    }
-  }
-
-  /**
-   * Deletes the docs of items the index has tombstoned but whose doc is live, which the upstream
-   * deltas push because the server copy is live too. That happens when a crash lost the doc's
-   * delete before the Repo saved it, on builds before 2026-11-27 that tombstoned the index first.
-   * The tombstone is terminal, so the delete stands. Without this the device would push a live
-   * snapshot on every manifest sync, and the server copy would never be deleted. Level 4.
-   */
-  private async reapplyLostDeletes(deltas: SyncDeltas): Promise<void> {
-    const lostDeletes: VaultDoc[] = []
-    for (const id of deltas.upstreamIds) {
-      if (!deltas.tombstoneSet.has(id)) continue
-      const item = await this.deps.docStore.getAutomergeItem(id)
-      if (item && item.deleted !== true) {
-        lostDeletes.push({ id, deleted: true })
-      }
-    }
-    if (lostDeletes.length > 0) {
-      log.warn('Deleting docs the index has tombstoned', { itemIds: lostDeletes.map(item => item.id) })
-      await this.deps.storeItems(lostDeletes)
     }
   }
 
@@ -507,53 +481,9 @@ export class ManifestSyncManager {
       .map(entry => entry.itemId)
   }
 
-  /**
-   * Whether every item the last manifest sync found with a headless snapshot has uploaded a new one,
-   * or none was found. False until a manifest sync has run. Level 4.
-   */
-  hasUploadedHeadlessSnapshots(): boolean {
-    const uploads = this.headlessUploads
-    if (uploads === null) return false
-    for (const itemId of uploads) {
-      if (this.deps.itemSyncState.isDirty(itemId)) return false
-    }
-    return true
-  }
-
-  /**
-   * Queues a snapshot upload for every known, live item that isn't quarantined and whose snapshot on
-   * the server has no heads. Those were written before snapshots had heads, so they can't show
-   * whether they hold the changes this device pulled (snapshot coverage's S2), and the main app
-   * doesn't upload them. Each new snapshot has heads. Level 4.
-   */
-  private uploadHeadlessSnapshots(
-    manifest: ManifestEntry[],
-    knownItemIds: ItemId[],
-    localState: Awaited<ReturnType<ManifestSyncManager['collectLocalSyncState']>>,
-  ): void {
-    if (!this.deps.uploadHeadlessSnapshots) return
-    const known = new Set(knownItemIds)
-    const tombstones = new Set(localState.tombstoneItemIds)
-    const headless = manifest
-      .filter(entry => (
-        !entry.heads
-        && !entry.isDeleted
-        && known.has(entry.itemId)
-        && !tombstones.has(entry.itemId)
-        && !localState.quarantinedMap.has(entry.itemId)
-      ))
-      .map(entry => entry.itemId)
-    this.headlessUploads = new Set(headless)
-    if (headless.length > 0) {
-      log.info(`Uploading ${headless.length} snapshots that have no heads`)
-      this.deps.snapshotSchedule.markItemsDirtyNow(headless)
-    }
-  }
-
   private async migrateLegacySettings() {
-    if (!this.deps.migrateLegacySettings) return
     try {
-      await this.deps.migrateLegacySettings()
+      await this.deps.legacy?.migrateSettings?.()
     } catch (error) {
       log.warn('Legacy settings migration skipped (will retry on next sync):', error)
     }

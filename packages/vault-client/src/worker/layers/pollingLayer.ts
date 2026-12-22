@@ -1,7 +1,8 @@
 import { fireAndForget } from '../../utils/fireAndForget'
 import { DataVersionTracker } from '../DataVersionTracker'
 import type { ForegroundTracker } from '../ForegroundTracker'
-import { ManifestSyncManager } from '../ManifestSyncManager'
+import { Level4Migration } from '../Level4Migration'
+import { ManifestSyncManager, type ManifestSyncManagerDeps } from '../ManifestSyncManager'
 import { SyncOrchestrator, type SyncOrchestratorDeps } from '../SyncOrchestrator'
 import { SyncPoller } from '../SyncPoller'
 import type { InboundLayer } from './inboundLayer'
@@ -29,6 +30,8 @@ export interface PollingLayerDeps extends
 export interface PollingLayer {
   dataVersionTracker: DataVersionTracker
   manifestSyncManager: ManifestSyncManager
+  /** Only in the migration app */
+  level4Migration?: Level4Migration
   poller: SyncPoller
   orchestrator: SyncOrchestrator
 }
@@ -48,6 +51,11 @@ export function buildPollingLayer(context: LayerContext, deps: PollingLayerDeps)
     maxDeviceVersion: deps.maxDeviceVersion,
   })
 
+  const storeItems: ManifestSyncManagerDeps['storeItems'] = (items, options) => itemOperations.storeItems(items, options)
+  const level4Migration = legacy.uploadHeadlessSnapshots || legacy.reapplyLostDeletes
+    ? new Level4Migration({ hooks: legacy, docStore, itemSyncState, snapshotSchedule, storeItems })
+    : undefined
+
   const manifestSyncManager = new ManifestSyncManager({
     accountId,
     session,
@@ -58,14 +66,15 @@ export function buildPollingLayer(context: LayerContext, deps: PollingLayerDeps)
     recoveryManager,
     apiClient,
     hydrator: manifestHydrator,
-    storeItems: (items, options) => itemOperations.storeItems(items, options),
-    // Without a legacy source there is nothing to move: the main app's device gate keeps out the
-    // local layouts that held synced keys (a device with keys left is never recorded as migrated,
-    // see `SyncWorkerContext.maxDeviceVersion`), and `AccountSettings.mutate` never writes them locally
-    migrateLegacySettings: legacy.legacySettings ? () => accountSettings.migrateLegacySettings() : undefined,
-    fetchManifestEverySync: legacy.fetchManifestEverySync,
-    uploadHeadlessSnapshots: legacy.uploadHeadlessSnapshots,
-    reapplyLostDeletes: legacy.reapplyLostDeletes,
+    storeItems,
+    legacy: {
+      fetchManifestEverySync: legacy.fetchManifestEverySync,
+      // Without a legacy source there is nothing to move: the main app's device gate keeps out the
+      // local layouts that held synced keys (a device with keys left is never recorded as migrated,
+      // see `SyncWorkerContext.maxDeviceVersion`), and `AccountSettings.mutate` never writes them locally
+      migrateSettings: legacy.legacySettings ? () => accountSettings.migrateLegacySettings() : undefined,
+      level4: level4Migration,
+    },
     onSyncedWithoutFailures: () => {
       fireAndForget(dataVersionTracker.onSyncedWithoutFailures(), 'SyncWorkerContext:recordDeviceDataVersion')
     },
@@ -97,5 +106,5 @@ export function buildPollingLayer(context: LayerContext, deps: PollingLayerDeps)
     getSnapshotDueAt: () => snapshotSchedule.nextDueAt,
   })
 
-  return { dataVersionTracker, manifestSyncManager, poller, orchestrator }
+  return { dataVersionTracker, manifestSyncManager, level4Migration, poller, orchestrator }
 }

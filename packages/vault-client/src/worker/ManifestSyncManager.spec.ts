@@ -107,7 +107,6 @@ describe('ManifestSyncManager', () => {
       hydrateAutomergeDocumentBinary: mockHydrateAutomergeDocumentBinary,
       flushToStorage: vi.fn().mockResolvedValue(undefined),
       readLoadedDoc: vi.fn(),
-      getAutomergeItem: vi.fn().mockResolvedValue({ deleted: true }),
     } as any
 
     const mockIndexManager = {
@@ -124,7 +123,6 @@ describe('ManifestSyncManager', () => {
     const mockSnapshotSchedule = {
       deleteDirtyItem: vi.fn(),
       markItemDirty: vi.fn(),
-      markItemsDirtyNow: vi.fn(),
       requestNow: vi.fn(),
     } as any
 
@@ -139,7 +137,7 @@ describe('ManifestSyncManager', () => {
       snapshotSchedule: mockSnapshotSchedule,
       keys,
       storeItems: storeItemsSpy,
-      migrateLegacySettings: migrateLegacySettingsSpy,
+      legacy: { migrateSettings: migrateLegacySettingsSpy },
       recoveryManager: new RecoveryManager({ accountId: 'acc-123', eventHub: new ClientEventHub() }),
       apiClient: new SyncApiClient(),
       itemSyncState: {
@@ -151,7 +149,6 @@ describe('ManifestSyncManager', () => {
         recordMerged: vi.fn().mockResolvedValue(undefined),
         listUnconfirmedPulls: vi.fn().mockReturnValue(new Map()),
         confirmPulledChanges: vi.fn().mockResolvedValue(undefined),
-        isDirty: vi.fn().mockReturnValue(false),
         dirtyCount: 0,
         awaitSnapshots: vi.fn().mockResolvedValue(undefined),
         listAwaitingSnapshot: vi.fn().mockReturnValue([]),
@@ -795,7 +792,7 @@ describe('ManifestSyncManager', () => {
     })
 
     it('does nothing without a migration hook', async () => {
-      const manager = createManager({ ...depsObj, migrateLegacySettings: undefined } as any)
+      const manager = createManager({ ...depsObj, legacy: undefined } as any)
 
       await expect(sync(manager)).resolves.toMatchObject({ added: [], success: true })
     })
@@ -818,7 +815,7 @@ describe('ManifestSyncManager', () => {
       mockListItemIds.mockResolvedValue(['item-1' as ItemId])
       mockGetLastManifestSyncTime.mockResolvedValue(Date.now() - 1000)
       mockFetchManifest.mockResolvedValue({ manifest: [] })
-      const manager = createManager({ ...depsObj, fetchManifestEverySync: true } as any)
+      const manager = createManager({ ...depsObj, legacy: { fetchManifestEverySync: true } } as any)
 
       await sync(manager)
 
@@ -1295,65 +1292,31 @@ describe('ManifestSyncManager', () => {
     })
   })
 
-  describe('uploadHeadlessSnapshots (level 4)', () => {
-    const headsPayload = { iv: 'iv', cipher: 'heads', kver: '1' }
-
-    beforeEach(() => {
-      mockListItemIds.mockResolvedValue(['live', 'deleted-on-server', 'with-heads', 'quarantined'])
+  describe('level 4 of the migration', () => {
+    it('queues headless snapshots from the manifest, then reapplies lost deletes before the push', async () => {
+      const level4 = { queueHeadlessSnapshots: vi.fn(), reapplyLostDeletes: vi.fn().mockResolvedValue(undefined) }
+      mockListItemIds.mockResolvedValue(['live'])
       mockListTombstoneIds.mockResolvedValue(['tombstoned'])
-      depsObj.itemSyncState.trackedItems.mockReturnValue(
-        ['live', 'deleted-on-server', 'with-heads', 'quarantined', 'tombstoned'].map(id => [id, 1]),
-      )
-      mockReadManualRecoveryEntries.mockResolvedValue([{ id: 'quarantined', itemId: 'quarantined', kind: 'unknown' }])
+      const manifest = [{ itemId: 'live', version: 1 }, { itemId: 'tombstoned', version: 1 }]
+      mockFetchManifest.mockResolvedValue({ manifest })
       mockFetchSnapshotsByIds.mockResolvedValue({ items: [], deferred: [] })
-      mockFetchManifest.mockResolvedValue({
-        manifest: [
-          { itemId: 'live', version: 1 },
-          { itemId: 'deleted-on-server', version: 1, isDeleted: true },
-          { itemId: 'with-heads', version: 1, heads: headsPayload },
-          { itemId: 'quarantined', version: 1 },
-          { itemId: 'tombstoned', version: 1 },
-          { itemId: 'not-on-this-device', version: 1 },
-        ],
-      })
-    })
 
-    it('uploads only the known, live, unquarantined items whose snapshot has no heads', async () => {
-      const manager = createManager({ ...depsObj, uploadHeadlessSnapshots: true })
+      await sync(createManager({ ...depsObj, legacy: { level4 } }))
 
-      await sync(manager)
-
-      expect(depsObj.snapshotSchedule.markItemsDirtyNow).toHaveBeenCalledWith(['live'])
-    })
-
-    it('reports the uploads finished once none of those items is dirty', async () => {
-      const manager = createManager({ ...depsObj, uploadHeadlessSnapshots: true })
-      expect(manager.hasUploadedHeadlessSnapshots()).toBe(false)
-
-      depsObj.itemSyncState.isDirty.mockImplementation((id: ItemId) => id === 'live')
-      await sync(manager)
-      expect(manager.hasUploadedHeadlessSnapshots()).toBe(false)
-
-      depsObj.itemSyncState.isDirty.mockReturnValue(false)
-      expect(manager.hasUploadedHeadlessSnapshots()).toBe(true)
-    })
-
-    it('reports them finished after a manifest sync that finds none', async () => {
-      mockFetchManifest.mockResolvedValue({ manifest: [{ itemId: 'live', version: 1, heads: headsPayload }] })
-      const manager = createManager({ ...depsObj, uploadHeadlessSnapshots: true })
-      depsObj.itemSyncState.isDirty.mockReturnValue(true)
-
-      await sync(manager)
-
-      expect(depsObj.snapshotSchedule.markItemsDirtyNow).not.toHaveBeenCalled()
-      expect(manager.hasUploadedHeadlessSnapshots()).toBe(true)
-    })
-
-    it('leaves headless snapshots alone without the hook, as the main app does', async () => {
-      await sync(manifestSyncManager)
-
-      expect(depsObj.snapshotSchedule.markItemsDirtyNow).not.toHaveBeenCalled()
-      expect(depsObj.snapshotSchedule.markItemDirty).not.toHaveBeenCalledWith('live', expect.any(Number))
+      expect(level4.queueHeadlessSnapshots).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+        manifest,
+        knownItemIds: ['live'],
+        tombstoneItemIds: ['tombstoned'],
+        quarantinedMap: new Map(),
+      }))
+      expect(level4.reapplyLostDeletes).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+        upstreamIds: ['tombstoned'],
+        tombstoneSet: new Set(['tombstoned']),
+      }))
+      const { markItemDirty } = depsObj.snapshotSchedule
+      expect(markItemDirty).toHaveBeenCalledExactlyOnceWith('tombstoned', 0)
+      expect(level4.queueHeadlessSnapshots).toHaveBeenCalledBefore(level4.reapplyLostDeletes)
+      expect(level4.reapplyLostDeletes).toHaveBeenCalledBefore(markItemDirty)
     })
   })
 
@@ -1613,41 +1576,6 @@ describe('ManifestSyncManager', () => {
       expect(mockAddItemIds).not.toHaveBeenCalled()
       // Local tombstone is newer than server active snapshot, so must push tombstone upstream
       expect(depsObj.snapshotSchedule.markItemDirty).toHaveBeenCalledWith('item-deleted', 0)
-    })
-
-    describe('reapplyLostDeletes (level 4)', () => {
-      beforeEach(() => {
-        mockListItemIds.mockResolvedValue([])
-        mockListTombstoneIds.mockResolvedValue(['item-deleted' as ItemId])
-        depsObj.itemSyncState.trackedItems.mockReturnValue([['item-deleted', 2]])
-        mockFetchManifest.mockResolvedValue({ manifest: [{ itemId: 'item-deleted', version: 2 }] })
-      })
-
-      it('deletes the doc of a tombstoned item the server still has live when the doc is live', async () => {
-        depsObj.docStore.getAutomergeItem.mockResolvedValue({ id: 'item-deleted', name: 'live' })
-
-        await sync(createManager({ ...depsObj, reapplyLostDeletes: true }), 'now')
-
-        expect(storeItemsSpy).toHaveBeenCalledWith([{ id: 'item-deleted', deleted: true }])
-        expect(depsObj.snapshotSchedule.markItemDirty).toHaveBeenCalledWith('item-deleted', 0)
-      })
-
-      it('leaves the doc alone without the hook, as the main app does', async () => {
-        depsObj.docStore.getAutomergeItem.mockResolvedValue({ id: 'item-deleted', name: 'live' })
-
-        await sync(manifestSyncManager, 'now')
-
-        expect(depsObj.docStore.getAutomergeItem).not.toHaveBeenCalled()
-        expect(storeItemsSpy).not.toHaveBeenCalled()
-        expect(depsObj.snapshotSchedule.markItemDirty).toHaveBeenCalledWith('item-deleted', 0)
-      })
-
-      it('leaves the doc alone when it is already deleted', async () => {
-        await sync(createManager({ ...depsObj, reapplyLostDeletes: true }), 'now')
-
-        expect(storeItemsSpy).not.toHaveBeenCalled()
-        expect(depsObj.snapshotSchedule.markItemDirty).toHaveBeenCalledWith('item-deleted', 0)
-      })
     })
 
     it('fetches an item with a base version but no index entry, and a merge keeps a local deletion', async () => {
