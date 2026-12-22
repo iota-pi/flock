@@ -107,7 +107,7 @@ export function needsReencryption(blockers: string[]): boolean {
 
 /**
  * Re-encrypts every item: resumes the run this device left unfinished, or otherwise rotates to a new
- * random key first (once the worker could push, so a stall leaves the key as it was). After a rotation
+ * random key first (once the worker has caught up, so failing sync leaves the key as it was). After a rotation
  * every snapshot is below the active key version, including an unbound one under the key before it.
  */
 export async function reencryptOutdatedItems(

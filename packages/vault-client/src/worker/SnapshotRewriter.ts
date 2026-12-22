@@ -19,7 +19,7 @@ const log = createLogger('SnapshotRewriter')
  * How many polls a rewrite runs before it reports the items still dirty as failed. It matches the
  * failures that quarantine an item, so an item that keeps failing is quarantined within the run, and
  * the bound itself only stops a caller waiting on an item that keeps waiting for the log or its doc.
- * The item stays dirty, so a later poll still rewrites it.
+ * The item stays dirty, so a later poll still rewrites it. It also bounds the polls that catch up first.
  */
 export const MAX_REWRITE_POLLS = MAX_CONSECUTIVE_SNAPSHOT_FAILURES
 
@@ -41,10 +41,10 @@ export interface SnapshotRewriterOptions {
   /** Rewrites need to be online, and a new one lifts the outbound quota deferral (`OutboundQuota`) */
   session: SyncSessionState
   /**
-   * Waits until catch-up's manifest sync has merged the server's snapshots. A rewrite before then could
+   * Whether catch-up's manifest sync has merged the server's snapshots. A rewrite before then could
    * replace a snapshot with one that lacks what only that snapshot holds.
    */
-  catchUp: Pick<SyncLogPuller, 'whenCaughtUp'>
+  catchUp: Pick<SyncLogPuller, 'isCaughtUp'>
   /** Runs a poll now, or right after the one in flight, resolving with whether it succeeded */
   runPollNow: () => Promise<boolean>
 }
@@ -89,12 +89,12 @@ export class SnapshotRewriter {
   }
 
   /**
-   * Waits until a rewrite could run, as `request` does first, without rewriting anything. A caller
+   * Catches the device up if it's behind, as `request` does first, without rewriting anything. A caller
    * that has to change something before the rewrite (such as rotating the key) calls this first, so
-   * that a device that can't push stops before that change.
+   * that a device that can't catch up stops before that change. Rejects if a poll fails.
    */
   async prepare(): Promise<void> {
-    await this.untilCancelled(undefined, signal => this.waitUntilRewritesCanRun(signal))
+    await this.untilCancelled(undefined, signal => this.catchUp(signal))
   }
 
   /**
@@ -118,7 +118,7 @@ export class SnapshotRewriter {
   private async rewrite(options: RewriteRequestOptions, signal: AbortSignal): Promise<ReencryptResult> {
     // Cancelled while it waited its turn
     checkAlive(signal)
-    await this.waitUntilRewritesCanRun(signal)
+    await this.catchUp(signal)
     const minVersion = keyVersionNumber(options.belowKeyVersion)
     const itemIds = await this.listOutdated(minVersion, signal)
 
@@ -205,12 +205,17 @@ export class SnapshotRewriter {
   }
 
   /**
-   * A rewrite runs in the session's polls, once the device has caught up: a device that hasn't read
-   * the log for longer than its TTL (or has reset its sync state) merges the server's snapshots
-   * first. Offline there's nothing to wait for.
+   * Polls until the device has caught up: one that hasn't read the log for longer than its TTL (or has
+   * reset its sync state) merges the server's snapshots before it rewrites any. Rejects if a poll fails,
+   * or if `MAX_REWRITE_POLLS` haven't caught it up. Offline it does nothing, since no poll could run.
    */
-  private async waitUntilRewritesCanRun(signal: AbortSignal): Promise<void> {
-    if (this.deps.session.isOnline) await this.deps.catchUp.whenCaughtUp(signal)
+  private async catchUp(signal: AbortSignal): Promise<void> {
+    if (!this.deps.session.isOnline) return
+    for (let polls = 0; !this.deps.catchUp.isCaughtUp; polls += 1) {
+      if (polls >= MAX_REWRITE_POLLS || !await untilAborted(this.deps.runPollNow(), signal)) {
+        throw new Error('Re-encryption could not start because sync could not finish. Try again once sync is working.')
+      }
+    }
   }
 }
 

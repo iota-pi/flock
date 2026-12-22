@@ -1963,26 +1963,34 @@ describe('sync log', () => {
       expect(a.services.itemSyncState.isDirty(itemId)).toBe(false)
     })
 
-    it('waits for catch-up after the sync reset', async () => {
+    it('catches up first after the sync reset', async () => {
       const a = await startDevice('device-a')
       const itemId = await a.create('item-1', { title: 'first' })
       await a.sync()
       await a.rewindToOldBuild()
       await a.start()
 
-      const whenCaughtUp = vi.spyOn(a.services.puller, 'whenCaughtUp')
-      let finished = false
-      const run = a.services.snapshotRewriter.request({ belowKeyVersion: await rotateKey(keys) }).then(result => {
-        finished = true
-        return result
-      })
-      await vi.waitFor(() => expect(whenCaughtUp).toHaveBeenCalled())
-      expect(finished).toBe(false)
+      expect(a.services.puller.isCaughtUp).toBe(false)
 
-      // Not `a.poll()`, which would overlap the polls the rewrite runs as soon as this one catches up
-      await a.services.orchestrator.pollNow()
+      expect(await a.services.snapshotRewriter.request({ belowKeyVersion: await rotateKey(keys) }))
+        .toEqual({ succeeded: [itemId], failed: [] })
+      expect(a.services.puller.isCaughtUp).toBe(true)
+    })
 
-      expect(await run).toEqual({ succeeded: [itemId], failed: [] })
+    it('stops before a rotation while catch-up cannot reach the server, and can be tried again', async () => {
+      const a = await startDevice('device-a')
+      await a.create('item-1', { title: 'first' })
+      await a.sync()
+      await a.rewindToOldBuild()
+      await a.start()
+      const fetchManifest = vi.spyOn(server, 'fetchManifest').mockRejectedValueOnce(new TypeError('Failed to fetch'))
+
+      await expect(a.services.snapshotRewriter.prepare()).rejects.toThrow('sync could not finish')
+      expect(fetchManifest).toHaveBeenCalledTimes(1)
+      expect(a.services.itemSyncState.dirtyCount).toBe(0)
+
+      await a.services.snapshotRewriter.prepare()
+      expect(a.services.puller.isCaughtUp).toBe(true)
     })
 
     it('finishes a rewrite after a reload mid-pass, with every snapshot under the new key', async () => {

@@ -59,29 +59,21 @@ const REWRITE = { belowKeyVersion: NEW_KEY }
 const id = (name: string) => name as ItemId
 const payload = (kver?: string) => ({ iv: 'iv', cipher: 'cipher', ...(kver ? { kver } : {}) })
 
-/** A device that never catches up, whose wait ends only when its signal aborts */
-function stalledCatchUp(): { whenCaughtUp: (signal?: AbortSignal) => Promise<void> } {
-  return {
-    whenCaughtUp: vi.fn((signal?: AbortSignal) => new Promise<void>((_resolve, reject) => {
-      signal?.addEventListener('abort', () => reject(signal.reason), { once: true })
-    })),
-  }
-}
-
 /**
  * A rewriter with the pusher whose snapshot phase uploads what it marks, and a server that keeps each
  * item's key version. Polls run one after another, as the orchestrator's do. The device has `items`,
- * all stored under the old key, and has just rotated to the new one.
+ * all stored under the old key, and has just rotated to the new one. It catches up in the poll numbered
+ * `caughtUpAfter`, so by default it already has.
  */
 function setUp({ items = ['item-1', 'item-2'], ...options }: {
   items?: string[]
-  catchUp?: ReturnType<typeof stalledCatchUp>
+  caughtUpAfter?: number
   maxPayloadBytes?: number
 } = {}) {
   const state = new DirtyQueue()
   const session = new SyncSessionState()
   const schedule = new SnapshotSchedule({ state: state as unknown as ItemSyncState, session })
-  const catchUp = options.catchUp ?? { whenCaughtUp: vi.fn().mockResolvedValue(undefined) }
+  const catchUp = { isCaughtUp: !options.caughtUpAfter }
   const apiClient = new SyncApiClient()
   let activeKey = NEW_KEY
   const stored = new Map<string, Omit<ManifestEntry, 'itemId'>>(
@@ -110,9 +102,12 @@ function setUp({ items = ['item-1', 'item-2'], ...options }: {
   // Each needs the next: the rewriter polls, a poll runs the pusher, and the pusher tells the rewriter
   const parts = {} as { rewriter: SnapshotRewriter; pusher: SnapshotPusher }
   let lastPoll: Promise<unknown> = Promise.resolve()
+  let polls = 0
   const poll = vi.fn((): Promise<boolean> => {
     const run = lastPoll.then(async () => {
       if (!session.isOperational) return false
+      polls += 1
+      if (polls === options.caughtUpAfter) catchUp.isCaughtUp = true
       try {
         await parts.pusher.pushDue(new AbortController().signal)
         return true
@@ -387,35 +382,68 @@ describe('SnapshotRewriter stopping early', () => {
   })
 })
 
-describe('SnapshotRewriter waits', () => {
-  it('waits until the device has caught up, so it never replaces a snapshot it has not merged', async () => {
-    let finishCatchUp!: () => void
-    const catchUp = {
-      whenCaughtUp: vi.fn(() => new Promise<void>(resolve => {
-        finishCatchUp = resolve
-      })),
-    }
-    const { rewriter, state, fetchManifest } = setUp({ catchUp })
+describe('SnapshotRewriter catching up', () => {
+  const NEVER = Infinity
+  const start = {
+    prepare: (rewriter: SnapshotRewriter) => rewriter.prepare(),
+    request: (rewriter: SnapshotRewriter) => rewriter.request(REWRITE),
+  }
 
-    const running = rewriter.request(REWRITE)
-    await vi.waitFor(() => expect(catchUp.whenCaughtUp).toHaveBeenCalled())
-    expect(fetchManifest).not.toHaveBeenCalled()
-    expect(state.dirtyCount).toBe(0)
-    finishCatchUp()
+  it('polls until the device has caught up, so it never replaces a snapshot it has not merged', async () => {
+    const { rewriter, state, fetchManifest, poll } = setUp({ caughtUpAfter: 2 })
+    fetchManifest.mockImplementationOnce(async () => {
+      expect(poll).toHaveBeenCalledTimes(2)
+      expect(state.dirtyCount).toBe(0)
+      throw new Error('Read once caught up')
+    })
 
-    expect((await running).succeeded).toEqual(['item-1', 'item-2'])
+    await expect(rewriter.request(REWRITE)).rejects.toThrow('Read once caught up')
+
+    expect((await rewriter.request(REWRITE)).succeeded).toEqual(['item-1', 'item-2'])
+    expect(poll).toHaveBeenCalledTimes(3)
   })
 
-  it('prepares by waiting as a request would, without rewriting anything', async () => {
-    const stalled = setUp({ catchUp: stalledCatchUp() })
-    const preparing = stalled.rewriter.prepare()
-    stalled.rewriter.cancel()
-    await expect(preparing).rejects.toThrow('Re-encryption cancelled')
+  it('prepares by catching up as a request would, without rewriting anything', async () => {
+    const { rewriter, state, fetchManifest, poll } = setUp({ caughtUpAfter: 1 })
 
-    const ready = setUp()
-    await ready.rewriter.prepare()
-    expect(ready.fetchManifest).not.toHaveBeenCalled()
-    expect(ready.state.dirtyCount).toBe(0)
+    await rewriter.prepare()
+    await rewriter.prepare()
+
+    expect(poll).toHaveBeenCalledTimes(1)
+    expect(fetchManifest).not.toHaveBeenCalled()
+    expect(state.dirtyCount).toBe(0)
+  })
+
+  it.each(['prepare', 'request'] as const)('%s rejects at the first poll that fails, marking nothing', async call => {
+    const { rewriter, state, poll } = setUp({ caughtUpAfter: NEVER })
+    poll.mockResolvedValueOnce(false)
+
+    await expect(start[call](rewriter)).rejects.toThrow('could not start because sync could not finish')
+
+    expect(poll).toHaveBeenCalledTimes(1)
+    expect(state.dirtyCount).toBe(0)
+  })
+
+  it.each(['prepare', 'request'] as const)('%s gives up if its polls succeed without catching up', async call => {
+    const { rewriter, state, poll } = setUp({ caughtUpAfter: NEVER })
+
+    await expect(start[call](rewriter)).rejects.toThrow('could not start because sync could not finish')
+
+    expect(poll).toHaveBeenCalledTimes(MAX_REWRITE_POLLS)
+    expect(state.dirtyCount).toBe(0)
+  })
+
+  it.each(['prepare', 'request'] as const)('%s stops at once when cancelled, though its poll goes on', async call => {
+    const { rewriter, state, poll } = setUp({ caughtUpAfter: NEVER })
+    poll.mockImplementationOnce(() => new Promise(() => {}))
+    const running = start[call](rewriter)
+    await vi.waitFor(() => expect(poll).toHaveBeenCalled())
+
+    rewriter.cancel()
+
+    await expect(running).rejects.toThrow('Re-encryption cancelled')
+    expect(poll).toHaveBeenCalledTimes(1)
+    expect(state.dirtyCount).toBe(0)
   })
 })
 
@@ -500,14 +528,13 @@ describe('SnapshotRewriter callers', () => {
   })
 
   it('lets a request start again after a cancelled one', async () => {
-    const catchUp = stalledCatchUp()
-    const { rewriter } = setUp({ catchUp })
+    const { rewriter, poll } = setUp({ caughtUpAfter: 1 })
+    poll.mockImplementationOnce(() => new Promise(() => {}))
     const first = rewriter.request(REWRITE)
-    await vi.waitFor(() => expect(catchUp.whenCaughtUp).toHaveBeenCalled())
+    await vi.waitFor(() => expect(poll).toHaveBeenCalled())
     rewriter.cancel()
     await expect(first).rejects.toThrow('Re-encryption cancelled')
 
-    Object.assign(catchUp, { whenCaughtUp: async () => {} })
     expect((await rewriter.request(REWRITE)).succeeded).toEqual(['item-1', 'item-2'])
   })
 })

@@ -9,7 +9,6 @@ import type { LogCursorStore, LogPosition } from './stores/LogCursorStore'
 import type { LogPushResult } from './ChangeOutbox'
 import { decryptWithKeyResolution } from './utils/decryptWithKeyResolution'
 import { AsyncMutex } from '../utils/AsyncMutex'
-import { untilAborted } from '../utils/abort'
 import { classifySyncError } from '../utils/errorClassifier'
 import { fireAndForget } from '../utils/fireAndForget'
 import { SYNC_TIMEOUTS } from '../shared/syncConfig'
@@ -92,8 +91,6 @@ export class SyncLogPuller {
    * server's clock: a device clock days fast would otherwise never count as caught up.
    */
   private serverClockOffset: number | null = null
-  /** Settles whenever the position or state changes, which may end a wait for catching up */
-  private changed = Promise.withResolvers<void>()
 
   // A pull that finishes after shutdown mustn't save, since shutdown may be clearing local data
   private readonly saveDebounced = debounce(() => {
@@ -116,7 +113,6 @@ export class SyncLogPuller {
     try {
       const stored = await this.deps.cursorStore.load()
       this.position = { cursor: stored.cursor, lastPullAt: stored.lastPullAt }
-      this.notifyChanged()
     } catch (error) {
       log.error('Failed to load the log cursor', error)
     }
@@ -179,12 +175,6 @@ export class SyncLogPuller {
 
   private dispatch(event: LogPullEvent): void {
     this.state = transitionLogPull(this.state, event)
-    this.notifyChanged()
-  }
-
-  private notifyChanged(): void {
-    this.changed.resolve()
-    this.changed = Promise.withResolvers<void>()
   }
 
   /**
@@ -203,14 +193,6 @@ export class SyncLogPuller {
 
   private observeServerClock(serverNow: number): void {
     this.serverClockOffset = serverNow - Date.now()
-  }
-
-  /** Resolves once the device has caught up (see `isCaughtUp`), or rejects if `signal` aborts first */
-  async whenCaughtUp(signal?: AbortSignal): Promise<void> {
-    while (!this.isCaughtUp) {
-      const { promise } = this.changed
-      await (signal ? untilAborted(promise, signal) : promise)
-    }
   }
 
   /** Remembers this device's own rows, so that their echoes only advance the cursor */

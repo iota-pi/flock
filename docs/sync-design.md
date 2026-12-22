@@ -226,14 +226,14 @@ The mark works the same whatever set it:
 
 `SnapshotRewriter` re-encrypts, after a key rotation, the snapshots the server still holds under an older key. It works by marking the items dirty, due now. The snapshot phase uploads them like any others, so a rewrite gets the same limits, quarantine, quota deferral and backoff with no queue of its own, and survives a reload. Every build encrypts under the key active at build time, so marking after a rotation is enough.
 
-A request waits for catch-up, lists the outdated items from the manifest, marks them dirty once, then runs polls until none is left to upload, `MAX_REWRITE_POLLS` (5) at most:
+A request runs polls until the device has caught up, lists the outdated items from the manifest, marks them dirty once, then runs polls until none is left to upload. Each of the two runs `MAX_REWRITE_POLLS` (5) at most:
 
 - **An item is done once the server stores a snapshot of it under the new key** (`onSnapshotStored`), even if an edit has made it dirty again. A build already in flight may hold the old key, so it doesn't count.
 - **The manifest settles the rest.** An item that left the queue with nothing stored is done if it was deleted, and otherwise in `failed` (oversized or quarantined), as is one still dirty after the last poll. The latter stays dirty, so a later poll still rewrites it.
 - **Don't check every item against the manifest instead.** `ManifestIndex` is a global secondary index, so a read straight after an upload can still show the old key, and the item would be reported as failed. DynamoDB Local doesn't show this.
-- **A poll that fails, or a quota deferral, rejects the request.** The items stay dirty, so sync goes on with them.
+- **A poll that fails, or a quota deferral, rejects the request.** Items already marked stay dirty, so sync goes on with them. If it fails while catching up, nothing has been marked and the caller has to try again.
 - **Requests take turns,** so one made during another finds only what that one left.
-- The key rotation coordinator (`reencryptAllItems` in `keys/reencrypt.ts`) calls `prepare` first, so it can stop before rotating on a device that can't push.
+- The key rotation coordinator (`reencryptAllItems` in `keys/reencrypt.ts`) calls `prepare` first, which only catches up, so a device that can't stops before rotating.
 
 **Progress is read from the server.** Starting, resuming and retrying a re-encryption are one operation (`resumeReencryption`): rewrite everything below the active key version (`belowKeyVersion`). Only starting rotates first. The manifest returns each snapshot's heads with their key version, so an item already under the active key is skipped, as is a deleted one.
 

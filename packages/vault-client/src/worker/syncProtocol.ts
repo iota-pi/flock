@@ -54,7 +54,7 @@ export interface SyncApi<TDoc extends VaultDoc = VaultDoc, TMeta extends VaultMe
   updateAuthToken: (token: string | null) => Promise<void>
   failAuthTokenRefresh: () => Promise<void>
   reencryptAllItems: (options: ReencryptScope) => Promise<ReencryptResult>
-  /** Waits until a re-encryption could push, without rewriting anything (see SnapshotRewriter.prepare) */
+  /** Catches the device up as a re-encryption does first, without rewriting anything (see SnapshotRewriter.prepare) */
   prepareReencryption: () => Promise<void>
   /** Stops the re-encryption in flight and clears what it has queued */
   cancelReencryption: () => Promise<void>

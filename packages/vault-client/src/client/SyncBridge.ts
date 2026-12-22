@@ -433,7 +433,7 @@ export class SyncBridgeService<TDoc extends VaultDoc = VaultDoc, TMeta extends V
     }))
   }
 
-  /** Waits until a re-encryption could push, without rewriting anything */
+  /** Catches the device up as a re-encryption does first, without rewriting anything. Rejects if it can't. */
   prepareReencryption(options: ReencryptCallOptions = {}): Promise<void> {
     return this.execute(api => this.callReencryption(api, options, () => api.prepareReencryption()))
   }
