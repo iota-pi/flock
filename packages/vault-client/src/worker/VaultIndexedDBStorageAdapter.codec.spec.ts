@@ -1,5 +1,6 @@
 import { IDBFactory, IDBKeyRange as FakeIDBKeyRange } from 'fake-indexeddb'
 import type { StorageKey } from '@automerge/automerge-repo/slim'
+import { deleteDatabase } from '../utils/deleteDatabase'
 import { VaultIndexedDBStorageAdapter, type RecordCodec } from './VaultIndexedDBStorageAdapter'
 
 const delay = (ms = 5) => new Promise(resolve => setTimeout(resolve, ms))
@@ -136,6 +137,20 @@ describe('VaultIndexedDBStorageAdapter with fake-indexeddb', () => {
 
     await adapter.putMeta('dsk', { kver: '3' })
     expect(await adapter.getMeta('dsk')).toEqual({ kver: '3' })
+  })
+
+  it('doesn\'t block another tab deleting the database, or recreate it afterwards', async () => {
+    const adapter = create('deleted-db')
+    await adapter.save(['doc', 'snapshot'], new Uint8Array([1]))
+    const loading = adapter.load(['doc', 'snapshot'])
+
+    await deleteDatabase('deleted-db')
+
+    expect(await loading).toEqual(new Uint8Array([1]))
+    await expect(adapter.save(['doc', 'snapshot'], new Uint8Array([2]))).rejects.toThrow('another tab')
+    await expect(adapter.has(['doc'])).rejects.toThrow('another tab')
+    await adapter.close()
+    expect((await indexedDB.databases()).map(({ name }) => name)).not.toContain('deleted-db')
   })
 
   it('lets only one of two racing addMeta calls win', async () => {

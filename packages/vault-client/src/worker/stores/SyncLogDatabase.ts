@@ -7,6 +7,7 @@ import {
 import type { ItemSyncRecord } from './itemSyncRecords'
 import { runStorageOperation } from '../../utils/storageManager'
 import { createLogger } from '../../utils/logger'
+import { YIELDED_DATABASE_MESSAGE } from '../utils/yieldedDatabase'
 
 const log = createLogger('SyncLogDatabase')
 
@@ -36,10 +37,10 @@ const KEY_PATHS: Record<SyncLogStoreName, string> = {
 export class SyncLogDatabase {
   private dbPromise: Promise<IDBDatabase> | null = null
   /**
-   * Set by `close`, after which every request rejects. Opening again would recreate the database,
-   * after a data clear that runs once the engine has stopped.
+   * Why every request rejects, once `close` or a `versionchange` event has closed this for good.
+   * Opening again would recreate a database that a data clear, here or in another tab, has deleted.
    */
-  private isClosed = false
+  private closedReason: string | null = null
 
   constructor(private readonly accountId: string) {}
 
@@ -55,8 +56,8 @@ export class SyncLogDatabase {
   }
 
   private open(): Promise<IDBDatabase> {
-    if (this.isClosed) {
-      return Promise.reject(new Error('The sync log database is closed'))
+    if (this.closedReason !== null) {
+      return Promise.reject(new Error(this.closedReason))
     }
     this.dbPromise ??= new Promise<IDBDatabase>((resolve, reject) => {
       const request = indexedDB.open(getSyncLogDatabaseName(this.accountId), DB_VERSION)
@@ -79,8 +80,11 @@ export class SyncLogDatabase {
       }
       request.onsuccess = () => {
         const db = request.result
-        // Local data cleanup deletes the database, which an open connection would block
+        // Another tab is deleting the database, which an open connection would block, or its newer
+        // build is upgrading it, after which this build can't open it
         db.onversionchange = () => {
+          log.warn('Closing the sync log database for another tab')
+          this.closedReason ??= YIELDED_DATABASE_MESSAGE
           db.close()
           this.dbPromise = null
         }
@@ -187,7 +191,7 @@ export class SyncLogDatabase {
 
   /** Closes the connection for good: requests after this reject */
   async close(): Promise<void> {
-    this.isClosed = true
+    this.closedReason ??= 'The sync log database is closed'
     const opening = this.dbPromise
     this.dbPromise = null
     if (!opening) return

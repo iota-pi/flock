@@ -3,7 +3,10 @@ import { FRESH_LOG_GAP_MS, MAX_INCREMENTAL_MESSAGE_BYTES, MAX_ITEM_SIZE_BYTES, t
 import type { Keyring } from '../keys/Keyring'
 import * as manualRecoveryStoreModule from '../shared/manualRecoveryStore'
 import { SYNC_TIMEOUTS } from '../shared/syncConfig'
-import { SYNC_LOG_STORES } from '../shared/syncLogStorage'
+import { getAutomergeDBName } from '../shared/localDatabaseNames'
+import { clearSyncLogStorage, getSyncLogDatabaseName, SYNC_LOG_STORES } from '../shared/syncLogStorage'
+import { clearSyncMetadataStorage } from '../shared/syncMetadataStorage'
+import { deleteDatabase } from '../utils/deleteDatabase'
 import { SyncLogDatabase } from './stores/SyncLogDatabase'
 import { FakeVaultServer } from './__test__/FakeVaultServer'
 import { toDocumentIdFromItemId } from './utils/automerge'
@@ -1355,6 +1358,81 @@ describe('sync log', () => {
 
     expect(await b.poll()).toBe('success')
     expect(await b.quarantined()).toEqual([itemId])
+  })
+
+  describe('when another tab takes a database this session still has open', () => {
+    /** Reports that an edit couldn't be stored. It stays in the doc in memory, marked pending. */
+    const failedEdit = { type: 'mutationFailed', mutationType: 'edit', error: expect.stringContaining('another tab') }
+
+    const databaseNames = async () => (await indexedDB.databases()).map(({ name }) => name)
+
+    /** A session with an item in sync, whose app hears its events */
+    async function syncedSession() {
+      const a = await startDevice('device-a')
+      const itemId = await a.create('item-1', { title: 'first' })
+      await a.sync()
+      const emit = vi.spyOn(a.context.clientEventHub, 'emit')
+      return { a, itemId, emit }
+    }
+
+    it('leaves the account\'s data deleted, and fails its polls', async () => {
+      const { a, itemId, emit } = await syncedSession()
+
+      await Promise.all([
+        deleteDatabase(getAutomergeDBName('device-a')),
+        clearSyncLogStorage('device-a'),
+        clearSyncMetadataStorage('device-a'),
+      ])
+
+      await a.edit(itemId, { title: 'second' })
+      expect(emit).toHaveBeenCalledWith(failedEdit)
+      expect(await a.poll()).toBe('failure')
+      const { head } = server
+      expect(await a.poll()).toBe('failure')
+      expect(server.head).toBe(head)
+      expect(await a.quarantined()).toEqual([])
+      expect(emit).not.toHaveBeenCalledWith(expect.objectContaining({ type: 'localDataUnavailable' }))
+
+      await a.stop()
+      expect(await databaseNames()).toEqual([])
+
+      // The same tab can sign in again, as on a new device. The edit had reached the server.
+      await a.start()
+      await a.sync()
+      expect((await a.read(itemId))?.title).toBe('second')
+    })
+
+    it('still pushes edits once a newer build upgrades the sync log, without resending them', async () => {
+      const { a, itemId, emit } = await syncedSession()
+      await a.edit(itemId, { title: 'second' })
+
+      const upgraded = await new Promise<IDBDatabase>((resolve, reject) => {
+        const request = indexedDB.open(getSyncLogDatabaseName('device-a'), 1000)
+        request.onsuccess = () => resolve(request.result)
+        request.onerror = () => reject(request.error)
+      })
+
+      await a.edit(itemId, { title: 'third' })
+      expect(emit).toHaveBeenCalledWith(failedEdit)
+      const { head } = server
+      await a.poll()
+      expect(server.head).toBe(head + 1)
+      expect(await a.pending()).toEqual([itemId])
+      await a.poll()
+      expect(server.head).toBe(head + 1)
+      expect(emit).not.toHaveBeenCalledWith(expect.objectContaining({ type: 'localDataUnavailable' }))
+      await a.stop()
+
+      const b = await startDevice('device-b')
+      await b.sync()
+      expect((await b.read(itemId))?.title).toBe('third')
+
+      // The stored mark is left for the newer build
+      const records = upgraded.transaction(SYNC_LOG_STORES.items).objectStore(SYNC_LOG_STORES.items).getAll()
+      await new Promise(resolve => { records.onsuccess = resolve })
+      expect(records.result).toEqual([expect.objectContaining({ itemId, pending: expect.anything() })])
+      upgraded.close()
+    })
   })
 
   it('splits a change set over the row limit, and another device applies the rows in order', async () => {
