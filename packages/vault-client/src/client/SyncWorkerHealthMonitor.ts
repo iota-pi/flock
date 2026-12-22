@@ -6,10 +6,12 @@ const log = createLogger('SyncWorkerHealthMonitor')
 
 const HEARTBEAT_INTERVAL_MS = 15000
 const HEARTBEAT_TIMEOUT_MS = 30000
+/** A gap between ticks longer than this means the system slept or throttled the timer */
+const SLEEP_THRESHOLD_MS = HEARTBEAT_INTERVAL_MS * 2.5
 const CRASH_RESET_WINDOW_MS = 60000
 export const MAX_CONSECUTIVE_TIMEOUTS = 5
 export const MAX_CONSECUTIVE_CRASHES = 3
-const DEFAULT_MAX_MISSED_PINGS = 2
+const MAX_MISSED_PINGS = 2
 
 /** The worker didn't answer a ping in time */
 export class HeartbeatTimeoutError extends Error {
@@ -29,17 +31,11 @@ export interface HealthCheckOptions {
   pingPort: MessagePort
   isCurrentWorker: () => boolean
   onCrash: (willRestart?: boolean) => void
-  /** Called after `onCrash` when the worker should restart */
-  onRestart?: () => void
-  heartbeatIntervalMs?: number
-  heartbeatTimeoutMs?: number
-  maxMissedPings?: number
 }
 
 interface CrashDetails {
   worker: Worker
   onCrash: (willRestart?: boolean) => void
-  onRestart?: () => void
   isTimeout?: boolean
 }
 
@@ -85,20 +81,14 @@ export interface WorkerHealthReporter {
   setFatalError(message: string): void
 }
 
-const noopReporter: WorkerHealthReporter = {
-  setSyncStatus: () => {},
-  setSyncWarning: () => {},
-  setFatalError: () => {},
-}
-
 export class SyncWorkerHealthMonitor {
-  constructor(private readonly reporter: WorkerHealthReporter = noopReporter) {}
+  constructor(private readonly reporter: WorkerHealthReporter) {}
 
   private heartbeatTimer: ReturnType<typeof setInterval> | null = null
   private crashCount = 0
   private timeoutCrashCount = 0
   private lastCrashTime = 0
-  private isPinging = false
+  /** Aborts the ping in flight. Set exactly while there is one. */
   private activePingAbortController: AbortController | null = null
   private cleanupCurrentWorkerListeners: (() => void) | null = null
   private lastWorkerActivityTime = 0
@@ -126,7 +116,6 @@ export class SyncWorkerHealthMonitor {
       this.cleanupCurrentWorkerListeners()
       this.cleanupCurrentWorkerListeners = null
     }
-    this.isPinging = false
     this.consecutiveMissedPings = 0
   }
 
@@ -142,7 +131,6 @@ export class SyncWorkerHealthMonitor {
   handleWorkerCrash({
     worker,
     onCrash,
-    onRestart,
     isTimeout = false,
   }: CrashDetails): void {
     this.stopWorkerHeartbeat()
@@ -186,7 +174,6 @@ export class SyncWorkerHealthMonitor {
       )
       this.reporter.setSyncStatus('connecting')
       this.reporter.setSyncWarning('Sync connection lost. Reconnecting...')
-      onRestart?.()
     }
   }
 
@@ -195,16 +182,12 @@ export class SyncWorkerHealthMonitor {
     pingPort,
     isCurrentWorker,
     onCrash,
-    onRestart,
-    heartbeatIntervalMs = HEARTBEAT_INTERVAL_MS,
-    heartbeatTimeoutMs = HEARTBEAT_TIMEOUT_MS,
-    maxMissedPings = DEFAULT_MAX_MISSED_PINGS,
   }: HealthCheckOptions): void => {
     this.stopWorkerHeartbeat()
 
     const handleCrash = (isTimeout = false) => {
       if (!isCurrentWorker()) return
-      this.handleWorkerCrash({ worker, onCrash, onRestart, isTimeout })
+      this.handleWorkerCrash({ worker, onCrash, isTimeout })
     }
 
     const errorHandler = (description: string) => (event: Event) => {
@@ -254,29 +237,24 @@ export class SyncWorkerHealthMonitor {
       const timeSinceLastTick = now - this.lastTickTime
       this.lastTickTime = now
 
-      if (timeSinceLastTick > heartbeatIntervalMs * 2.5) {
+      if (timeSinceLastTick > SLEEP_THRESHOLD_MS) {
         log.warn(`Sleep/throttle detected (${timeSinceLastTick}ms elapsed since last tick). Discarding stale ping.`)
-        if (this.isPinging && this.activePingAbortController) {
-          this.activePingAbortController.abort(new Error('System sleep detected'))
-        } else {
-          this.isPinging = false
-        }
+        this.activePingAbortController?.abort(new Error('System sleep detected'))
         this.consecutiveMissedPings = 0
         return
       }
 
-      if (this.isPinging) {
+      if (this.activePingAbortController !== null) {
         return
       }
 
-      this.isPinging = true
       const abortController = new AbortController()
       this.activePingAbortController = abortController
 
       try {
         await sendPing(pingPort, {
           signal: abortController.signal,
-          timeoutMs: heartbeatTimeoutMs,
+          timeoutMs: HEARTBEAT_TIMEOUT_MS,
         })
 
         // Ping succeeded
@@ -288,7 +266,7 @@ export class SyncWorkerHealthMonitor {
 
         // Check if system sleep / clock jump occurred while ping was in flight
         const nowAfterPing = Date.now()
-        if (nowAfterPing - this.lastTickTime > heartbeatIntervalMs * 2.5) {
+        if (nowAfterPing - this.lastTickTime > SLEEP_THRESHOLD_MS) {
           log.warn('Sleep/throttle detected during ping. Discarding timeout.')
           this.consecutiveMissedPings = 0
           return
@@ -296,7 +274,7 @@ export class SyncWorkerHealthMonitor {
 
         // 3. Activity awareness: if worker emitted events recently, it is alive and functional
         const timeSinceActivity = Date.now() - this.lastWorkerActivityTime
-        if (timeSinceActivity < heartbeatTimeoutMs) {
+        if (timeSinceActivity < HEARTBEAT_TIMEOUT_MS) {
           log.info(`Worker ping timed out but activity was observed ${timeSinceActivity}ms ago. Skipping crash.`)
           this.consecutiveMissedPings = 0
           return
@@ -304,9 +282,9 @@ export class SyncWorkerHealthMonitor {
 
         // 4. Progressive confirmation before termination
         this.consecutiveMissedPings += 1
-        if (this.consecutiveMissedPings < maxMissedPings) {
+        if (this.consecutiveMissedPings < MAX_MISSED_PINGS) {
           log.warn(
-            `Worker heartbeat missed (attempt ${this.consecutiveMissedPings}/${maxMissedPings}). Probing before termination...`
+            `Worker heartbeat missed (attempt ${this.consecutiveMissedPings}/${MAX_MISSED_PINGS}). Probing before termination...`
           )
           this.reporter.setSyncWarning('Sync connection is slow. Checking...')
           return
@@ -317,9 +295,8 @@ export class SyncWorkerHealthMonitor {
       } finally {
         if (this.activePingAbortController === abortController) {
           this.activePingAbortController = null
-          this.isPinging = false
         }
       }
-    }, heartbeatIntervalMs)
+    }, HEARTBEAT_INTERVAL_MS)
   }
 }

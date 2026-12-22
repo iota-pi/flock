@@ -149,7 +149,6 @@ describe('SyncWorkerHealthMonitor', () => {
 
   it('keeps worker alive when pingPort replies with pong', async () => {
     const onCrash = vi.fn()
-    const onRestart = vi.fn()
 
     const channel = new MessageChannel()
     channel.port2.onmessage = ev => {
@@ -163,7 +162,6 @@ describe('SyncWorkerHealthMonitor', () => {
       pingPort: channel.port1,
       isCurrentWorker: () => true,
       onCrash,
-      onRestart,
     })
 
     // Advance 15s interval + small margin
@@ -182,7 +180,6 @@ describe('SyncWorkerHealthMonitor', () => {
 
   it('triggers crash handling after consecutive heartbeat timeouts (2-stage progressive confirmation)', async () => {
     const onCrash = vi.fn()
-    const onRestart = vi.fn()
 
     const channel = new MessageChannel()
     // Intentionally do not respond to ping
@@ -192,7 +189,6 @@ describe('SyncWorkerHealthMonitor', () => {
       pingPort: channel.port1,
       isCurrentWorker: () => true,
       onCrash,
-      onRestart,
     })
 
     // Advance 15s interval (ping sent) + 29s (timeout is 30s) -> total 44s
@@ -209,9 +205,8 @@ describe('SyncWorkerHealthMonitor', () => {
 
     // Advance another 45s (15s interval + 30s timeout) -> total 90s (2nd consecutive timeout)
     await vi.advanceTimersByTimeAsync(45000)
-    expect(onCrash).toHaveBeenCalledTimes(1)
+    expect(onCrash.mock.calls).toEqual([[true]])
     expect(mockWorker.terminate).toHaveBeenCalledTimes(1)
-    expect(onRestart).toHaveBeenCalledTimes(1)
     expect(sink.state.syncStatus).toBe('connecting')
 
     channel.port1.close()
@@ -220,7 +215,6 @@ describe('SyncWorkerHealthMonitor', () => {
 
   it('handles worker error events as crash', async () => {
     const onCrash = vi.fn()
-    const onRestart = vi.fn()
     const channel = new MessageChannel()
 
     healthMonitor.setupWorkerHealthCheck({
@@ -228,13 +222,11 @@ describe('SyncWorkerHealthMonitor', () => {
       pingPort: channel.port1,
       isCurrentWorker: () => true,
       onCrash,
-      onRestart,
     })
 
     mockWorker.dispatchEvent(new ErrorEvent('error', { message: 'Worker crashed' }))
-    expect(onCrash).toHaveBeenCalledTimes(1)
+    expect(onCrash.mock.calls).toEqual([[true]])
     expect(mockWorker.terminate).toHaveBeenCalledTimes(1)
-    expect(onRestart).toHaveBeenCalledTimes(1)
 
     channel.port1.close()
     channel.port2.close()
@@ -242,7 +234,6 @@ describe('SyncWorkerHealthMonitor', () => {
 
   it('aborts in-flight ping and prevents secondary crash handling when worker crashes during ping', async () => {
     const onCrash = vi.fn()
-    const onRestart = vi.fn()
 
     const channel = new MessageChannel()
     const removeListenerSpy = vi.spyOn(channel.port1, 'removeEventListener')
@@ -252,7 +243,6 @@ describe('SyncWorkerHealthMonitor', () => {
       pingPort: channel.port1,
       isCurrentWorker: () => true,
       onCrash,
-      onRestart,
     })
 
     // Advance 15s so ping is sent and in flight
@@ -280,7 +270,6 @@ describe('SyncWorkerHealthMonitor', () => {
 
   it('cleans up in-flight ping and listeners when stopWorkerHeartbeat is called', async () => {
     const onCrash = vi.fn()
-    const onRestart = vi.fn()
 
     const channel = new MessageChannel()
     const removeListenerSpy = vi.spyOn(channel.port1, 'removeEventListener')
@@ -290,7 +279,6 @@ describe('SyncWorkerHealthMonitor', () => {
       pingPort: channel.port1,
       isCurrentWorker: () => true,
       onCrash,
-      onRestart,
     })
 
     // Advance 15s to start ping
@@ -312,34 +300,8 @@ describe('SyncWorkerHealthMonitor', () => {
     channel.port2.close()
   })
 
-  it('triggers crash immediately on first timeout when maxMissedPings is 1', async () => {
-    const onCrash = vi.fn()
-    const onRestart = vi.fn()
-
-    const channel = new MessageChannel()
-
-    healthMonitor.setupWorkerHealthCheck({
-      worker: mockWorker,
-      pingPort: channel.port1,
-      isCurrentWorker: () => true,
-      onCrash,
-      onRestart,
-      maxMissedPings: 1,
-    })
-
-    // Advance 45s (interval 15s + timeout 30s)
-    await vi.advanceTimersByTimeAsync(45000)
-    expect(onCrash).toHaveBeenCalledTimes(1)
-    expect(mockWorker.terminate).toHaveBeenCalledTimes(1)
-    expect(onRestart).toHaveBeenCalledTimes(1)
-
-    channel.port1.close()
-    channel.port2.close()
-  })
-
   it('bypasses crash if worker activity was recently observed', async () => {
     const onCrash = vi.fn()
-    const onRestart = vi.fn()
 
     const channel = new MessageChannel()
 
@@ -348,8 +310,6 @@ describe('SyncWorkerHealthMonitor', () => {
       pingPort: channel.port1,
       isCurrentWorker: () => true,
       onCrash,
-      onRestart,
-      maxMissedPings: 1,
     })
 
     // Advance 15s so ping is sent
@@ -362,7 +322,8 @@ describe('SyncWorkerHealthMonitor', () => {
     // Advance remaining 5s (total 45s, ping times out)
     await vi.advanceTimersByTimeAsync(5000)
 
-    // Crash should be skipped because activity was recorded within the 30s timeout window
+    // The timeout isn't even a missed ping, because activity was recorded within the 30s timeout window
+    expect(sink.setSyncWarning).not.toHaveBeenCalled()
     expect(onCrash).not.toHaveBeenCalled()
     expect(mockWorker.terminate).not.toHaveBeenCalled()
 
@@ -372,7 +333,6 @@ describe('SyncWorkerHealthMonitor', () => {
 
   it('recovers and clears warning when pong arrives after an initial missed ping', async () => {
     const onCrash = vi.fn()
-    const onRestart = vi.fn()
 
     const channel = new MessageChannel()
 
@@ -381,7 +341,6 @@ describe('SyncWorkerHealthMonitor', () => {
       pingPort: channel.port1,
       isCurrentWorker: () => true,
       onCrash,
-      onRestart,
     })
 
     // First ping times out at 45s
@@ -410,7 +369,6 @@ describe('SyncWorkerHealthMonitor', () => {
 
   it('skips heartbeat initiation when document.visibilityState is hidden', async () => {
     const onCrash = vi.fn()
-    const onRestart = vi.fn()
 
     const channel = new MessageChannel()
     const postMessageSpy = vi.spyOn(channel.port1, 'postMessage')
@@ -427,7 +385,6 @@ describe('SyncWorkerHealthMonitor', () => {
         pingPort: channel.port1,
         isCurrentWorker: () => true,
         onCrash,
-        onRestart,
       })
 
       // Advance past multiple heartbeat intervals
@@ -446,7 +403,6 @@ describe('SyncWorkerHealthMonitor', () => {
 
   it('detects sleep/timer throttling and discards stale ping without crashing', async () => {
     const onCrash = vi.fn()
-    const onRestart = vi.fn()
 
     const channel = new MessageChannel()
 
@@ -455,8 +411,6 @@ describe('SyncWorkerHealthMonitor', () => {
       pingPort: channel.port1,
       isCurrentWorker: () => true,
       onCrash,
-      onRestart,
-      maxMissedPings: 1,
     })
 
     // Advance 15s to initiate ping
@@ -466,7 +420,8 @@ describe('SyncWorkerHealthMonitor', () => {
     vi.setSystemTime(Date.now() + 60000)
     await vi.advanceTimersByTimeAsync(30000)
 
-    // Worker must NOT be terminated on sleep jump
+    // The aborted ping must not count as missed, let alone terminate the worker
+    expect(sink.setSyncWarning).not.toHaveBeenCalled()
     expect(onCrash).not.toHaveBeenCalled()
     expect(mockWorker.terminate).not.toHaveBeenCalled()
 
@@ -474,9 +429,8 @@ describe('SyncWorkerHealthMonitor', () => {
     channel.port2.close()
   })
 
-  it('does not overwrite new ping state when old ping aborts and preserves isPinging', async () => {
+  it('does not overwrite new ping state when old ping aborts', async () => {
     const onCrash = vi.fn()
-    const onRestart = vi.fn()
 
     const channel = new MessageChannel()
 
@@ -485,16 +439,14 @@ describe('SyncWorkerHealthMonitor', () => {
       pingPort: channel.port1,
       isCurrentWorker: () => true,
       onCrash,
-      onRestart,
-      maxMissedPings: 1,
     })
 
     // Advance 15s to initiate Ping 1
     await vi.advanceTimersByTimeAsync(15000)
-    expect((healthMonitor as any).isPinging).toBe(true)
 
     // Simulate replacing the active controller (e.g. new ping initiated while old unwinds)
     const oldController = (healthMonitor as any).activePingAbortController
+    expect(oldController).toBeInstanceOf(AbortController)
     const newController = new AbortController()
     ;(healthMonitor as any).activePingAbortController = newController
 
@@ -505,13 +457,11 @@ describe('SyncWorkerHealthMonitor', () => {
     await Promise.resolve()
     await Promise.resolve()
 
-    // The old ping's finally block must NOT have reset isPinging to false
-    expect((healthMonitor as any).isPinging).toBe(true)
+    // The old ping's finally block must NOT have cleared the new ping
     expect((healthMonitor as any).activePingAbortController).toBe(newController)
 
     // Cleaning up
     ;(healthMonitor as any).activePingAbortController = null
-    ;(healthMonitor as any).isPinging = false
 
     channel.port1.close()
     channel.port2.close()
@@ -519,7 +469,6 @@ describe('SyncWorkerHealthMonitor', () => {
 
   it('prevents concurrent pings on port and spurious crash following sleep detection', async () => {
     const onCrash = vi.fn()
-    const onRestart = vi.fn()
 
     const channel = new MessageChannel()
     const postMessageSpy = vi.spyOn(channel.port1, 'postMessage')
@@ -529,8 +478,6 @@ describe('SyncWorkerHealthMonitor', () => {
       pingPort: channel.port1,
       isCurrentWorker: () => true,
       onCrash,
-      onRestart,
-      maxMissedPings: 1,
     })
 
     // Advance 15s to send Ping 1
@@ -558,6 +505,7 @@ describe('SyncWorkerHealthMonitor', () => {
     channel.port2.postMessage('pong')
     await vi.advanceTimersByTimeAsync(100)
 
+    expect(sink.setSyncWarning).not.toHaveBeenCalled()
     expect(onCrash).not.toHaveBeenCalled()
     expect(mockWorker.terminate).not.toHaveBeenCalled()
 
@@ -565,35 +513,30 @@ describe('SyncWorkerHealthMonitor', () => {
     channel.port2.close()
   })
 
-  it('differentiates explicit error vs timeout in crash limits', async () => {
+  it('differentiates explicit error vs timeout in crash limits', () => {
     // 1. Explicit errors halt after MAX_CONSECUTIVE_CRASHES (3)
     healthMonitor.resetCrashMetrics()
     for (let i = 1; i < MAX_CONSECUTIVE_CRASHES; i++) {
       const onCrash = vi.fn()
-      const onRestart = vi.fn()
       const channel = new MessageChannel()
       healthMonitor.setupWorkerHealthCheck({
         worker: mockWorker,
         pingPort: channel.port1,
         isCurrentWorker: () => true,
         onCrash,
-        onRestart,
       })
       mockWorker.dispatchEvent(new ErrorEvent('error', { message: 'Explicit crash' }))
       expect(onCrash).toHaveBeenCalledWith(true)
-      expect(onRestart).toHaveBeenCalled()
       channel.port1.close()
       channel.port2.close()
     }
     const finalOnCrash = vi.fn()
-    const finalOnRestart = vi.fn()
     const finalErrorChannel = new MessageChannel()
     healthMonitor.setupWorkerHealthCheck({
       worker: mockWorker,
       pingPort: finalErrorChannel.port1,
       isCurrentWorker: () => true,
       onCrash: finalOnCrash,
-      onRestart: finalOnRestart,
     })
     mockWorker.dispatchEvent(new ErrorEvent('error', { message: 'Explicit crash' }))
     expect(finalOnCrash).toHaveBeenCalledWith(false)
@@ -604,44 +547,21 @@ describe('SyncWorkerHealthMonitor', () => {
     // 2. Timeouts allow up to MAX_CONSECUTIVE_TIMEOUTS (5)
     healthMonitor.resetCrashMetrics()
     Object.assign(sink.state, { syncStatus: 'idle', fatalError: null })
-    for (let i = 1; i < MAX_CONSECUTIVE_TIMEOUTS; i++) {
-      const onCrash = vi.fn()
-      const onRestart = vi.fn()
-      const channel = new MessageChannel()
-      healthMonitor.setupWorkerHealthCheck({
-        worker: mockWorker,
-        pingPort: channel.port1,
-        isCurrentWorker: () => true,
-        onCrash,
-        onRestart,
-        maxMissedPings: 1,
-      })
-      await vi.advanceTimersByTimeAsync(45000)
-      expect(onCrash).toHaveBeenCalledWith(true)
-      channel.port1.close()
-      channel.port2.close()
+    const onTimeout = vi.fn()
+    for (let i = 1; i < MAX_CONSECUTIVE_TIMEOUTS; i += 1) {
+      healthMonitor.handleWorkerCrash({ worker: mockWorker, onCrash: onTimeout, isTimeout: true })
+      expect(onTimeout).toHaveBeenLastCalledWith(true)
     }
-    const finalTimeoutCrash = vi.fn()
-    const finalTimeoutRestart = vi.fn()
-    const finalChannel = new MessageChannel()
-    healthMonitor.setupWorkerHealthCheck({
-      worker: mockWorker,
-      pingPort: finalChannel.port1,
-      isCurrentWorker: () => true,
-      onCrash: finalTimeoutCrash,
-      onRestart: finalTimeoutRestart,
-      maxMissedPings: 1,
-    })
-    await vi.advanceTimersByTimeAsync(45000)
-    expect(finalTimeoutCrash).toHaveBeenCalledWith(false)
+    healthMonitor.handleWorkerCrash({ worker: mockWorker, onCrash: onTimeout, isTimeout: true })
+    expect(onTimeout).toHaveBeenLastCalledWith(false)
     expect(sink.state.syncStatus).toBe('dead')
     expect(sink.state.fatalError).toContain('became unresponsive')
-    finalChannel.port1.close()
-    finalChannel.port2.close()
   })
 })
 
 describe('SyncWorkerHealthMonitor class', () => {
+  const createReporter = () => ({ setSyncStatus: vi.fn(), setSyncWarning: vi.fn(), setFatalError: vi.fn() })
+
   beforeEach(() => {
     vi.useFakeTimers()
   })
@@ -651,17 +571,17 @@ describe('SyncWorkerHealthMonitor class', () => {
   })
 
   it('maintains independent mutable state across instances', () => {
-    const monitor1 = new SyncWorkerHealthMonitor()
-    const monitor2 = new SyncWorkerHealthMonitor()
+    const monitor1 = new SyncWorkerHealthMonitor(createReporter())
+    const monitor2 = new SyncWorkerHealthMonitor(createReporter())
 
     const worker = { terminate: vi.fn() } as any
     const onCrash1 = vi.fn()
     const onCrash2 = vi.fn()
 
     for (let i = 0; i < MAX_CONSECUTIVE_CRASHES; i += 1) {
-      monitor1.handleWorkerCrash({ worker, onCrash: onCrash1, onRestart: vi.fn() })
+      monitor1.handleWorkerCrash({ worker, onCrash: onCrash1 })
     }
-    monitor2.handleWorkerCrash({ worker, onCrash: onCrash2, onRestart: vi.fn() })
+    monitor2.handleWorkerCrash({ worker, onCrash: onCrash2 })
 
     // monitor1 reached its crash limit; monitor2's count is separate
     expect(onCrash1).toHaveBeenLastCalledWith(false)
@@ -669,8 +589,8 @@ describe('SyncWorkerHealthMonitor class', () => {
   })
 
   it('stops and cleans up instance heartbeat without affecting other instances', () => {
-    const monitor1 = new SyncWorkerHealthMonitor()
-    const monitor2 = new SyncWorkerHealthMonitor()
+    const monitor1 = new SyncWorkerHealthMonitor(createReporter())
+    const monitor2 = new SyncWorkerHealthMonitor(createReporter())
 
     const channel1 = new MessageChannel()
     const channel2 = new MessageChannel()
@@ -686,7 +606,6 @@ describe('SyncWorkerHealthMonitor class', () => {
       pingPort: channel1.port1,
       isCurrentWorker: () => true,
       onCrash: vi.fn(),
-      onRestart: vi.fn(),
     })
 
     monitor2.setupWorkerHealthCheck({
@@ -694,7 +613,6 @@ describe('SyncWorkerHealthMonitor class', () => {
       pingPort: channel2.port1,
       isCurrentWorker: () => true,
       onCrash: vi.fn(),
-      onRestart: vi.fn(),
     })
 
     // Stopping monitor1 should clean up monitor1 listeners without touching monitor2

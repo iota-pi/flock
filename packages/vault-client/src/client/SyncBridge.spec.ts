@@ -1,4 +1,5 @@
 import { createSyncBridge } from './SyncBridge'
+import { SyncDOMListeners } from './SyncDOMListeners'
 import * as Comlink from 'comlink'
 import { getVaultStorageNames } from '../shared/storageNames'
 import type { ItemId } from '@vault/shared'
@@ -295,22 +296,15 @@ describe('SyncBridge', () => {
     })
   })
 
-  it('removes online, offline, and visibility event listeners on shutdown', async () => {
-    const windowRemoveSpy = vi.spyOn(window, 'removeEventListener')
-    const documentRemoveSpy = vi.spyOn(document, 'removeEventListener')
+  it('stops the DOM listeners on shutdown', async () => {
+    const stopSpy = vi.spyOn(SyncDOMListeners.prototype, 'stop')
 
     await SyncBridge.initialize('test-account')
+    stopSpy.mockClear()
     await SyncBridge.shutdown()
 
-    expect(windowRemoveSpy).toHaveBeenCalledWith('online', expect.any(Function))
-    expect(windowRemoveSpy).toHaveBeenCalledWith('offline', expect.any(Function))
-    expect(windowRemoveSpy).toHaveBeenCalledWith('pagehide', expect.any(Function))
-    expect(windowRemoveSpy).toHaveBeenCalledWith('focus', expect.any(Function))
-    expect(windowRemoveSpy).toHaveBeenCalledWith('storage', expect.any(Function))
-    expect(documentRemoveSpy).toHaveBeenCalledWith('visibilitychange', expect.any(Function))
-
-    windowRemoveSpy.mockRestore()
-    documentRemoveSpy.mockRestore()
+    expect(stopSpy).toHaveBeenCalledTimes(1)
+    stopSpy.mockRestore()
   })
 
   it('tells the worker when the document becomes hidden, without forcing snapshots up', async () => {
