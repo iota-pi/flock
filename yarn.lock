@@ -4891,6 +4891,7 @@ __metadata:
   dependencies:
     "@aws-sdk/client-dynamodb": "npm:3.1189.0"
     "@aws-sdk/lib-dynamodb": "npm:3.1189.0"
+    "@aws-sdk/util-dynamodb": "npm:^3.996.10"
     "@trpc/server": "npm:^11.36.14"
     "@types/node": "npm:^26.6.12"
     "@vault/shared": "workspace:*"

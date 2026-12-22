@@ -181,6 +181,15 @@ The exception is a snapshot this device knows it may lack something of (see "Hel
 
 OCC would be harmful. A blind relay can't resolve conflicts, so concurrent or offline flushes would churn on retries and eventually quarantine healthy items. OCC is reserved for centralized, non-CRDT state such as `keyringVersion` during key rotation.
 
+### Version-checked uploads (server only so far)
+
+The server can refuse a snapshot that would replace a newer one, but **no client asks it to yet**, so every upload is still LWW as above. A snapshot in `putSnapshots` may carry a `baseVersion`, the server version of the item that the device has merged (0 for none):
+
+- **The write then succeeds only if the stored version is no newer,** or the row has none. Without a `baseVersion`, nothing is checked.
+- **A refused snapshot is listed in `conflicts`,** with the stored `version` and encrypted `heads` as the manifest gives them, so a client can tell whether it already has that snapshot's changes without fetching it. The field is left out when there are none, as an older server always does.
+- **A conflict isn't a failure.** The rest of the batch is written, `success` is false only if some write failed, and nothing is added to the storage used. The item is in neither `results` nor `persisted`.
+- **Deletes are never checked,** and a tombstone still takes a late snapshot as it always has: the item stays deleted, its version goes up, and that isn't a conflict.
+
 ### Held snapshots
 
 The log can restore an item without a change that only the server's snapshot holds: one whose row is gone, or one an older build delivered by snapshot alone because it was too large for a row. If the item's fetch then fails on its own (the server refuses it, or it won't decrypt), the poll goes on, and an upload would replace that snapshot with less. If no other device that has the change comes back, it's lost for good. S2 can't help, because nothing here shows that anything is missing.

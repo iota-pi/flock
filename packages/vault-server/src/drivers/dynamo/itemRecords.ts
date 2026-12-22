@@ -5,19 +5,33 @@ import {
   type UpdateCommandOutput,
 } from '@aws-sdk/lib-dynamodb'
 import { chunk, CryptoResultSchema, type ItemId, type ManifestEntry } from '@vault/shared'
-import type { BaseData, FetchedVaultItem, ItemFormatSummary, SetItemResult, VaultItem } from '../vaultDriver'
+import type {
+  BaseData,
+  FetchedVaultItem,
+  ItemFormatSummary,
+  SetItemOptions,
+  SetItemResult,
+  VaultItem,
+} from '../vaultDriver'
 import type { VaultTableNames } from './config'
 import { buildUpdateParams, partitionKeyCondition, projection, RawUpdateValue } from './expressions'
 import { sendBatchWithRetry } from './batchRetry'
 import { fromStoredItem, storedItemSize, toStoredItem, validateItem } from './items'
-import { queryAll, sendConditional, type DynamoContext } from './commands'
+import { queryAll, sendConditional, sendUnlessRefused, type DynamoContext } from './commands'
 import { MANIFEST_INDEX } from './tables'
 
 const FETCH_BATCH_SIZE = 100
 
 const ITEM_DATA_PROJECTION = projection(['item', 'metadata', 'cipher', 'snapshot', 'version'])
 
-export async function setItem({ client, tables }: DynamoContext, item: VaultItem): Promise<SetItemResult> {
+/** The attributes `readManifestEntry` needs of a refused write's record */
+const CONFLICT_ATTRIBUTES = ['version', 'metadata', 'deleted', 'heads']
+
+export async function setItem(
+  { client, tables }: DynamoContext,
+  item: VaultItem,
+  { baseVersion }: SetItemOptions = {},
+): Promise<SetItemResult> {
   const itemToPersist = toStoredItem(item)
 
   // Measured as stored, with the snapshot in binary. Clients limit its base64 text, which is
@@ -28,9 +42,22 @@ export async function setItem({ client, tables }: DynamoContext, item: VaultItem
   // the stored one (hydration merges, so that is harmless), but must keep the item deleted.
   if (itemToPersist.metadata.deleted !== true) {
     const update = itemUpdate(itemToPersist)
-    const written = await sendConditional(client, updateItemCommand(tables, itemToPersist, update, { unlessDeleted: true }))
-    if (written) {
-      return writeResult(itemToPersist, update, written)
+    const command = updateItemCommand(tables, itemToPersist, update, { unlessDeleted: true, baseVersion })
+    if (baseVersion === undefined) {
+      const written = await sendConditional(client, command)
+      if (written) {
+        return writeResult(itemToPersist, update, written)
+      }
+    } else {
+      const outcome = await sendUnlessRefused(client, command, CONFLICT_ATTRIBUTES)
+      if ('written' in outcome) {
+        return writeResult(itemToPersist, update, outcome.written)
+      }
+      // A tombstone refuses every live snapshot, whatever its version, so that's no conflict
+      const { isDeleted, ...conflict } = readManifestEntry(outcome.refusedBy, itemToPersist.item as ItemId)
+      if (!isDeleted) {
+        return { version: 0, storageDelta: 0, conflict }
+      }
     }
   }
   // Nothing reads a deleted item's content (clients learn of the delete from the manifest), so a
@@ -88,14 +115,17 @@ function tombstoneUpdate(tombstone: VaultItem): ItemUpdate {
 
 /**
  * Writes an item and bumps its version. With `unlessDeleted`, the write fails its condition on a
- * tombstone, and with `mustExist`, on an item the table doesn't have.
+ * tombstone, and with `mustExist`, on an item the table doesn't have. A `baseVersion` given with
+ * `unlessDeleted` also fails it on a newer version, and has the failure return the stored record. A
+ * row from before versions existed has none, and takes the write.
  */
 function updateItemCommand(
   tables: VaultTableNames,
   item: VaultItem,
   { set, remove }: ItemUpdate,
-  { unlessDeleted = false, mustExist = false } = {},
+  { unlessDeleted = false, mustExist = false, baseVersion }: { unlessDeleted?: boolean, mustExist?: boolean } & SetItemOptions = {},
 ): UpdateCommand {
+  const isVersionChecked = unlessDeleted && baseVersion !== undefined
   return new UpdateCommand({
     TableName: tables.items,
     Key: {
@@ -112,9 +142,10 @@ function updateItemCommand(
       condition: unlessDeleted
         ? {
           expression: '(attribute_not_exists(#metadata.#deleted) OR #metadata.#deleted <> :true)'
-            + ' AND (attribute_not_exists(#deleted) OR #deleted <> :true)',
+            + ' AND (attribute_not_exists(#deleted) OR #deleted <> :true)'
+            + (isVersionChecked ? ' AND (attribute_not_exists(#version) OR #version <= :baseVersion)' : ''),
           names: { '#deleted': 'deleted' },
-          values: { ':true': true },
+          values: { ':true': true, ...(isVersionChecked ? { ':baseVersion': baseVersion } : {}) },
         }
         : mustExist
           ? { expression: 'attribute_exists(#item)', names: { '#item': 'item' } }
@@ -123,6 +154,7 @@ function updateItemCommand(
     // The record as it was before this write, which gives both the version the write made and how
     // much it grew the item. Unlike a read, returning it costs no read capacity.
     ReturnValues: 'ALL_OLD',
+    ...(isVersionChecked ? { ReturnValuesOnConditionCheckFailure: 'ALL_OLD' } : {}),
   })
 }
 
@@ -173,15 +205,7 @@ export async function fetchManifest({ client, tables }: DynamoContext, { account
   for await (const record of records) {
     const itemId = readItemId(record)
     if (!itemId) continue
-    const isDeleted = record.metadata?.deleted === true || record.deleted === true
-    const version = typeof record.version === 'number' ? record.version : 1
-    const heads = isDeleted ? undefined : CryptoResultSchema.safeParse(record.heads).data
-    manifest.push({
-      itemId,
-      version,
-      ...(isDeleted ? { isDeleted: true } : {}),
-      ...(heads ? { heads } : {}),
-    })
+    manifest.push(readManifestEntry(record, itemId))
   }
 
   return manifest
@@ -247,6 +271,20 @@ export async function fetchByIds(
   )
 
   return batchResults.flat().map(fromStoredItem)
+}
+
+/** What the manifest says of an items-table record */
+function readManifestEntry(record: Record<string, unknown>, itemId: ItemId): ManifestEntry {
+  const metadata = record.metadata as Partial<VaultItem['metadata']> | undefined
+  const isDeleted = metadata?.deleted === true || record.deleted === true
+  const version = typeof record.version === 'number' ? record.version : 1
+  const heads = isDeleted ? undefined : CryptoResultSchema.safeParse(record.heads).data
+  return {
+    itemId,
+    version,
+    ...(isDeleted ? { isDeleted: true } : {}),
+    ...(heads ? { heads } : {}),
+  }
 }
 
 /** The item ID of an items-table record, or undefined for a record without one */

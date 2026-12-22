@@ -63,7 +63,7 @@ describe('snapshotService.persistSnapshots', () => {
         iv: 'iv-1',
         cipher: 'cipher-1',
       },
-    })
+    }, { baseVersion: undefined })
     expect(vault.set).toHaveBeenNthCalledWith(2, {
       account: 'acct-1',
       item: 'item-2',
@@ -76,7 +76,7 @@ describe('snapshotService.persistSnapshots', () => {
         cipher: 'cipher-2',
         kver: 'k2',
       },
-    })
+    }, { baseVersion: undefined })
   })
 
   it('persists a payload-less tombstone without a snapshot key', async () => {
@@ -268,7 +268,10 @@ describe('snapshotService.persistSnapshots storage quota', () => {
     }, full)
 
     expect(result).toEqual({ success: true, persisted: 1, total: 1, results: [{ itemId: 'item-1', version: 3 }] })
-    expect(vault.set).toHaveBeenCalledWith({ account: 'acct-1', item: 'item-1', metadata: { iv: '', deleted: true } })
+    expect(vault.set).toHaveBeenCalledWith(
+      { account: 'acct-1', item: 'item-1', metadata: { iv: '', deleted: true } },
+      { baseVersion: undefined },
+    )
     expect(vault.addStorageUsage).toHaveBeenCalledWith({ account: 'acct-1', bytes: -500 })
   })
 
@@ -294,7 +297,7 @@ describe('snapshotService.persistSnapshots storage quota', () => {
       snapshots: [{ itemId: 'item-1' as ItemId, deleted: true, snapshot }],
     }, ROOM)
 
-    expect(vault.set).toHaveBeenCalledWith(expect.objectContaining({ snapshot }))
+    expect(vault.set).toHaveBeenCalledWith(expect.objectContaining({ snapshot }), { baseVersion: undefined })
   })
 
   it('still accepts deletions once the account is at its quota', async () => {

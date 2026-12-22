@@ -82,15 +82,30 @@ export interface LogPushResult {
   seq: number
 }
 
+/** The stored snapshot that an upload was refused for, as the manifest lists it */
+export type SnapshotConflict = Omit<ManifestEntry, 'isDeleted'>
+
 /** What writing an item did */
 export interface SetItemResult {
   /**
-   * The version the write gave the item, or 0 when nothing was written: a tombstone without a
-   * payload for an item the server doesn't have, which only an existing item may take
+   * The version the write gave the item, or 0 when nothing was written: a refused write (see
+   * `conflict`), or a tombstone without a payload for an item the server doesn't have, which only an
+   * existing item may take
    */
   version: number
   /** How many bytes the write added to the account's stored items (negative when it shrank them) */
   storageDelta: number
+  /** Set when nothing was written because the stored version is newer than the `baseVersion` given */
+  conflict?: SnapshotConflict
+}
+
+export interface SetItemOptions {
+  /**
+   * The version of the item that the writer has merged (0 for none). When given, a newer stored
+   * version is left alone and returned as a `conflict`. Deletes ignore it, as does a deleted item,
+   * which takes a late write as it always does.
+   */
+  baseVersion?: number
 }
 
 export interface ReadLogInput {
@@ -182,7 +197,7 @@ export interface VaultDriver {
   listItemFormats(data: BaseData): Promise<ItemFormatSummary[]>
 
   /** Writes an item. Callers add its `storageDelta` to the account's usage with `addStorageUsage`. */
-  set(item: VaultItem): Promise<SetItemResult>
+  set(item: VaultItem, options?: SetItemOptions): Promise<SetItemResult>
 
   /** Adds `bytes` (which may be negative) to the account's `storageBytes` */
   addStorageUsage(data: BaseData & { bytes: number }): Promise<void>

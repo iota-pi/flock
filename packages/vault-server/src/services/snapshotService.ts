@@ -1,15 +1,22 @@
 import type { z } from 'zod'
-import type { VaultItem, VaultDriver } from '../drivers/vaultDriver'
+import type { SnapshotConflict, VaultItem, VaultDriver } from '../drivers/vaultDriver'
 import type { PutSnapshotBatchSchema, ItemId } from '@vault/shared'
 import { QuotaExceededError } from '../errors'
 
 export type PutSnapshotInput = z.infer<typeof PutSnapshotBatchSchema>
 
 export interface PersistSnapshotsResult {
+  /** Whether no write failed. A conflict isn't a failure, so only `results` says what was stored. */
   success: boolean
+  /** How many of the `total` snapshots were stored, which is how many `results` there are */
   persisted: number
   total: number
   results: Array<{ itemId: ItemId; version: number }>
+  /**
+   * The snapshots refused because the item has a newer version than their `baseVersion`, with what is
+   * stored. They're in neither `results` nor the storage used. Left out when there are none.
+   */
+  conflicts?: SnapshotConflict[]
 }
 
 /** The account's storage as it was when the request came in */
@@ -21,7 +28,7 @@ export interface StorageAllowance {
 
 /**
  * Persists a batch of encrypted item snapshots, each written on its own. Logs any write that fails
- * and reports which ones were persisted.
+ * and reports which ones were persisted, and which were refused for a newer stored version.
  *
  * An account at its storage quota can still delete items. Its tombstones are written without their
  * payloads, which the driver would drop anyway, and so only mark items it already has deleted (it
@@ -62,16 +69,17 @@ export async function persistSnapshots(
         ...(snapshot.snapshot && snapshot.heads ? { heads: snapshot.heads } : {}),
       }
 
-      const setResult = await vault.set(item)
+      const setResult = await vault.set(item, { baseVersion: snapshot.baseVersion })
       return {
         itemId: snapshot.itemId,
         version: setResult.version,
         storageDelta: setResult.storageDelta,
+        conflict: setResult.conflict,
       }
     })
   )
 
-  const persistedResults = results.flatMap((result, index) => {
+  const completed = results.flatMap((result, index) => {
     if (result.status === 'fulfilled') {
       return [result.value]
     }
@@ -81,6 +89,8 @@ export async function persistSnapshots(
     )
     return []
   })
+  const persistedResults = completed.filter(result => !result.conflict)
+  const conflicts = completed.flatMap(({ conflict }) => conflict ?? [])
   const storageDelta = persistedResults.reduce((sum, result) => sum + result.storageDelta, 0)
   if (storageDelta !== 0) {
     // Not in the same transaction as the writes: if this fails, usage drifts low until a recount
@@ -89,10 +99,11 @@ export async function persistSnapshots(
   const persisted = persistedResults.length
 
   return {
-    success: persisted === input.snapshots.length,
+    success: completed.length === input.snapshots.length,
     persisted,
     total: input.snapshots.length,
     results: persistedResults.map(({ itemId, version }) => ({ itemId, version })),
+    ...(conflicts.length > 0 ? { conflicts } : {}),
   }
 }
 

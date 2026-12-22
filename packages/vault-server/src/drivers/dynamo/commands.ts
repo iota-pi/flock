@@ -1,3 +1,4 @@
+import type { ConditionalCheckFailedException } from '@aws-sdk/client-dynamodb'
 import {
   type DynamoDBDocumentClient,
   type PutCommand,
@@ -8,6 +9,7 @@ import {
   type UpdateCommand,
   type UpdateCommandOutput,
 } from '@aws-sdk/lib-dynamodb'
+import { unmarshall } from '@aws-sdk/util-dynamodb'
 import { isConditionalCheckFailure } from './dynamoErrors'
 import type { VaultTableNames } from './config'
 
@@ -34,6 +36,32 @@ export async function sendConditional(client: DynamoDBDocumentClient, command: P
       throw error
     }
     return undefined
+  }
+}
+
+/**
+ * Sends an update that asks for the stored record when its condition fails
+ * (`ReturnValuesOnConditionCheckFailure`). Resolves to that record then, instead of throwing, with
+ * only the given attributes of it: the rest, such as a whole snapshot, is dropped undecoded.
+ */
+export async function sendUnlessRefused(
+  client: DynamoDBDocumentClient,
+  command: UpdateCommand,
+  attributes: readonly string[],
+): Promise<{ written: UpdateCommandOutput } | { refusedBy: Record<string, unknown> }> {
+  try {
+    return { written: await client.send(command) }
+  } catch (error) {
+    if (!isConditionalCheckFailure(error)) {
+      throw error
+    }
+    // The document client doesn't unmarshall what an error carries
+    const { Item: stored } = error as ConditionalCheckFailedException
+    if (!stored) {
+      throw new Error('A refused write came back without the stored record', { cause: error })
+    }
+    const wanted = Object.entries(stored).filter(([name]) => attributes.includes(name))
+    return { refusedBy: unmarshall(Object.fromEntries(wanted)) }
   }
 }
 

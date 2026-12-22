@@ -11,6 +11,11 @@ export const VaultSnapshotSchema = z.object({
    * them, so a device that already has those changes can skip fetching the snapshot.
    */
   heads: CryptoResultSchema.optional(),
+  /**
+   * The server version of the item this device has merged, or 0 for none. When given, the server
+   * refuses the snapshot, unless it's a delete, if it has a newer version stored.
+   */
+  baseVersion: z.number().int().min(0).optional(),
 }).superRefine((s, ctx) => {
   if (!s.snapshot && s.deleted !== true) {
     ctx.addIssue({
