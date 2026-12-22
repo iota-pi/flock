@@ -135,9 +135,9 @@ describe('DynamoDriver version-checked writes', () => {
     expect((await readRow())?.heads).toEqual(encrypted(`${winner.content}-heads`))
   })
 
-  it('adds nothing to the storage used, and logs nothing, for a conflict', async () => {
+  it('adds nothing to the storage used, and logs only counts, for a conflict', async () => {
     await driver.createAccount({ account, authToken: 'token', salt: 'salt', iterations: 1000 })
-    const logged = (['error', 'warn', 'info', 'log'] as const).map(level => vi.spyOn(console, level))
+    const logged = (['error', 'warn', 'info', 'log'] as const).map(level => vi.spyOn(console, level).mockImplementation(() => {}))
     const put = (content: string, baseVersion?: number) => persistSnapshots(driver, {
       account,
       snapshots: [{ itemId: item, snapshot: encrypted(content), baseVersion }],
@@ -149,6 +149,6 @@ describe('DynamoDriver version-checked writes', () => {
 
     expect(result.conflicts).toEqual([{ itemId: item, version: 1 }])
     expect((await driver.getAccountRecord({ account }))?.storageBytes).toBe(usedBytes)
-    for (const spy of logged) expect(spy).not.toHaveBeenCalled()
+    expect(logged.flatMap(spy => spy.mock.calls)).toEqual([['{"event":"snapshotVersionCheck","checked":1,"refused":1}']])
   })
 })

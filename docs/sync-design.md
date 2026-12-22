@@ -198,6 +198,17 @@ What the client does with a conflict (`SnapshotConflicts`):
 
 **A snapshot that won't decrypt can be replaced, but only that one.** No device could read it, so once it's quarantined (`snapshotDecryption`) its version goes up as the item's `baseVersion` if that's higher than the one merged (`allowReplacing`), and a newer snapshot still conflicts. The version is read back from the recovery entry at start. It isn't recorded as merged. A key that hasn't come isn't a decryption failure, so it never allows this, and neither does a held item's mark (below).
 
+**The server counts refusals** (`logVersionChecks`). Each `putSnapshots` request with at least one live snapshot that has a `baseVersion` logs one line, such as `{"event":"snapshotVersionCheck","checked":3,"refused":1}`, and other requests log none. It holds counts only, never anything about the account or its items. To total them per UTC day, run this in CloudWatch Logs Insights on the `VaultApi` function's log group, which keeps a month:
+
+```
+filter @message like /"event":"snapshotVersionCheck"/
+| parse @message /"checked":(?<checkedCount>\d+),"refused":(?<refusedCount>\d+)/
+| stats sum(checkedCount) as totalChecked, sum(refusedCount) as totalRefused, 100 * sum(refusedCount) / sum(checkedCount) as refusedPercent by bin(1d) as day
+| sort day desc
+```
+
+This is how often the server refuses an upload, not how often a device lacked something. A client can settle a refusal from the returned heads alone, with no fetch, and those count too. An item that's sent again counts again, and a checked snapshot whose write failed counts as checked.
+
 ### Held snapshots
 
 The log can restore an item without a change that only the server's snapshot holds: one whose row is gone, or one an older build delivered by snapshot alone because it was too large for a row. If the item's fetch then fails on its own (the server refuses it, or it won't decrypt), the poll goes on, and an upload could replace that snapshot with less: an older server doesn't check versions, and this device's base version may not say what its doc lacks. If no other device that has the change comes back, it's lost for good. S2 can't help, because nothing here shows that anything is missing.

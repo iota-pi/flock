@@ -191,6 +191,71 @@ describe('snapshotService.persistSnapshots', () => {
   })
 })
 
+describe('snapshotService.persistSnapshots version check counts', () => {
+  const CONTENT = { iv: 'iv', cipher: 'cipher' }
+
+  /** Persists the snapshots, refusing `item-refused-*` and failing `item-failed-*`, and returns what was logged */
+  async function persistAndReadLog(
+    snapshots: Array<{ itemId: string; baseVersion?: number; deleted?: boolean; snapshot?: typeof CONTENT }>,
+    vaultOverrides: Partial<VaultDriver> = {},
+  ) {
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    const info = vi.spyOn(console, 'info').mockImplementation(() => {})
+    const vault = {
+      ...createMockVault(),
+      set: vi.fn(async ({ item }: { item: ItemId }) => {
+        if (item.startsWith('item-failed')) throw new Error('DynamoDB put failed')
+        return item.startsWith('item-refused')
+          ? { version: 7, storageDelta: 0, conflict: { itemId: item, version: 7, heads: CONTENT } }
+          : { version: 1, storageDelta: 5 }
+      }),
+      ...vaultOverrides,
+    } as unknown as VaultDriver
+    await persistSnapshots(vault, {
+      account: 'acct-1',
+      snapshots: snapshots.map(snapshot => ({ ...snapshot, itemId: snapshot.itemId as ItemId })),
+    }, ROOM).catch(() => undefined)
+    return info.mock.calls
+  }
+
+  // The query in docs/sync-design.md parses this exact text, and it must hold nothing but counts
+  it('logs one line with how many snapshots were checked and refused', async () => {
+    const logged = await persistAndReadLog([
+      { itemId: 'item-1', snapshot: CONTENT, baseVersion: 0 },
+      { itemId: 'item-2', snapshot: CONTENT, baseVersion: 3 },
+      { itemId: 'item-refused-1', snapshot: CONTENT, baseVersion: 3 },
+      { itemId: 'item-failed-1', snapshot: CONTENT, baseVersion: 3 },
+      { itemId: 'item-unversioned', snapshot: CONTENT },
+      { itemId: 'item-deleted', deleted: true, snapshot: CONTENT, baseVersion: 3 },
+    ])
+
+    expect(logged).toEqual([['{"event":"snapshotVersionCheck","checked":4,"refused":1}']])
+  })
+
+  it('logs a request with nothing refused, which the total needs', async () => {
+    const logged = await persistAndReadLog([{ itemId: 'item-1', snapshot: CONTENT, baseVersion: 0 }])
+
+    expect(logged).toEqual([['{"event":"snapshotVersionCheck","checked":1,"refused":0}']])
+  })
+
+  it('logs nothing without a live snapshot that has a base version', async () => {
+    const logged = await persistAndReadLog([
+      { itemId: 'item-unversioned', snapshot: CONTENT },
+      { itemId: 'item-deleted', deleted: true, baseVersion: 3 },
+    ])
+
+    expect(logged).toEqual([])
+  })
+
+  it('still logs when updating the storage used fails', async () => {
+    const logged = await persistAndReadLog([{ itemId: 'item-1', snapshot: CONTENT, baseVersion: 0 }], {
+      addStorageUsage: vi.fn(async () => { throw new Error('DynamoDB update failed') }),
+    })
+
+    expect(logged).toHaveLength(1)
+  })
+})
+
 describe('snapshotService.persistSnapshots storage quota', () => {
   const snapshot = { iv: 'iv', cipher: 'cipher' }
   const full: StorageAllowance = { usedBytes: 1000, quotaBytes: 1000 }
