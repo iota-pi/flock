@@ -96,6 +96,11 @@ Where reading stopped, and whether the device is catching up, is one state value
 An entry that can't be applied yet (a failed decryption, a missing key, missing dependencies or a doc that won't load) is parked as ciphertext, and the puller moves on. The `ItemReconciler` owns those items, and is the one targeted path for bringing a single item up to date away from manifest sync. Anything that needs one item's snapshot calls `reconcile(itemId, { fetch })`.
 
 - **Retries.** It fetches the item's snapshot at once, then re-applies the parked rows in seq order until nothing is missing. Later rows for the item, manifest syncs and keyring updates re-apply them, but only the first attempt, a keyring update and the backoff (`GAP_HEAL_DELAYS`) fetch the snapshot again: authors upload one only every 15 min to 1 h.
+- **A fetch that fails for one item** (the response lacks it, the server refuses it, its key hasn't come, or merging it throws) doesn't fail the poll, so the item stays with the reconciler and is fetched again on the same backoff, which settles at hourly and never brings a poll forward. That ends when:
+  - its snapshot merges, or the item turns out to be deleted;
+  - the snapshot is quarantined, because it won't decrypt or failed to merge `REPEATED_ERROR_LIMIT` times in a row. A keyring update, a newer version or the user's Retry fetches it again;
+  - a manifest shows that the server doesn't have it. `restoreMissing` and "Replace from server" run a manifest sync before the fetch, so theirs isn't repeated at all;
+  - a manifest sync merges it or skips it as quarantined. One that couldn't merge it either leaves the backoff as it was.
 - **After a day** (`missingChangesQuarantine`) of missing dependencies or failing to apply, the item is quarantined as `missingChanges`. It stays usable and keeps retrying, and a heal clears the quarantine.
 - **A row that won't decrypt** quarantines its item as `pullDecryption` after `MAX_PULL_RETRIES` (5), and is dropped once the quarantine is recorded. **A row waiting for a key** is never quarantined.
 - **A keyring update** also re-fetches every item quarantined for its server copy (`isServerCopyQuarantine`).
@@ -264,7 +269,7 @@ V_base advances only when this device pushes or hydrates a snapshot, not when th
 - Anything that can't be checked is fetched as usual. A heads failure never quarantines an item. Forced syncs skip the check.
 - **Every write sets or removes `heads`** (`updateItemCommand`). Heads left from an older snapshot, paired with a newer version, would make clients skip a snapshot they need.
 
-An item whose hydration throws at `REPEATED_ERROR_LIMIT` (3) manifest syncs in a row this session is quarantined as `unknown`. Otherwise no sync would count as complete, and the device level would never be recorded.
+An item whose hydration throws at `REPEATED_ERROR_LIMIT` (3) fetches in a row this session, by manifest syncs or the reconciler, is quarantined as `unknown`. Otherwise no sync would count as complete, and the device level would never be recorded.
 
 ## Deletion and IDs
 

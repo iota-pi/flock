@@ -295,14 +295,17 @@ describe('ManifestSyncManager', () => {
     it('runs inside the minimum gap when one is requested now, and says it fetched the manifest', async () => {
       mockListItemIds.mockResolvedValue(['item-1'])
       mockGetLastManifestSyncTime.mockResolvedValue(Date.now())
-      mockFetchManifest.mockResolvedValue({ manifest: [] })
+      mockFetchManifest.mockResolvedValue({
+        manifest: [{ itemId: 'item-1', version: 1, modifiedAt: 0, isDeleted: false }],
+      })
+      mockFetchSnapshotsByIds.mockResolvedValue({ items: [] })
       const onManifestSynced = vi.fn()
       const manager = createManager({ ...depsObj, onManifestSynced } as any)
 
       expect(await sync(manager, 'now')).toMatchObject({ fetchedManifest: true })
 
       expect(mockFetchManifest).toHaveBeenCalledTimes(1)
-      expect(onManifestSynced).toHaveBeenCalledTimes(1)
+      expect(onManifestSynced.mock.calls).toEqual([[{ serverItemIds: ['item-1'], unmerged: ['item-1'] }]])
     })
 
     it('runs one sync for several requests, at the strongest mode', async () => {
