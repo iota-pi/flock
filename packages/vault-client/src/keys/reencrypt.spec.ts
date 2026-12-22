@@ -53,7 +53,7 @@ describe('reencryptAllItems coordinator', () => {
     expect(localStorage.getItem(`${REENCRYPT_PENDING_KEY_PREFIX}test-account`)).toBeNull()
   })
 
-  it('waits until the worker could push before rotating, passing the options through', async () => {
+  it('has the worker catch up before rotating, passing the options through', async () => {
     const order: string[] = []
     vi.mocked(SyncBridge.prepareReencryption).mockImplementationOnce(async () => {
       order.push('prepare')
@@ -71,10 +71,10 @@ describe('reencryptAllItems coordinator', () => {
     expect(SyncBridge.reencryptAllItems).toHaveBeenCalledWith(expect.any(Function), { ...options, belowKeyVersion: '3' })
   })
 
-  it('changes nothing when the worker cannot push yet', async () => {
-    vi.mocked(SyncBridge.prepareReencryption).mockRejectedValueOnce(new Error('waiting to catch up'))
+  it('changes nothing when the worker cannot catch up', async () => {
+    vi.mocked(SyncBridge.prepareReencryption).mockRejectedValueOnce(new Error('could not start'))
 
-    await expect(reencryptAllItems(SyncBridge, 'test-account')).rejects.toThrow('waiting to catch up')
+    await expect(reencryptAllItems(SyncBridge, 'test-account')).rejects.toThrow('could not start')
 
     expect(rotateVaultKey).not.toHaveBeenCalled()
     expect(SyncBridge.reencryptAllItems).not.toHaveBeenCalled()

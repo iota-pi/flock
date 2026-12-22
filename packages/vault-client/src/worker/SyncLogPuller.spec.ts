@@ -336,9 +336,7 @@ describe('SyncLogPuller', () => {
 
       expect(fresh.isCaughtUp).toBe(false)
 
-      const caughtUp = fresh.whenCaughtUp()
       fresh.onCatchUpSynced()
-      await caughtUp
       expect(fresh.isCaughtUp).toBe(true)
       await fresh.shutdown({ clearLocalData: true })
     })

@@ -11,14 +11,14 @@ type ProgressListener = (done: number, total: number) => void
 export interface ReencryptionTarget {
   updateVaultKey(vaultKey: string): Promise<void>
   reencryptAllItems(onProgress: ProgressListener, options: ReencryptCallOptions & ReencryptScope): Promise<ReencryptResult>
-  /** Waits until a re-encryption could push, without rewriting anything */
+  /** Catches the device up as a re-encryption does first, without rewriting anything. Rejects if it can't. */
   prepareReencryption(options?: ReencryptCallOptions): Promise<void>
 }
 
 /**
- * Rotates to a new random data key and re-encrypts every item with it. It first waits until the
- * worker could push, so that a device that can't (another tab is the account's active tab, or it hasn't
- * caught up) gives up with nothing changed rather than leaving the key rotated and nothing rewritten.
+ * Rotates to a new random data key and re-encrypts every item with it. It first has the worker catch
+ * up, so that a device that can't (another tab is the account's active tab, or sync is failing) gives up
+ * with nothing changed rather than leaving the key rotated and nothing rewritten.
  * If it fails once the key has rotated, `resumeReencryption` finishes it without rotating again.
  */
 export async function reencryptAllItems(
