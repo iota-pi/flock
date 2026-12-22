@@ -90,6 +90,20 @@ describe('SnapshotBuilder', () => {
     expect(mockSave).not.toHaveBeenCalled()
   })
 
+  it('sends the version read with the doc\'s save, whatever merges while it encrypts', async () => {
+    let version = 3
+    const encryptBytes = keys.encryptBytes.bind(keys)
+    vi.spyOn(keys, 'encryptBytes').mockImplementation(async (...args) => {
+      version = 4
+      return encryptBytes(...args)
+    })
+    const syncState = { ...noLogCoverage, getReplaceableVersion: () => version }
+
+    const result = await new SnapshotBuilder(mockDocStore, keys, passthroughCodec, syncState).build('item-1' as ItemId)
+
+    expect(result).toMatchObject({ type: 'success', snapshot: { baseVersion: 3 } })
+  })
+
   it('builds a snapshot successfully under normal conditions', async () => {
     const result = await new SnapshotBuilder(mockDocStore, keys, testCodec, noLogCoverage).build('item-1' as ItemId)
 
@@ -98,6 +112,7 @@ describe('SnapshotBuilder', () => {
       snapshot: {
         itemId: 'item-1',
         snapshot: { iv: 'mock-iv', cipher: 'mock-cipher', kver: '1' },
+        baseVersion: 0,
         deleted: undefined,
         heads: { iv: 'mock-iv', cipher: 'mock-cipher', kver: '1' },
       },
@@ -177,7 +192,8 @@ describe('SnapshotBuilder', () => {
     const syncState = {
       isCovered: vi.fn().mockReturnValue(false),
       getBaseVersion: vi.fn().mockReturnValue(2),
-      isAwaitingSnapshot: vi.fn().mockReturnValue(false),
+      getReplaceableVersion: vi.fn().mockReturnValue(2),
+      isHeld: vi.fn().mockReturnValue(false),
     }
 
     const result = await new SnapshotBuilder(mockDocStore, keys, passthroughCodec, syncState).build('item-1' as ItemId)
@@ -190,7 +206,7 @@ describe('SnapshotBuilder', () => {
 
   describe('while the item waits for the server\'s snapshot', () => {
     const build = (isCovered: boolean) => new SnapshotBuilder(
-      mockDocStore, keys, passthroughCodec, { ...noLogCoverage, isCovered: () => isCovered, isAwaitingSnapshot: () => true },
+      mockDocStore, keys, passthroughCodec, { ...noLogCoverage, isCovered: () => isCovered, isHeld: () => true },
     ).build('item-1' as ItemId)
 
     it('holds it, without saving it', async () => {

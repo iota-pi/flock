@@ -56,7 +56,7 @@ export interface ChangeOutboxDeps {
     ItemSyncState,
     | 'getServerHeads' | 'setServerHeads' | 'save' | 'requestSave' | 'hasUnsaved'
     | 'markPending' | 'clearPending' | 'recordPendingBlocked' | 'getPendingTick' | 'listPending'
-    | 'isAwaitingSnapshot'
+    | 'isHeld'
   >
   /** Sends messages in one `pollLog` and handles the log it reads (see LogExchange) */
   exchange: LogExchange
@@ -376,7 +376,7 @@ export class ChangeOutbox {
       return
     }
     // Recreating it now would copy an item that may lack what the server's snapshot holds
-    if (this.deps.itemSyncState.isAwaitingSnapshot(itemId)) return
+    if (this.deps.itemSyncState.isHeld(itemId)) return
     await this.deps.oversizedItems.quarantine(itemId, encryptedLength(size))
   }
 

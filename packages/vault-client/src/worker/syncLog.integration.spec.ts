@@ -404,7 +404,10 @@ describe('sync log', () => {
   })
 
   describe('snapshot coverage', () => {
-    /** Two devices with one item, where A's new change is hidden from B while B uploads its own */
+    /**
+     * Two devices with one item, where A's new change is hidden from B while B, on a build that doesn't
+     * send base versions, uploads its own
+     */
     async function raceSnapshots() {
       const a = await startDevice('device-a')
       const b = await startDevice('device-b')
@@ -416,7 +419,7 @@ describe('sync log', () => {
       await b.edit(itemId, { body: 'from b' })
       await a.uploadSnapshots()
       server.hiddenSeqs.add(server.head)
-      await b.uploadSnapshots()
+      await server.withoutBaseVersions(() => b.uploadSnapshots())
       server.hiddenSeqs.clear()
       return { a, b, itemId }
     }
@@ -1417,7 +1420,7 @@ describe('sync log', () => {
       expect(await b.heads(itemId)).toEqual(await a.heads(itemId))
     })
 
-    // An upload is unconditional, so A's replaced the only copy when just B's snapshot held the change
+    // Uploads were unconditional, so A's replaced the only copy when just B's snapshot held the change
     it('keeps a large edit when its author never returns and another device uploads before a manifest sync', async () => {
       const large = text(380_000)
       const { a: author, b: other, itemId } = await largeChange({ large })
@@ -1778,7 +1781,7 @@ describe('sync log', () => {
       await b.sync()
       expect(fetchSnapshots).toHaveBeenCalled()
 
-      // Uploads are last-write-wins: the device holding what the replaced snapshot held uploads it again (S2)
+      // Whichever device uploads next, the server ends up with both changes
       await a.manifestSync()
       await a.uploadSnapshots()
       await b.manifestSync()
@@ -2068,8 +2071,13 @@ describe('sync log', () => {
       await a.uploadSnapshots()
       server.hiddenSeqs.add(server.head)
 
-      await b.services.snapshotRewriter.request({ belowKeyVersion: await rotateKey(keys) })
+      // B's build doesn't send base versions
+      const belowKeyVersion = await rotateKey(keys)
+      await server.withoutBaseVersions(() => b.services.snapshotRewriter.request({ belowKeyVersion }))
       server.hiddenSeqs.clear()
+      expect(Automerge.load<{ title: string }>(
+        await keys.decryptBytes(server.items.get(itemId)!.snapshot!, itemId),
+      ).title).toBe('first')
       await a.poll()
       await a.manifestSync()
       await a.uploadSnapshots()

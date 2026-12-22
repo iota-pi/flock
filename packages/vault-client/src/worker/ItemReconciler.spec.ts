@@ -109,6 +109,16 @@ describe('ItemReconciler', () => {
     expect(onHealingChange).toHaveBeenLastCalledWith(false)
   })
 
+  it('fetches a refused item\'s snapshot at the next poll, without asking for one or showing it as healing', async () => {
+    reconciler.fetchAtNextPoll(ITEM)
+
+    expect(onWorkDue).not.toHaveBeenCalled()
+    expect(onHealingChange).not.toHaveBeenCalled()
+
+    await reconciler.runDue()
+    expect(fetchSnapshots).toHaveBeenCalledExactlyOnceWith([ITEM], undefined)
+  })
+
   it('stores the healed docs before deleting their rows', async () => {
     const other = 'item-2' as ItemId
     await reconciler.park(entry(1), 'missingDeps')

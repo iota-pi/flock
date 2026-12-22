@@ -631,6 +631,96 @@ describe('ItemSyncState', () => {
     })
   })
 
+  describe('server versions this device hasn\'t merged', () => {
+    it('hold the item until that version, or a newer one, has merged', async () => {
+      const state = createState()
+      state.raiseBaseVersion(ITEM_1, 2)
+
+      expect(state.noteServerVersion(ITEM_1, 2)).toBe(false)
+      expect(state.noteServerVersion(ITEM_1, 4)).toBe(true)
+      expect(state.noteServerVersion(ITEM_1, 3)).toBe(true)
+      expect(state.isHeld(ITEM_1)).toBe(true)
+      expect(state.isAwaitingSnapshot(ITEM_1)).toBe(false)
+
+      await state.recordMerged([{ itemId: ITEM_1, version: 3 }])
+      expect(state.isHeld(ITEM_1)).toBe(true)
+      await state.recordMerged([{ itemId: ITEM_1, version: 4 }])
+      expect(state.isHeld(ITEM_1)).toBe(false)
+    })
+
+    it('are kept for the session only', async () => {
+      const state = createState()
+      state.raiseBaseVersion(ITEM_1, 2)
+      state.noteServerVersion(ITEM_1, 4)
+      await state.save()
+
+      const later = createState()
+      await later.load()
+
+      expect(later.isHeld(ITEM_1)).toBe(false)
+      expect(await storedRecord(ITEM_1)).toEqual({ itemId: ITEM_1, baseVersion: 2 })
+    })
+
+    it('may be replaced if they won\'t decrypt, without counting as merged', () => {
+      const state = createState()
+      state.raiseBaseVersion(ITEM_1, 2)
+      state.noteServerVersion(ITEM_1, 4)
+
+      state.allowReplacing(ITEM_1, 4)
+
+      expect(state.isHeld(ITEM_1)).toBe(false)
+      expect(state.getReplaceableVersion(ITEM_1)).toBe(4)
+      expect(state.getBaseVersion(ITEM_1)).toBe(2)
+      expect(state.noteServerVersion(ITEM_1, 5)).toBe(true)
+    })
+
+    it('may no longer be replaced once the local copy is discarded', async () => {
+      const state = createState()
+      state.allowReplacing(ITEM_1, 4)
+
+      await state.resetBaseVersion(ITEM_1)
+
+      expect(state.isHeld(ITEM_1)).toBe(true)
+      expect(state.getReplaceableVersion(ITEM_1)).toBe(0)
+    })
+
+    it('count as merged once the user chooses to replace them, in the same write as the dirty flag', async () => {
+      const state = createState()
+      state.noteServerVersion(ITEM_1, 3)
+      const update = vi.spyOn(db, 'update')
+
+      await state.replaceServerSnapshot(ITEM_1, 4)
+
+      expect(update).toHaveBeenCalledTimes(1)
+      expect(state.isHeld(ITEM_1)).toBe(false)
+      expect(await storedRecord(ITEM_1)).toEqual({ itemId: ITEM_1, baseVersion: 4, dirty: true })
+    })
+
+    it('stay unmerged when that choice can\'t be stored', async () => {
+      const state = createState()
+      state.raiseBaseVersion(ITEM_1, 2)
+      state.noteServerVersion(ITEM_1, 4)
+      vi.spyOn(db, 'update').mockRejectedValueOnce(new Error('quota'))
+
+      await expect(state.replaceServerSnapshot(ITEM_1)).rejects.toThrow('quota')
+
+      expect(state.isHeld(ITEM_1)).toBe(true)
+      expect(state.getBaseVersion(ITEM_1)).toBe(2)
+      await state.save()
+      expect(await storedRecord(ITEM_1)).toMatchObject({ baseVersion: 2 })
+    })
+
+    it('count as merged when first learnt of after the user chose to replace an unknown one', async () => {
+      const state = createState()
+      await state.resetBaseVersion(ITEM_1)
+      await state.replaceServerSnapshot(ITEM_1)
+
+      expect(state.noteServerVersion(ITEM_1, 4)).toBe(false)
+      expect(state.getBaseVersion(ITEM_1)).toBe(4)
+      expect(state.noteServerVersion(ITEM_1, 5)).toBe(true)
+    })
+  })
+
   describe('unconfirmed pulls (S2)', () => {
     it('keeps when an item first gained pulled changes, which the next save stores', async () => {
       const now = vi.fn().mockReturnValueOnce(100).mockReturnValueOnce(200)

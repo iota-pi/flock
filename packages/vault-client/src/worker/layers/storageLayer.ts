@@ -93,7 +93,8 @@ export function buildStorageLayer(context: LayerContext, deps: StorageLayerDeps)
     eventHub: clientEventHub,
     markDocumentDirty,
     replaceServerSnapshot: async itemId => {
-      await itemSyncState.replaceServerSnapshot(itemId)
+      const entry = (await recoveryManager.listRecoveryItems()).find(({ itemId: id }) => id === itemId)
+      await itemSyncState.replaceServerSnapshot(itemId, entry?.serverVersion)
       // Only now, or a poll could find the item still held, and leave it until something else is due
       snapshotSchedule.markItemDirty(itemId, 0)
     },
