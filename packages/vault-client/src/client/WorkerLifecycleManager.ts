@@ -332,7 +332,10 @@ export class WorkerLifecycleManager {
         throwIfSuperseded(isCurrent)
 
         session = this.startSession()
-        await this.initSession(session, { accountId, vaultKey, onlineState, signal, isCurrent })
+        await untilWorkerFails(
+          session.worker,
+          this.initSession(session, { accountId, vaultKey, onlineState, signal, isCurrent }),
+        )
         this.dispatch({ type: 'runSucceeded', run: id })
         return
       } catch (error) {
@@ -375,7 +378,7 @@ export class WorkerLifecycleManager {
   private startSession(): WorkerSession {
     const worker = this.callbacks.createWorker()
     worker.addEventListener('error', (event: ErrorEvent) => {
-      const error = event.error || new Error(event.message || 'Sync Worker Error')
+      const error = toWorkerError(event)
       log.error('Worker error:', error)
       this.telemetry.captureException(error, { origin: 'sync-worker-host' })
       if (typeof window !== 'undefined') {
@@ -509,6 +512,31 @@ export class WorkerLifecycleManager {
     } finally {
       this.pendingShutdownClearAccounts.delete(accountId)
     }
+  }
+}
+
+function toWorkerError(event: ErrorEvent): Error {
+  // A script that couldn't be loaded fires a plain event, with no error or message
+  return event.error || new Error(event.message || 'Sync Worker Error')
+}
+
+/**
+ * Settles with `started`, or rejects if the worker fails first. A worker whose script couldn't be
+ * loaded only fires `error`, and never answers a call. Uncaught errors in a worker that did load don't
+ * end up here: it reports them through its event port and cancels them (see `installWorkerListeners`).
+ */
+async function untilWorkerFails(worker: Worker, started: Promise<void>): Promise<void> {
+  const failure = Promise.withResolvers<never>()
+  const onError = (event: ErrorEvent) => failure.reject(toWorkerError(event))
+  const onMessageError = () => failure.reject(new Error('Could not read a message from the sync worker'))
+  worker.addEventListener('error', onError)
+  worker.addEventListener('messageerror', onMessageError)
+  try {
+    await Promise.race([started, failure.promise])
+  } finally {
+    // Once the worker is ready, the health monitor handles its errors
+    worker.removeEventListener('error', onError)
+    worker.removeEventListener('messageerror', onMessageError)
   }
 }
 
