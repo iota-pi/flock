@@ -25,9 +25,9 @@ export interface ItemRecoveryServiceDeps {
   oversizedItems: Pick<OversizedItems, 'clear'>
   outbox: Pick<ChangeOutbox, 'mark'>
   reconciler: Pick<ItemReconciler, 'reconcile'>
-  orchestrator: Pick<SyncOrchestrator, 'pollNow' | 'runBetweenPolls'>
+  orchestrator: Pick<SyncOrchestrator, 'pollNow' | 'runBetweenPolls' | 'syncManifest'>
   puller: Pick<SyncLogPuller, 'rewind' | 'hasImmediatePendingPulls'>
-  itemSyncState: Pick<ItemSyncState, 'isAwaitingSnapshot' | 'resetBaseVersion'>
+  itemSyncState: Pick<ItemSyncState, 'isHeld' | 'resetBaseVersion'>
   manifestSyncManager: Pick<ManifestSyncManager, 'request'>
   itemOperations: ItemOperations
   /** Called once an unreadable document's local copy has been removed, so it's no longer reported unreadable */
@@ -62,7 +62,7 @@ export class ItemRecoveryService {
       // Both saved first. A crash then can't leave the copy gone and the cursor past the rows that restore
       // it, nor let what those rows restore replace a server snapshot that holds more.
       if (!isReadable) await puller.rewind()
-      // Even for a copy that stays, so that the mark shows whether a snapshot has merged since
+      // Even for a copy that stays, so that the item is held until a snapshot has merged since
       await itemSyncState.resetBaseVersion(itemId)
       if (!isReadable) {
         this.rewoundFor.add(itemId)
@@ -107,14 +107,14 @@ export class ItemRecoveryService {
   }
 
   /**
-   * Whether this device stores the item with all the server has of it, once it was marked as awaiting
-   * the server's snapshot and the log read. Being in storage isn't enough: the log may have restored
+   * Whether this device stores the item with all the server has of it, once its base version was reset,
+   * a manifest fetched and the log read. Being in storage isn't enough: the log may have restored
    * the item, or an earlier try left it there, while its snapshot failed to download. So a snapshot
    * must have merged since, or the server have none, and then the log's rows are all it has.
    */
   private async hasServerCopy(itemId: ItemId): Promise<boolean> {
     const { docStore, itemSyncState } = this.deps
-    return !itemSyncState.isAwaitingSnapshot(itemId) && await docStore.hasDataInStorage(itemId)
+    return !itemSyncState.isHeld(itemId) && await docStore.hasDataInStorage(itemId)
   }
 
   /**
@@ -144,8 +144,8 @@ export class ItemRecoveryService {
    * Releases a quarantined item, pushes its snapshot again and fetches the server's. The fetch is a
    * merge, so it's harmless where the server's copy was never the problem; where it was (a snapshot
    * that didn't decrypt or hydrate), a fetch that fails again quarantines the item again. The push is
-   * due now and the reconciler asks for the poll that runs both. An item awaiting the server's snapshot
-   * still waits: a retry never lets its upload replace one that won't merge.
+   * due now and the reconciler asks for the poll that runs both. A held item stays held: a retry never lets
+   * its upload replace one that won't merge.
    */
   async retryRecoveryItem(itemId: ItemId): Promise<void> {
     const { recoveryManager, snapshotSchedule, oversizedItems, outbox, reconciler } = this.deps
@@ -157,9 +157,16 @@ export class ItemRecoveryService {
     reconciler.reconcile(itemId, { fetch: true })
   }
 
-  /** Copies an oversized item to a new ID and deletes the old one. Returns the new item's ID. */
+  /**
+   * Copies an oversized item to a new ID and deletes the old one. Returns the new item's ID. It needs a
+   * manifest first, to know whether the server's snapshot holds anything the copy would lack (`isHeld`):
+   * deleting the old item is never refused as an upload would be.
+   */
   async recreateOversizedItem(itemId: ItemId): Promise<ItemId> {
-    const { itemOperations, oversizedItems, snapshotSchedule } = this.deps
+    const { itemOperations, orchestrator, oversizedItems, snapshotSchedule } = this.deps
+    if (!(await orchestrator.syncManifest('now')).fetchedManifest) {
+      throw new Error('This item can only be recreated while sync is working. Try again once sync has finished.')
+    }
     const newItemId = await itemOperations.recreateOversizedItem(itemId)
     // The deleted old item is too large to upload, so it is pushed as a metadata-only tombstone, due now
     oversizedItems.clear(itemId)

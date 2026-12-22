@@ -150,10 +150,7 @@ describe('ManifestSyncManager', () => {
         listUnconfirmedPulls: vi.fn().mockReturnValue(new Map()),
         confirmPulledChanges: vi.fn().mockResolvedValue(undefined),
         dirtyCount: 0,
-        awaitSnapshots: vi.fn().mockResolvedValue(undefined),
         noteServerVersion: vi.fn().mockReturnValue(true),
-        listAwaitingSnapshot: vi.fn().mockReturnValue([]),
-        stopAwaitingSnapshots: vi.fn().mockResolvedValue(undefined),
       },
     } as any
 
@@ -501,18 +498,6 @@ describe('ManifestSyncManager', () => {
       })
     })
 
-    it('stops items waiting for a snapshot the server doesn\'t have, deleted ones not among them', async () => {
-      const [live, deleted, missing] = ['item-1', 'item-2', 'item-3'] as ItemId[]
-      depsObj.itemSyncState.listAwaitingSnapshot.mockReturnValue([live, deleted, missing])
-      mockFetchManifest.mockResolvedValue({
-        manifest: [{ itemId: live, version: 1 }, { itemId: deleted, version: 2, isDeleted: true }],
-      })
-      mockFetchSnapshotsByIds.mockResolvedValue({ items: [] })
-
-      await sync(manifestSyncManager, 'now')
-
-      expect(depsObj.itemSyncState.stopAwaitingSnapshots).toHaveBeenCalledWith([missing])
-    })
   })
 
   describe('fetchSnapshots', () => {
@@ -1090,11 +1075,12 @@ describe('ManifestSyncManager', () => {
       await sync(manifestSyncManager)
 
       const { requestNow } = depsObj.snapshotSchedule
-      const { awaitSnapshots } = depsObj.itemSyncState
+      const { noteServerVersion } = depsObj.itemSyncState
       expect(requestNow).toHaveBeenCalledExactlyOnceWith()
-      expect(awaitSnapshots).toHaveBeenCalledExactlyOnceWith(['item-2'])
+      expect(noteServerVersion).toHaveBeenCalledExactlyOnceWith('item-2', 1)
       expect(mockFetchSnapshotsByIds).toHaveBeenCalledBefore(requestNow)
-      expect(awaitSnapshots).toHaveBeenCalledBefore(requestNow)
+      expect(mockFetchSnapshotsByIds).toHaveBeenCalledBefore(noteServerVersion)
+      expect(noteServerVersion).toHaveBeenCalledBefore(requestNow)
     })
 
     // Otherwise every manifest sync of an account at its quota sends one more batch to be refused

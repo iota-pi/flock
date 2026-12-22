@@ -17,7 +17,6 @@ import type { ItemSyncState } from './ItemSyncState'
 import type { Level4Migration } from './Level4Migration'
 import type { KeyProvider } from '../keys/Keyring'
 import { createLogger } from '../utils/logger'
-import { difference } from 'lodash-es'
 
 const log = createLogger('ManifestSyncManager')
 
@@ -58,10 +57,7 @@ export interface ManifestSyncManagerDeps {
     | 'listUnconfirmedPulls'
     | 'confirmPulledChanges'
     | 'dirtyCount'
-    | 'awaitSnapshots'
     | 'noteServerVersion'
-    | 'listAwaitingSnapshot'
-    | 'stopAwaitingSnapshots'
   >
   /** What only the migration app's syncs do, none of it in the main app */
   legacy?: LegacySyncSteps
@@ -200,7 +196,7 @@ export class ManifestSyncManager {
 
   private async collectLocalSyncState(signal: AbortSignal) {
     const tombstoneItemIds = await this.deps.indexManager.listTombstoneIds()
-    const baseVersions = this.listBaseVersions()
+    const baseVersions = this.deps.itemSyncState.listBaseVersions()
     checkAlive(signal, this.isAlive)
 
     const quarantinedMap = new Map<ItemId, QuarantinedItem>()
@@ -216,53 +212,6 @@ export class ManifestSyncManager {
     }
 
     return { tombstoneItemIds, quarantinedMap, baseVersions }
-  }
-
-  /** Items waiting for a snapshot the server turns out not to have, not even a deleted one, stop waiting */
-  private async releaseItemsMissingFromServer(manifest: ManifestEntry[]): Promise<void> {
-    const { itemSyncState } = this.deps
-    const awaiting = itemSyncState.listAwaitingSnapshot()
-    if (awaiting.length === 0) return
-    const serverItemIds = new Set(manifest.map(entry => entry.itemId))
-    await itemSyncState.stopAwaitingSnapshots(awaiting.filter(itemId => !serverItemIds.has(itemId)))
-  }
-
-  /**
-   * Holds the uploads of items whose newer server snapshot couldn't be merged, until a later sync merges
-   * it. The sync still counts as having caught the device up, and its log rows may have expired, so an
-   * upload could replace the only copy of another device's changes. An item this device doesn't have yet
-   * is held too, since the log may still create it without all its snapshot holds. One quarantined for
-   * this very snapshot, which only a forced sync fetches again, is left as its quarantine left it.
-   */
-  private async holdUnmergedItems(
-    unmerged: ItemId[],
-    manifest: ManifestEntry[],
-    quarantinedMap: ReadonlyMap<ItemId, QuarantinedItem>,
-  ): Promise<void> {
-    if (unmerged.length === 0) return
-    const versions = new Map(manifest.map(entry => [entry.itemId, entry.version]))
-    const isKnownFailure = (itemId: ItemId) => (
-      (versions.get(itemId) ?? 0) <= (quarantinedMap.get(itemId)?.serverVersion ?? -1)
-    )
-    const { itemSyncState } = this.deps
-    // Leaves out one the user chose to replace, whose version is only known now
-    const held = unmerged.filter(itemId => (
-      !isKnownFailure(itemId) && itemSyncState.noteServerVersion(itemId, versions.get(itemId) ?? 0)
-    ))
-    await itemSyncState.awaitSnapshots(held)
-  }
-
-  /**
-   * Each item's base version. One awaiting the server's snapshot counts as having none, whatever its
-   * record says, so that snapshot is fetched or found in the doc.
-   */
-  private listBaseVersions(): Map<ItemId, number> {
-    const { itemSyncState } = this.deps
-    const baseVersions = itemSyncState.listBaseVersions()
-    for (const itemId of itemSyncState.listAwaitingSnapshot()) {
-      baseVersions.set(itemId, 0)
-    }
-    return baseVersions
   }
 
   private async checkGating(
@@ -316,8 +265,6 @@ export class ManifestSyncManager {
 
     const manifest = await this.fetchRemoteManifest(signal)
     checkAlive(signal, this.isAlive)
-    await this.releaseItemsMissingFromServer(manifest)
-    checkAlive(signal, this.isAlive)
 
     const localState = await this.collectLocalSyncState(signal)
     checkAlive(signal, this.isAlive)
@@ -358,12 +305,16 @@ export class ManifestSyncManager {
         signal,
       )
       added = hydrationResult.added
-      unmerged = difference(hydrationResult.unmerged, hydrationResult.quarantined)
+      unmerged = hydrationResult.unmerged
       hasFailures = hydrationResult.hasFailures
-      // Before anything can stop the sync, which would leave the items free to upload
-      await this.holdUnmergedItems(hydrationResult.unmerged, manifest, localState.quarantinedMap)
-      checkAlive(signal, this.isAlive)
     }
+
+    // Holds the uploads of the items whose snapshot this device still hasn't merged. It comes after the
+    // merge, so that one the user chose to replace is still merged if it can be.
+    for (const { itemId, version, isDeleted } of manifest) {
+      if (!isDeleted) this.deps.itemSyncState.noteServerVersion(itemId, version)
+    }
+    checkAlive(signal, this.isAlive)
 
     // Step 4: Leave the dirty items to the poll's snapshot phase
     this.makeDirtyItemsDue()

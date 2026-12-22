@@ -431,7 +431,7 @@ describe('ChangeOutbox', () => {
 
     // Recreating it would copy an item that may lack what the server's snapshot holds
     it('quarantines nothing while the item waits for the server\'s snapshot', async () => {
-      await itemSyncState.awaitSnapshots([ITEM])
+      itemSyncState.noteServerVersion(ITEM, 1)
 
       await outbox.pushPending(signal)
 

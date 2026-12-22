@@ -238,6 +238,11 @@ export async function upsertManualRecoveryEntry(
   const storage = getManualRecoveryStorage(accountId)
   return entryMutex.runExclusive(entryLockKey(accountId, input.itemId), async () => {
     const existing = normalizeManualRecoveryEntry(await storage.getItem<unknown>(input.itemId))
+    // A failure of an older version than the one recorded, such as from a stale read, says nothing about
+    // that one, whose kind has to stay with it
+    if (existing?.serverVersion !== undefined && (input.serverVersion ?? Infinity) < existing.serverVersion) {
+      return { entry: existing, changed: false }
+    }
     // Keep the newest failed server version across kinds, so manifest sync keeps waiting for a newer one
     const serverVersion = maxDefined(input.serverVersion, existing?.serverVersion)
     // A weaker quarantine must not replace a stronger one (e.g. oversized)
