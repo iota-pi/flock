@@ -59,6 +59,7 @@ export interface ManifestSyncManagerDeps {
     | 'confirmPulledChanges'
     | 'dirtyCount'
     | 'awaitSnapshots'
+    | 'noteServerVersion'
     | 'listAwaitingSnapshot'
     | 'stopAwaitingSnapshots'
   >
@@ -243,7 +244,12 @@ export class ManifestSyncManager {
     const isKnownFailure = (itemId: ItemId) => (
       (versions.get(itemId) ?? 0) <= (quarantinedMap.get(itemId)?.serverVersion ?? -1)
     )
-    await this.deps.itemSyncState.awaitSnapshots(unmerged.filter(itemId => !isKnownFailure(itemId)))
+    const { itemSyncState } = this.deps
+    // Leaves out one the user chose to replace, whose version is only known now
+    const held = unmerged.filter(itemId => (
+      !isKnownFailure(itemId) && itemSyncState.noteServerVersion(itemId, versions.get(itemId) ?? 0)
+    ))
+    await itemSyncState.awaitSnapshots(held)
   }
 
   /**

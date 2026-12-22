@@ -26,6 +26,8 @@ import {
   SetOnline,
   ReplaceFromServer,
   ReplaceWithFailedFetch,
+  ReceiveKeys,
+  RotateKey,
   runScenario,
   Store,
   SwitchTab,
@@ -177,6 +179,28 @@ describe('sync model', () => {
     ])).resolves.toBeUndefined()
   })
 
+  // The device's snapshot lacked the change in the row it couldn't open, and replaced the one that had it
+  it('keeps a change under a key the device gets late', { timeout: 60_000 }, async () => {
+    await expect(runScenario(2, [
+      new Create(0),
+      new Poll(0),
+      new UploadSnapshots(0),
+      new Poll(1),
+      new RotateKey(0),
+      new Edit(0, 0),
+      new Poll(0),
+      new UploadSnapshots(0),
+      new Edit(1, 0),
+      new Poll(1),
+      new UploadSnapshots(1),
+      new Poll(1),
+      new Crash(1, 'none', 0),
+      new UploadSnapshots(1),
+      new ReceiveKeys(1),
+      new Poll(1),
+    ])).resolves.toBeUndefined()
+  })
+
   // The time of that sync was trusted, so nothing but the log ran until real time caught up with it
   it('keeps running manifest syncs after a clock that was ahead is put right', { timeout: 60_000 }, async () => {
     await expect(runScenario(2, [
@@ -296,12 +320,13 @@ describe('sync model', () => {
       const pushedHeads = a.services.itemSyncState.getServerHeads(itemId)
       expect(pushedHeads).toEqual(await a.heads(itemId))
 
-      // B uploads a later snapshot that lacks A's edit, and A merges it before pulling B's row
+      // B, on a build that sends no base versions, uploads a later snapshot that lacks A's edit, and A
+      // merges it before pulling B's row
       w.server.hiddenSeqs.add(w.server.head)
       try {
         await b.edit(itemId, { e2: 2 })
         await b.poll()
-        await b.uploadSnapshots()
+        await w.server.withoutBaseVersions(() => b.uploadSnapshots())
         await b.flushDocs([itemId])
         recordStoredEdit(setup.model, itemId, 'e2')
         w.server.hiddenSeqs.add(w.server.head)

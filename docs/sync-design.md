@@ -85,7 +85,7 @@ A gap is a missing seq between the cursor and the next visible row. The server e
 
 Where reading stopped, and whether the device is catching up, is one state value moved by the pure `transitionLogPull` (`logPullState.ts`).
 
-**Nothing else waits for a gap to fill.** Snapshot uploads and rewrites come after catch-up's manifest sync (see "No uploads before catch-up"), but don't wait for the end of the log. A snapshot that lacks the unread rows is like any other stale one (S2). A held item (see "Held snapshots") waits for the server's snapshot to merge, whichever rows have been read.
+**Nothing else waits for a gap to fill.** Snapshot uploads and rewrites come after catch-up's manifest sync (see "No uploads before catch-up"), but don't wait for the end of the log. A snapshot that lacks the unread rows is like any other stale one: the server refuses it if a newer one is stored (see "Version-checked uploads"), and otherwise S2 covers it. A held item (see "Held snapshots") waits for the server's snapshot to merge, whichever rows have been read.
 
 **Clients from before `truncated`** take a truncated page for the end of the log. They skip nothing, as the cursor stops before the gap. One that is catching up can finish early, and then counts expired rows as lost, which costs a logged error and one more manifest sync.
 
@@ -162,7 +162,7 @@ Two rules (`ItemSyncState.isCovered`) keep every change in some snapshot, and ma
   - snapshots newer than `baseVersion`. The dirty flag is set before the new base version is saved, so one save writes both: after a crash that kept only the version, nothing would look at the item until the grace period below ends;
   - items with pulled changes no snapshot has confirmed after a day (`pulledAt` in the sync record, `pulledChangesGrace`), which gives the author its chance first. A `pulledAt` later than now came from a clock that was ahead, and counts as past the day. Their server version equals `baseVersion`, so nothing else would look at them. `pulledAt` must be saved before the cursor passes the row, or a parked row is deleted.
 
-**Why a stale snapshot can't stay stale.** Say A and B upload snapshots that each lack the other's change, and B's wins. A's base version is now behind, so its next manifest sync looks at the item, finds changes B's snapshot lacks and uploads. If A never comes back, another device that pulled its change uploads once the grace period is over. So the server's snapshot can lack a change for up to an hour, or a day if A never returns. Only a device that hydrates without reading the log is affected, and a new or long-away device reads the whole retained log. If A never returns and every device that pulled the change stops syncing within the day, the log row is its only copy on the server, and it goes when the row expires.
+**Why a stale snapshot can't stay stale.** The server refuses such an upload from a build that sends base versions, so this takes an older one. Say A and B upload snapshots that each lack the other's change, and B's, from an older build, wins. A's base version is now behind, so its next manifest sync looks at the item, finds changes B's snapshot lacks and uploads. If A never comes back, another device that pulled its change uploads once the grace period is over. So the server's snapshot can lack a change for up to an hour, or a day if A never returns. Only a device that hydrates without reading the log is affected, and a new or long-away device reads the whole retained log. If A never returns and every device that pulled the change stops syncing within the day, the log row is its only copy on the server, and it goes when the row expires.
 
 Don't add a recheck by the later writer: an earlier one needed a store, a log-head read on every upload and a step on every pulled page, and S2 heals the same race.
 
@@ -176,28 +176,31 @@ Don't add a recheck by the later writer: an earlier one needed a store, a log-he
 - **Flushing** (`flushPendingSnapshots`) makes every dirty item due now and runs a poll. A manifest sync makes them due too, once it has merged what it could, and the same poll uploads them. Never upload before the manifest is fetched: that can replace a newer snapshot the device is about to merge.
 - **What the user sees.** The sync indicator counts pending marks only, because a dirty item's changes are already in the log. `getUnsyncedChanges`, for removing an account or exporting a backup, counts dirty items too. Marks older than `stuckPendingAge` (a day) show as delayed, with the reason.
 
-### Snapshot writes are intentionally LWW (no OCC)
+### Version-checked uploads
 
-`itemsRouter.putSnapshots` overwrites without a version condition. That's safe:
-- Overwriting a snapshot never touches any client's local doc, and hydration merges rather than replaces: merge(A+B, A) = A+B.
-- Every edit reaches the log before any snapshot holds it (S1), and S2 catches up a snapshot that replaced another device's.
+The server refuses a live snapshot that would replace a newer one than its device has merged. The server still never merges: it only compares versions, and the device does the rest. Each live snapshot in `putSnapshots` carries a `baseVersion`, the server version the device has merged (0 for none), which `SnapshotBuilder` reads in the same synchronous step as the doc's save, so it describes exactly what's uploaded.
 
-The exception is a snapshot this device knows it may lack something of (see "Held snapshots"). Both reasons above assume that the uploading device either holds what it overwrites or will see a newer version and heal it, and that whoever made a change still holds it.
+What the server does:
 
-OCC would be harmful. A blind relay can't resolve conflicts, so concurrent or offline flushes would churn on retries and eventually quarantine healthy items. OCC is reserved for centralized, non-CRDT state such as `keyringVersion` during key rotation.
-
-### Version-checked uploads (server only so far)
-
-The server can refuse a snapshot that would replace a newer one, but **no client asks it to yet**, so every upload is still LWW as above. A snapshot in `putSnapshots` may carry a `baseVersion`, the server version of the item that the device has merged (0 for none):
-
-- **The write then succeeds only if the stored version is no newer,** or the row has none. Without a `baseVersion`, nothing is checked.
-- **A refused snapshot is listed in `conflicts`,** with the stored `version` and encrypted `heads` as the manifest gives them, so a client can tell whether it already has that snapshot's changes without fetching it. The field is left out when there are none, as an older server always does.
+- **The write succeeds only if the stored version is no newer,** or the row has none.
+- **A refused snapshot is listed in `conflicts`,** with the stored `version` and encrypted `heads` as the manifest gives them. The field is left out when there are none, as an older server always does.
 - **A conflict isn't a failure.** The rest of the batch is written, `success` is false only if some write failed, and nothing is added to the storage used. The item is in neither `results` nor `persisted`.
 - **Deletes are never checked,** and a tombstone still takes a late snapshot as it always has: the item stays deleted, its version goes up, and that isn't a conflict.
+- **Without a `baseVersion`, nothing is checked,** so an older client still replaces whatever is there (last write wins). That's why S1, S2 and the holds below are all still needed. For those uploads, S2 has the replaced snapshot's author upload again, and hydration merges rather than replaces, so a stale snapshot never takes anything from a local doc.
+
+What the client does with a conflict (`SnapshotConflicts`):
+
+- **It counts no failure.** The item stays dirty, with no step towards quarantine, no failed poll and no change to the backoff. A conflict never asks for a poll or brings one forward.
+- **Heads first.** The base version doesn't rise when the log delivers a change, so a device often has everything in the newer snapshot already. The same goes for its own upload whose response was lost. If the doc has all the returned heads, it's stored, that version is recorded as merged, and the item is built and sent again in the same phase, once. If that's refused too, the item waits for the next poll, so devices uploading at the same time can't keep each other busy.
+- **Otherwise fetch.** `ItemReconciler` fetches and merges the snapshot at the next poll, whose snapshot phase then uploads the item. Heads that are missing or won't decrypt lead here too, and never quarantine anything.
+- **Until that merges, the item is held** (`ItemSyncState.isHeld`), because the server is known to have a newer version than the one merged. That's worked out from versions kept in memory only, which conflicts and manifest sync supply. So each newer version is refused at most once a session, however long its fetch keeps failing, and after a restart the server simply refuses once more. If the fetch does fail, a manifest sync tries again.
+- **Conflicts are counted.** Each batch with live snapshots logs the session's totals: `sent`, `refused`, `settledByHeads` and `neededFetch`. They go to the browser's console only, with no item IDs or content.
+
+**A snapshot that won't decrypt can be replaced, but only that one.** No device could read it, so once it's quarantined (`snapshotDecryption`) its version goes up as the item's `baseVersion` if that's higher than the one merged (`allowReplacing`), and a newer snapshot still conflicts. The version is read back from the recovery entry at start. It isn't recorded as merged. A key that hasn't come isn't a decryption failure, so it never allows this, and neither does a held item's mark (below).
 
 ### Held snapshots
 
-The log can restore an item without a change that only the server's snapshot holds: one whose row is gone, or one an older build delivered by snapshot alone because it was too large for a row. If the item's fetch then fails on its own (the server refuses it, or it won't decrypt), the poll goes on, and an upload would replace that snapshot with less. If no other device that has the change comes back, it's lost for good. S2 can't help, because nothing here shows that anything is missing.
+The log can restore an item without a change that only the server's snapshot holds: one whose row is gone, or one an older build delivered by snapshot alone because it was too large for a row. If the item's fetch then fails on its own (the server refuses it, or it won't decrypt), the poll goes on, and an upload could replace that snapshot with less: an older server doesn't check versions, and this device's base version may not say what its doc lacks. If no other device that has the change comes back, it's lost for good. S2 can't help, because nothing here shows that anything is missing.
 
 So an item whose local copy is being replaced or restored gets an `awaitingSnapshot` mark in its sync record, in the same write that resets its base version, before the copy goes. While it's set, `SnapshotBuilder` returns `held` and no snapshot of the item goes up.
 
@@ -205,7 +208,7 @@ A manifest sync sets the same mark (`awaitSnapshots`) on each item whose newer s
 
 - **Only manifest sync sets it,** since the manifest proves the server has a snapshot. The reconciler also fetches items the server has none of.
 - **Items this device doesn't have are marked too.** The log may still create one without all its snapshot holds.
-- **A snapshot that won't decrypt sets no mark.** No device could read it, so the next upload replaces it and clears the quarantine. A forced sync that can't fetch it again doesn't set one either.
+- **A snapshot that won't decrypt sets no mark.** No device could read it, so the next upload replaces it (see "Version-checked uploads") and clears the quarantine. A forced sync that can't fetch it again doesn't set one either.
 - **An item quarantined after `REPEATED_ERROR_LIMIT` hydration errors stays held.** Its snapshot decrypted, so it's what some device wrote, and the fault may be this device's.
 - **If the mark can't be stored, the sync fails,** so catch-up isn't met.
 
@@ -220,9 +223,9 @@ The mark works the same whatever set it:
 - **A rewrite reports it as failed.** It stays dirty, so it's rewritten after it merges.
 - **The mark has a tick,** so a frozen tab that merged a snapshot can't clear one the new tab has set since.
 
-**Overwriting ends the hold.** "Overwrite with local cache" (`forceOverwriteRecoveryItem`) is the user's explicit choice to replace the server's copy, so it ends the hold and marks the item dirty, due now, whether or not the item was held. It can't leave that to a push's acknowledgement, because a good local copy often has nothing to push. One transaction stores the end of the hold and the dirty flag before the quarantine clears (`ItemSyncState.replaceServerSnapshot`): a crash between them leaves the item quarantined with its upload owed, and that upload clears the quarantine. If it can't be stored, the user sees the error and the item stays quarantined.
+**Overwriting ends the hold.** "Overwrite with local cache" (`forceOverwriteRecoveryItem`) is the user's explicit choice to replace the server's copy, so it ends the hold and marks the item dirty, due now, whether or not the item was held. It can't leave that to a push's acknowledgement, because a good local copy often has nothing to push. One transaction stores the end of the hold and the dirty flag before the quarantine clears (`ItemSyncState.replaceServerSnapshot`): a crash between them leaves the item quarantined with its upload owed, and that upload clears the quarantine. The same transaction records the version the user gave up on as merged, or the server would refuse the upload. That's the newer of the recovery entry's `serverVersion` and what this session has learnt, so a snapshot newer than that still conflicts and is merged. If neither is newer than the version already merged, as after a restart, the first one a conflict or manifest sync shows counts instead. If the write can't be stored, the user sees the error and the item stays quarantined.
 
-**Known limit:** nothing else on this device replaces a held item's snapshot that never decrypts or merges. Until the user overwrites it or another device uploads a newer one, the item stays quarantined and its edits are only in the log. Rows expire after 30 days, so edits made meanwhile could then be missing from a new device. A manifest sync that runs before the overwrite's upload, and can't merge the snapshot for a reason that sets the mark, holds the item again.
+**Known limit:** nothing else on this device replaces a held item's snapshot that never decrypts or merges. Until the user overwrites it or another device uploads a newer one, the item stays quarantined and its edits are only in the log. Rows expire after 30 days, so edits made meanwhile could then be missing from a new device. An overwrite of a snapshot whose version isn't known remembers that only for the session. If the device restarts before the upload, the server refuses it, and the item is held until that snapshot merges or the user overwrites it again. Nothing is lost, but the server's copy is merged rather than replaced.
 
 ### Rewrites
 

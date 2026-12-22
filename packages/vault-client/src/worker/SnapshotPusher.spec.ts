@@ -1,4 +1,4 @@
-import { SnapshotPusher } from './SnapshotPusher'
+import { MAX_CONSECUTIVE_SNAPSHOT_FAILURES, SnapshotPusher } from './SnapshotPusher'
 import { SnapshotSchedule } from './SnapshotSchedule'
 import { ItemSyncState } from './ItemSyncState'
 import { SnapshotBuilder } from './SnapshotBuilder'
@@ -34,6 +34,7 @@ describe('SnapshotPusher', () => {
   let mockIsRefused: any
   let mockStoreDocs: any
   let mockOnSnapshotStored: any
+  let mockConflicts: any
   let mockApiClient: any
   let mockRecoveryManager: any
   let oversizedItems: OversizedItems
@@ -62,7 +63,7 @@ describe('SnapshotPusher', () => {
       clearDirty: vi.fn().mockReturnValue(true),
       raiseBaseVersion: vi.fn(),
       flushPendingSave: vi.fn(),
-      isAwaitingSnapshot: vi.fn().mockReturnValue(false),
+      isHeld: vi.fn().mockReturnValue(false),
     }
 
     mockBuilder = {
@@ -80,6 +81,7 @@ describe('SnapshotPusher', () => {
     mockIsRefused = vi.fn().mockReturnValue(false)
     mockStoreDocs = vi.fn().mockResolvedValue(undefined)
     mockOnSnapshotStored = vi.fn()
+    mockConflicts = { settle: vi.fn().mockResolvedValue([]) }
 
     mockApiClient = {
       putSnapshots: vi.fn().mockResolvedValue({
@@ -113,6 +115,7 @@ describe('SnapshotPusher', () => {
       isRefused: mockIsRefused,
       storeDocs: mockStoreDocs,
       onSnapshotStored: mockOnSnapshotStored,
+      conflicts: mockConflicts,
       apiClient: mockApiClient,
       recoveryManager: mockRecoveryManager,
       oversizedItems,
@@ -179,6 +182,45 @@ describe('SnapshotPusher', () => {
     expect(mockPushToLog).toHaveBeenCalledWith(['item-1'], expect.any(AbortSignal))
     expect(order).toEqual(['build', 'log', 'build'])
     expect(mockApiClient.putSnapshots).toHaveBeenCalledTimes(1)
+  })
+
+  describe('a snapshot the server refuses for a newer one', () => {
+    const conflict = { itemId: 'item-1' as ItemId, version: 5 }
+    const refusal = { success: true, persisted: 0, total: 1, results: [], conflicts: [conflict] }
+
+    it('stays dirty for the next poll, counting no failure, while it\'s unsettled', async () => {
+      mockApiClient.putSnapshots.mockResolvedValue(refusal)
+
+      for (let i = 0; i < MAX_CONSECUTIVE_SNAPSHOT_FAILURES + 1; i += 1) await push()
+
+      expect(mockConflicts.settle).toHaveBeenLastCalledWith([conflict], 1, expect.any(AbortSignal))
+      expect(mockRecoveryManager.quarantine).not.toHaveBeenCalled()
+      expect(pusher['consecutiveFailures']['count']('item-1' as ItemId)).toBe(0)
+      expect(mockTracker.clearDirty).not.toHaveBeenCalled()
+      expect(mockTracker.retryNextPoll).toHaveBeenCalledTimes(MAX_CONSECUTIVE_SNAPSHOT_FAILURES + 1)
+    })
+
+    it('is built and sent once more in the same poll once settled', async () => {
+      mockApiClient.putSnapshots.mockResolvedValueOnce(refusal)
+      mockConflicts.settle.mockResolvedValueOnce(['item-1'])
+
+      await push()
+
+      expect(mockBuilder.build).toHaveBeenCalledTimes(2)
+      expect(mockApiClient.putSnapshots).toHaveBeenCalledTimes(2)
+      expectStored('item-1', 1, 2)
+      expect(mockTracker.retryNextPoll).not.toHaveBeenCalled()
+    })
+
+    it('waits for the next poll if it\'s refused again, even if that settles too', async () => {
+      mockApiClient.putSnapshots.mockResolvedValue(refusal)
+      mockConflicts.settle.mockResolvedValue(['item-1'])
+
+      await push()
+
+      expect(mockApiClient.putSnapshots).toHaveBeenCalledTimes(2)
+      expect(mockTracker.retryNextPoll).toHaveBeenCalledTimes(1)
+    })
   })
 
   it('leaves an item still deferred after the push to the next poll, counting no failure', async () => {
@@ -308,7 +350,7 @@ describe('SnapshotPusher', () => {
     })
 
     it('keeps it dirty without a retry while it waits for the server\'s snapshot', async () => {
-      mockTracker.isAwaitingSnapshot.mockReturnValue(true)
+      mockTracker.isHeld.mockReturnValue(true)
 
       await push()
 
@@ -587,6 +629,7 @@ describe('SnapshotPusher', () => {
         isRefused: mockIsRefused,
         storeDocs: mockStoreDocs,
         onSnapshotStored: mockOnSnapshotStored,
+        conflicts: mockConflicts,
         apiClient: mockApiClient,
         recoveryManager: mockRecoveryManager,
         oversizedItems,
@@ -691,6 +734,7 @@ describe('SnapshotPusher', () => {
         isRefused: mockIsRefused,
         storeDocs: mockStoreDocs,
         onSnapshotStored: mockOnSnapshotStored,
+        conflicts: mockConflicts,
         recoveryManager: mockRecoveryManager,
         oversizedItems,
         apiClient: new SyncApiClient(),

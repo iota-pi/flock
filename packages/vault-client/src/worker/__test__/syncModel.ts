@@ -1,11 +1,12 @@
 import * as fc from 'fast-check'
 import * as Automerge from '@automerge/automerge/slim'
 import { FRESH_LOG_GAP_MS, SYNC_LOG_TTL_DAYS, type ItemId } from '@vault/shared'
+import type { CryptoResult } from '../../keys/crypto'
 import type { Keyring } from '../../keys/Keyring'
 import { SYNC_TIMEOUTS } from '../../shared/syncConfig'
 import { DEFAULT_SYNC_DOMAIN, type SyncDomain } from '../domain'
 import { FakeVaultServer } from './FakeVaultServer'
-import { createAccountKeys, Device, installLocalStorage } from './syncLogHarness'
+import { createAccountKeys, createDeviceKeys, Device, installLocalStorage, rotateKey } from './syncLogHarness'
 
 /**
  * A model-based test of the sync engine: random operations on several devices sharing one fake server,
@@ -66,7 +67,12 @@ type Change =
 /** The system under test: one fake server, the devices on it, and the clock they all read */
 export interface World {
   server: FakeVaultServer
+  /** Every key the account has */
   keys: Keyring
+  /** Items whose snapshot was replaced by one that lacks some of it, by a build that sends base versions */
+  lossyReplacements: string[]
+  /** Checks still running on the snapshots uploaded */
+  replacementChecks: Promise<void>[]
   /** Each device's active tab, the only one whose engine runs */
   devices: Device[]
   /** Added to real time, to jump the clock forward */
@@ -153,6 +159,35 @@ async function asDevice<T>(model: Model, world: World, device: number, operation
 /** The items the device has changed but may not have stored */
 function unstoredItems(model: Model, device: number): ItemId[] {
   return Array.from(new Set((model.unstored.get(device) ?? []).map(change => change.itemId)))
+}
+
+/**
+ * Checks each live snapshot the server lets replace another, except from an old build: it must hold
+ * everything the one it replaces does, whatever the device was missing. Deletes replace anything.
+ */
+function watchReplacements(world: World): void {
+  const { server } = world
+  const putSnapshots = server.putSnapshots.bind(server)
+  vi.spyOn(server, 'putSnapshots').mockImplementation(input => {
+    const before = new Map(Array.from(server.items, ([itemId, { snapshot }]) => [itemId as string, snapshot]))
+    const response = putSnapshots(input)
+    if (server.ignoresBaseVersions) return response
+    const stored = new Set<string>(response.results.map(({ itemId }) => itemId))
+    for (const { itemId, snapshot, deleted } of input.snapshots) {
+      const replaced = before.get(itemId)
+      if (stored.has(itemId) && snapshot && !deleted && replaced) {
+        world.replacementChecks.push(checkReplacement(world, itemId, [replaced, snapshot]))
+      }
+    }
+    return response
+  })
+}
+
+async function checkReplacement(world: World, itemId: string, payloads: CryptoResult[]): Promise<void> {
+  const [older, newer] = await Promise.all(payloads.map(async payload => (
+    Automerge.load(await world.keys.decryptBytes(payload, itemId))
+  )))
+  if (!Automerge.hasHeads(newer, Automerge.getHeads(older))) world.lossyReplacements.push(itemId)
 }
 
 // ---------------------------------------------------------------------------------------------------
@@ -397,6 +432,7 @@ export class ReplaceFromServer extends DeviceCommand {
     // this one attempt has to restore the item
     world.clockOffset += FRESH_LOG_GAP_MS
     world.server.loseNextResponse = false
+    await device.receiveKeys(world.keys)
     // An unreadable copy never loads, so the device starts again with the doc not in memory
     await device.restart()
     markStored(model, this.device)
@@ -442,6 +478,7 @@ export class ReplaceWithFailedFetch extends DeviceCommand {
     const heads = (await device.heads(itemId))!
     world.clockOffset += FRESH_LOG_GAP_MS
     world.server.loseNextResponse = false
+    await device.receiveKeys(world.keys)
     await device.restart()
     markStored(model, this.device)
 
@@ -796,9 +833,34 @@ export class PollWithHiddenRow extends DeviceCommand {
   }
 }
 
-/** Two devices upload snapshots, the second not yet seeing the first one's newest row */
+/** The device changes the account's data key, which the other devices don't have until they receive it */
+export class RotateKey extends DeviceCommand {
+  async run(_model: Model, world: World): Promise<void> {
+    await rotateKey(world.keys)
+    await world.devices[this.device].receiveKeys(world.keys)
+  }
+
+  toString(): string {
+    return `rotateKey(${deviceName(this.device)})`
+  }
+}
+
+export class ReceiveKeys extends DeviceCommand {
+  async run(_model: Model, world: World): Promise<void> {
+    await world.devices[this.device].receiveKeys(world.keys)
+  }
+
+  toString(): string {
+    return `receiveKeys(${deviceName(this.device)})`
+  }
+}
+
+/**
+ * Two devices upload snapshots, the second not yet seeing the first one's newest row. With `isOldBuild`,
+ * the second sends no base versions, so its snapshots replace whatever the server has.
+ */
 export class RaceSnapshots implements SyncCommand {
-  constructor(readonly first: number, readonly second: number) {}
+  constructor(readonly first: number, readonly second: number, readonly isOldBuild = false) {}
 
   check(model: Readonly<Model>): boolean {
     return this.first !== this.second && Math.max(this.first, this.second) < model.deviceCount
@@ -810,14 +872,15 @@ export class RaceSnapshots implements SyncCommand {
     await as(world, first, () => first.uploadSnapshots())
     world.server.hiddenSeqs.add(world.server.head)
     try {
-      await as(world, second, () => second.uploadSnapshots())
+      const upload = () => as(world, second, () => second.uploadSnapshots())
+      await (this.isOldBuild ? world.server.withoutBaseVersions(upload) : upload())
     } finally {
       world.server.hiddenSeqs.clear()
     }
   }
 
   toString(): string {
-    return `raceSnapshots(${deviceName(this.first)}, ${deviceName(this.second)})`
+    return `raceSnapshots(${deviceName(this.first)}, ${deviceName(this.second)}${this.isOldBuild ? ', old build' : ''})`
   }
 }
 
@@ -907,7 +970,9 @@ export function commandArbitrary(deviceCount: number): fc.Arbitrary<SyncCommand>
     { weight: 1, arbitrary: fc.nat({ max: 63 }).map(row => new LoseRow(row)) },
     { weight: 1, arbitrary: device.map(d => new PollWithHiddenHead(d)) },
     { weight: 2, arbitrary: fc.tuple(device, device, item).map(([d, author, row]) => new PollWithHiddenRow(d, author, row)) },
-    { weight: 1, arbitrary: fc.tuple(device, device).map(([a, b]) => new RaceSnapshots(a, b)) },
+    { weight: 1, arbitrary: fc.tuple(device, device, fc.boolean()).map(([a, b, isOld]) => new RaceSnapshots(a, b, isOld)) },
+    { weight: 1, arbitrary: device.map(d => new RotateKey(d)) },
+    { weight: 1, arbitrary: device.map(d => new ReceiveKeys(d)) },
     { weight: 2, arbitrary: fc.tuple(device, fc.boolean()).map(([d, clean]) => new SwitchTab(d, clean)) },
     { weight: 1, arbitrary: fc.constant(new LoseResponse()) },
     { weight: 1, arbitrary: device.map(d => new FailStateSave(d)) },
@@ -934,14 +999,17 @@ export async function createWorld(deviceCount: number): Promise<{ model: Model; 
   const world: World = {
     server: new FakeVaultServer(),
     keys: await createAccountKeys(),
+    lossyReplacements: [],
+    replacementChecks: [],
     devices: [],
     clockOffset: 0,
     deviceClockLead: 0,
   }
   vi.spyOn(Date, 'now').mockImplementation(() => now(world) + world.deviceClockLead)
   world.server.clock = () => now(world)
+  watchReplacements(world)
   for (let i = 0; i < deviceCount; i += 1) {
-    world.devices.push(await new Device(deviceName(i), world.server, world.keys, {
+    world.devices.push(await new Device(deviceName(i), world.server, await createDeviceKeys(world.keys), {
       config: { repoSaveDebounceMs: REPO_SAVE_DEBOUNCE_MS, domain: SETTINGS_DOMAIN },
     }).start())
   }
@@ -1016,6 +1084,7 @@ export async function quiesce(world: World, model: Model): Promise<void> {
   world.server.hiddenSeqs.clear()
   for (const device of world.devices) {
     device.setOnline(true)
+    await device.receiveKeys(world.keys)
   }
   await syncRounds(world, model, trace)
   await assertAuthorsUploaded(world, model)
@@ -1106,6 +1175,9 @@ function expectSameAs(reference: DeviceView, other: DeviceView): void {
 export async function assertConverged(world: World, model: Model, observers: Device[]): Promise<void> {
   const views = await Promise.all(world.devices.map(view))
   const [reference] = views
+
+  await Promise.all(world.replacementChecks)
+  expect(world.lossyReplacements, 'snapshots replaced by ones that lack some of them').toEqual([])
 
   for (const other of views.slice(1)) expectSameAs(reference, other)
 

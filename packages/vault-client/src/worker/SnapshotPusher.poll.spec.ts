@@ -156,6 +156,7 @@ describe('SnapshotPusher in a poll', () => {
     pushToLog: any
     storeDocs: any
     onSnapshotStored: any
+    conflicts: any
     eventHub: any
     recoveryManager: RecoveryManager
     apiClient: SyncApiClient
@@ -193,6 +194,7 @@ describe('SnapshotPusher in a poll', () => {
       pushToLog: vi.fn().mockResolvedValue(undefined),
       storeDocs: vi.fn().mockResolvedValue(undefined),
       onSnapshotStored: vi.fn(),
+      conflicts: { settle: vi.fn().mockResolvedValue([]) },
       eventHub: mockEventHub,
       recoveryManager: new RecoveryManager({ accountId: 'test-account', eventHub: mockEventHub as any }),
       apiClient: new SyncApiClient(),

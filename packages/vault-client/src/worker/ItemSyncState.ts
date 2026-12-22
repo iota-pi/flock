@@ -84,6 +84,15 @@ export class ItemSyncState {
    */
   private readonly dirtyTicks = new Map<ItemId, number>()
   private lastDirtyTick = 0
+  /**
+   * The newest snapshot version the server is known to have of an item that this device couldn't merge
+   * (`noteServerVersion`). Kept for the session only: after a restart the server refuses an upload again.
+   */
+  private readonly unmergedVersions = new Map<ItemId, number>()
+  /** The newest version of each item's snapshot found not to decrypt, which an upload may replace */
+  private readonly undecryptableVersions = new Map<ItemId, number>()
+  /** Items whose server snapshot the user chose to replace while its version wasn't known */
+  private readonly replacingUnknown = new Set<ItemId>()
   private stopped = false
 
   private readonly saveMutex = new AsyncMutex()
@@ -209,10 +218,53 @@ export class ItemSyncState {
     return this.items.get(itemId)?.baseVersion ?? 0
   }
 
+  /**
+   * The server version a live upload may replace, which it sends for the server to check: the one this
+   * device has merged, or a newer one that no device could read. 0 when there's neither.
+   */
+  getReplaceableVersion(itemId: ItemId): number {
+    return Math.max(this.getBaseVersion(itemId), this.undecryptableVersions.get(itemId) ?? 0)
+  }
+
+  /** Lets the item's uploads replace this version of the server's snapshot, which won't decrypt, but no newer one */
+  allowReplacing(itemId: ItemId, version: number): void {
+    if (this.stopped) return
+    this.undecryptableVersions.set(itemId, Math.max(version, this.undecryptableVersions.get(itemId) ?? 0))
+  }
+
+  /**
+   * Records that the server has a snapshot this device hasn't merged, so that the item's uploads are held
+   * until it has (`isHeld`). Returns whether they are. They aren't if the user chose to replace the
+   * server's snapshot before its version was known: this is that version.
+   */
+  noteServerVersion(itemId: ItemId, version: number): boolean {
+    if (this.stopped) return false
+    if (this.replacingUnknown.has(itemId)) {
+      this.raiseBaseVersion(itemId, version)
+    } else {
+      this.unmergedVersions.set(itemId, Math.max(version, this.unmergedVersions.get(itemId) ?? 0))
+    }
+    return this.isBehindServer(itemId)
+  }
+
+  private isBehindServer(itemId: ItemId): boolean {
+    return (this.unmergedVersions.get(itemId) ?? 0) > this.getReplaceableVersion(itemId)
+  }
+
+  /**
+   * Whether the item's snapshot mustn't go up yet, as the local doc may lack what the server's holds: it
+   * awaits that one (`isAwaitingSnapshot`), or the server is known to have a newer one than this device
+   * has merged. The item stays dirty, and its log pushes carry on.
+   */
+  isHeld(itemId: ItemId): boolean {
+    return this.isAwaitingSnapshot(itemId) || this.isBehindServer(itemId)
+  }
+
   /** Raises the item's base version, which goes down only in `resetBaseVersion` (sync rule 8) */
   raiseBaseVersion(itemId: ItemId, version: number): void {
     if (this.stopped || version <= this.getBaseVersion(itemId)) return
     this.entry(itemId).baseVersion = version
+    this.replacingUnknown.delete(itemId)
     this.markUnsaved(itemId, 'baseVersion')
   }
 
@@ -254,6 +306,8 @@ export class ItemSyncState {
       const entry = this.entry(itemId)
       delete entry.baseVersion
       entry.awaitingSnapshot = awaitingSnapshot
+      this.undecryptableVersions.delete(itemId)
+      this.replacingUnknown.delete(itemId)
     })
   }
 
@@ -273,9 +327,8 @@ export class ItemSyncState {
 
   /**
    * Whether the local doc may lack what only the server's snapshot holds, such as a change
-   * whose log row is gone. Uploads are unconditional, so one now could lose that for good: the builder holds the
-   * item's snapshot until the server's has merged, a manifest shows that it has none, or the user chooses
-   * to replace it. The item stays dirty, and its log pushes carry on.
+   * whose log row is gone. The builder holds the item's snapshot (`isHeld`) until the server's has merged,
+   * a manifest shows that it has none, or the user chooses to replace it.
    */
   isAwaitingSnapshot(itemId: ItemId): boolean {
     return this.items.get(itemId)?.awaitingSnapshot !== undefined
@@ -299,13 +352,32 @@ export class ItemSyncState {
 
   /**
    * Marks the item dirty and stops it waiting for the server's snapshot, because the user chose to replace
-   * that one with this device's. One transaction writes both, so a crash can't end the wait with no upload
-   * owed. Throws if it can't be stored, and the item then goes on waiting.
+   * that one with this device's. The version the user gave up on, `failedVersion` or a newer one this
+   * session knows of, then counts as merged, so that the server lets the upload replace it. One
+   * transaction writes it all, so a crash can't end the wait with no upload owed, or with one the server
+   * would refuse. Throws if it can't be stored, and the item then goes on waiting.
+   *
+   * If no version newer than the one merged is known, the first this session learns of counts as merged.
    */
-  async replaceServerSnapshot(itemId: ItemId): Promise<void> {
+  async replaceServerSnapshot(itemId: ItemId, failedVersion = 0): Promise<void> {
     if (this.stopped) throw new Error('Item sync state is shut down')
+    const previous = this.items.get(itemId)?.baseVersion
+    const replaced = Math.max(failedVersion, this.unmergedVersions.get(itemId) ?? 0)
+    const isUnknown = replaced <= (previous ?? 0)
+    this.raiseBaseVersion(itemId, replaced)
     this.markDirty(itemId)
-    await this.save(this.awaitingTicks([itemId]))
+    try {
+      await this.save(this.awaitingTicks([itemId]))
+    } catch (error) {
+      // Or the item's upload could replace the snapshot after all. Nothing newer has been merged since.
+      const entry = this.items.get(itemId)
+      if (entry && replaced > (previous ?? 0) && entry.baseVersion === replaced) {
+        if (previous === undefined) delete entry.baseVersion
+        else entry.baseVersion = previous
+      }
+      throw error
+    }
+    if (isUnknown) this.replacingUnknown.add(itemId)
   }
 
   /** The ticks of the items' awaiting marks, for those that have one */
@@ -411,8 +483,8 @@ export class ItemSyncState {
 
   /**
    * Snapshot coverage keeps each server snapshot a superset of every one it replaced, and every change
-   * in some snapshot. Snapshot uploads stay unconditional and last-write-wins, so this is two rules on
-   * the client:
+   * in some snapshot. The server refuses an upload that would replace a snapshot this device hasn't
+   * merged, but not one from a build that doesn't say what it has merged, so the client has two rules:
    *
    * - **S1, log before snapshot:** this check lets a snapshot be built only when everything in it is
    *   already in the log.
@@ -627,6 +699,9 @@ export class ItemSyncState {
     this.items.clear()
     this.unsaved.clear()
     this.dirtyTicks.clear()
+    this.unmergedVersions.clear()
+    this.undecryptableVersions.clear()
+    this.replacingUnknown.clear()
   }
 }
 

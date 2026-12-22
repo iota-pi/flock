@@ -50,9 +50,11 @@ export function buildInboundLayer(context: LayerContext, deps: InboundLayerDeps)
     onKeyVersionMissing,
     decodeLegacyItem: legacy.decodeLegacyItem,
     onMigrationRequired: () => clientEventHub.emit({ type: 'migrationRequired', reason: 'account' }),
-    onDecryptionFailure: (itemId, error, serverVersion) => (
-      recoveryManager.reportDecryptionFailure(itemId, 'snapshotDecryption', error, { serverVersion })
-    ),
+    onDecryptionFailure: async (itemId, error, serverVersion) => {
+      await recoveryManager.reportDecryptionFailure(itemId, 'snapshotDecryption', error, { serverVersion })
+      // No device could read it, so an upload may replace it, once the user has been told
+      if (serverVersion !== undefined) itemSyncState.allowReplacing(itemId, serverVersion)
+    },
     // Quarantined with the version that failed, so manifest sync skips it until the server has a newer one
     // The hydrator logs the error, which can quote decrypted content, so it isn't stored
     onRepeatedHydrationError: (itemId, _error, serverVersion) => (

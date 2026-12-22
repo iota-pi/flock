@@ -7,6 +7,7 @@ import type { RecoveryManager } from './RecoveryManager'
 import { ConsecutiveFailureCounter } from '../utils/ConsecutiveFailureCounter'
 import { checkAlive, isAbortError } from '../utils/abort'
 import { SizeAwareBatchAccumulator } from '../utils/SizeAwareBatchAccumulator'
+import type { SnapshotConflict, SnapshotConflicts } from './SnapshotConflicts'
 import type { SnapshotSchedule } from './SnapshotSchedule'
 import type { ItemSyncState } from './ItemSyncState'
 import {
@@ -47,7 +48,7 @@ export interface SnapshotPusherOptions {
   state: Pick<
     ItemSyncState,
     | 'flushPendingSave' | 'dirtyCount' | 'listDirty' | 'getDirtyTick' | 'clearDirty' | 'raiseBaseVersion'
-    | 'isAwaitingSnapshot'
+    | 'isHeld'
   >
   builder: Pick<SnapshotBuilder, 'build'>
   /** Pushes items' changes to the log, which comes before their snapshots */
@@ -59,6 +60,8 @@ export interface SnapshotPusherOptions {
    * Otherwise a crash could leave the device without changes its base version says it has.
    */
   storeDocs: (itemIds: ItemId[]) => Promise<void>
+  /** Settles the snapshots the server refused because it has newer ones */
+  conflicts: Pick<SnapshotConflicts, 'settle'>
   /** Called with each snapshot the server stored */
   onSnapshotStored: (details: StoredSnapshotDetails) => void
   recoveryManager: RecoveryManager
@@ -84,6 +87,13 @@ type ItemPreparationResult =
   | { type: 'ready'; item: UploadableSnapshot; size: number }
   | { type: 'skip' }
   | { type: 'fail' }
+
+interface UploadResult {
+  /** Whether every item was built, sent and accepted, apart from those left out as oversized or held */
+  isComplete: boolean
+  /** Items the server refused, though their docs turn out to have its newer snapshot, so they can go up again */
+  settled: ItemId[]
+}
 
 /** How many failed builds or uploads in a row quarantine an item */
 export const MAX_CONSECUTIVE_SNAPSHOT_FAILURES = 5
@@ -132,8 +142,10 @@ export class SnapshotPusher {
     if (!session.isOperational || !schedule.isDue()) return
     schedule.clearDue()
     try {
-      const success = await this.uploadItems(state.listDirty(), signal)
-      if (!success) schedule.retryNextPoll()
+      const { isComplete, settled } = await this.uploadItems(state.listDirty(), signal)
+      // Only once more in this poll, in case another device keeps uploading
+      const again = settled.length > 0 ? await this.uploadItems(settled, signal) : undefined
+      if (!isComplete || again?.isComplete === false || again?.settled.length) schedule.retryNextPoll()
     } catch (error) {
       if (error instanceof SnapshotsRefusedError) {
         log.warn('The server turned snapshots away; uploading them later', error.cause)
@@ -168,11 +180,11 @@ export class SnapshotPusher {
    * Builds and uploads the dirty items' snapshots, skipping any no longer dirty. Each item is built
    * only through `buildAfterPush`, which pushes it to the log first if it holds changes the log lacks
    * (S1). Throws if a request fails (sync rule 4), and `SnapshotsRefusedError` if the server turns an
-   * upload away for the quota, deferring every outbound write (`OutboundQuota.defer`). Returns whether
-   * every item was built, sent and accepted, apart from those left out as oversized.
+   * upload away for the quota, deferring every outbound write (`OutboundQuota.defer`).
    */
-  private async uploadItems(itemIds: ItemId[], signal: AbortSignal): Promise<boolean> {
-    let success = true
+  private async uploadItems(itemIds: ItemId[], signal: AbortSignal): Promise<UploadResult> {
+    let isComplete = true
+    const settled: ItemId[] = []
 
     // The poll has pushed pending marks already, so an item holding changes the log lacks is rare: its build pushes it (S1)
     const accumulator = new SizeAwareBatchAccumulator<UploadableSnapshot>({ maxBatchBytes: this.maxPayloadBytes })
@@ -180,16 +192,16 @@ export class SnapshotPusher {
     const flushAccumulated = async (): Promise<void> => {
       const batch = accumulator.drain()
       checkAlive(signal, () => this.deps.session.isOperational)
-      if (!await this.flushBatch(batch, signal)) {
-        success = false
-      }
+      const result = await this.flushBatch(batch, signal)
+      if (!result.isComplete) isComplete = false
+      settled.push(...result.settled)
     }
 
     for (const itemId of itemIds) {
       checkAlive(signal, () => this.deps.session.isOperational)
       const prepared = await this.prepareItemForPush(itemId, signal)
       if (prepared.type === 'fail') {
-        success = false
+        isComplete = false
       }
       if (prepared.type !== 'ready') {
         continue
@@ -207,7 +219,7 @@ export class SnapshotPusher {
       await flushAccumulated()
     }
 
-    return success
+    return { isComplete, settled }
   }
 
   /**
@@ -276,7 +288,7 @@ export class SnapshotPusher {
     const buildResult = await buildAfterPush(this.deps.builder, this.deps.pushToLog, itemId, signal)
 
     // Not a failure, which would make every dirty item due at each poll while this one waits. It stays
-    // dirty, so it goes up once the server's snapshot has merged (`ItemSyncState.stopAwaitingSnapshots`).
+    // dirty, so it goes up once the server's snapshot has merged (`ItemSyncState.isHeld`).
     if (buildResult.type === 'held') {
       return { type: 'skip' }
     }
@@ -284,7 +296,7 @@ export class SnapshotPusher {
     if (buildResult.type === 'deferred') {
       // It stays dirty, as a held item does. If its changes are too large for the log, the outbox
       // quarantines it only once the server's snapshot has merged.
-      if (this.deps.state.isAwaitingSnapshot(itemId)) return { type: 'skip' }
+      if (this.deps.state.isHeld(itemId)) return { type: 'skip' }
       // The outbox quarantined the item, as the log can't take its changes, so it would be deferred at
       // every poll. A push that gets through marks it dirty again.
       if (this.deps.oversizedItems.has(itemId) || this.deps.isRefused(itemId)) {
@@ -357,25 +369,26 @@ export class SnapshotPusher {
   }
 
   /**
-   * Sends a batch, returning whether the server stored all of it. Throws if the request fails (sync
-   * rule 4), and `SnapshotsRefusedError` if the server turns it away (429), deferring uploads first.
-   * Any other error is the batch's own, so it counts against its items.
+   * Sends a batch. Throws if the request fails (sync rule 4), and `SnapshotsRefusedError` if the server
+   * turns it away (429), deferring uploads first. Any other error is the batch's own, so it counts
+   * against its items. A snapshot refused for a newer one is neither stored nor a failure: it's left
+   * dirty, for `SnapshotConflicts` to settle.
    */
   private async flushBatch(
     batch: UploadableSnapshot[],
     signal: AbortSignal,
-  ): Promise<boolean> {
+  ): Promise<UploadResult> {
     try {
       await this.deps.storeDocs(batch.map(item => item.snapshot.itemId))
     } catch (error) {
       // A storage failure says nothing about the items, so it counts none against them, and they stay dirty
       log.error('Failed to store docs; not uploading their snapshots', error)
-      return false
+      return { isComplete: false, settled: [] }
     }
 
     // The server stores each snapshot on its own, so a response can store some and reject others
-    let success: boolean
     let rejected: UploadableSnapshot[]
+    let conflicts: SnapshotConflict[] = []
     try {
       const response = await this.deps.apiClient.putSnapshots(
         { account: this.deps.accountId, snapshots: batch.map(item => item.snapshot) },
@@ -384,8 +397,10 @@ export class SnapshotPusher {
       const versions = new Map(response.results.map(r => [r.itemId, r.version]))
       const stored = batch.filter(item => versions.has(item.snapshot.itemId))
       if (stored.length > 0) this.recordStoredSnapshots(stored, versions)
-      rejected = batch.filter(item => !versions.has(item.snapshot.itemId))
-      success = rejected.length === 0
+      // Older servers don't send it
+      conflicts = response.conflicts ?? []
+      const refused = new Set(conflicts.map(conflict => conflict.itemId))
+      rejected = batch.filter(({ snapshot: { itemId } }) => !versions.has(itemId) && !refused.has(itemId))
     } catch (error) {
       if (signal.aborted || isAbortError(error)) throw error
       if (classifySyncError(error).status === 429) {
@@ -397,14 +412,15 @@ export class SnapshotPusher {
       // `SyncApiClient` has already turned auth errors it couldn't recover from into `AuthExpiredError`
       if (isRequestFailure(error)) throw error
       log.warn('The server rejected a snapshot batch', error)
-      success = false
       rejected = batch
     }
 
     for (const item of rejected) {
       await this.handleSnapshotFailure(item.snapshot.itemId, item.tick, 'upload')
     }
-    return success
+    const live = batch.filter(({ snapshot }) => !snapshot.deleted).length
+    const settled = await this.deps.conflicts.settle(conflicts, live, signal)
+    return { isComplete: rejected.length === 0 && settled.length === conflicts.length, settled }
   }
 
   /** Called once polling has stopped, so no upload is in flight */

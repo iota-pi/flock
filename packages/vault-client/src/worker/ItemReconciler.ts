@@ -186,11 +186,24 @@ export class ItemReconciler {
     this.deps.onWorkDue()
   }
 
+  /**
+   * Fetches the item's snapshot at the next poll, whenever that is, because the server refused an upload
+   * over it. Two devices editing one item is enough for that, so it shows as healing only if that fetch
+   * leaves something to heal.
+   */
+  fetchAtNextPoll(itemId: ItemId): void {
+    this.makeDue(itemId, true)
+  }
+
   private schedule(itemId: ItemId, fetch: boolean): void {
+    this.makeDue(itemId, fetch)
+    this.reportHealing()
+  }
+
+  private makeDue(itemId: ItemId, fetch: boolean): void {
     const item = this.track(itemId)
     item.nextAttemptAt = 0
     if (fetch) item.snapshotDueAt = 0
-    this.reportHealing()
   }
 
   /** A later entry for the item may be what it was waiting for. Its parked rows are applied again without a fetch. */

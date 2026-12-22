@@ -13,7 +13,7 @@ import type { ItemSyncState } from './ItemSyncState'
 const log = createLogger('SnapshotBuilder')
 
 export type BuildSnapshotResult =
-  /** The server's snapshot may hold what the doc lacks, so it has to merge first (`ItemSyncState.isAwaitingSnapshot`) */
+  /** The server's snapshot may hold what the doc lacks, so it has to merge first (`ItemSyncState.isHeld`) */
   | { type: 'held' }
   | { type: 'success'; snapshot: VaultSnapshotInput; heads?: string[] }
   | { type: 'not-ready' }
@@ -69,8 +69,8 @@ export class SnapshotBuilder {
     private readonly docStore: Pick<AutomergeDocStore, 'findHandle'>,
     private readonly keys: KeyProvider,
     private readonly codec: DocCodec,
-    /** Snapshot coverage (S1), so a snapshot only holds what the log has, and the server's version */
-    private readonly syncState: Pick<ItemSyncState, 'isCovered' | 'getBaseVersion' | 'isAwaitingSnapshot'>,
+    /** Snapshot coverage (S1), so a snapshot only holds what the log has, and the server version it may replace */
+    private readonly syncState: Pick<ItemSyncState, 'isCovered' | 'getBaseVersion' | 'getReplaceableVersion' | 'isHeld'>,
   ) {}
 
   /** Reports failures as results; only an abort of `signal` throws */
@@ -129,10 +129,12 @@ export class SnapshotBuilder {
 
     // After the coverage check, so its changes still reach the log. A delete goes up: it's terminal and
     // the server keeps no content with it, and manifest sync would never fetch a deleted item's snapshot.
-    if (!itemSnapshot.deleted && this.syncState.isAwaitingSnapshot(itemId)) {
+    if (!itemSnapshot.deleted && this.syncState.isHeld(itemId)) {
       return { type: 'held' }
     }
 
+    // Read with the save, so that it's the version merged into exactly this doc. A delete is never checked.
+    const baseVersion = itemSnapshot.deleted ? undefined : this.syncState.getReplaceableVersion(itemId)
     const heads = Automerge.getHeads(doc)
     const binary = Automerge.save(doc)
     if (!binary || binary.byteLength === 0) {
@@ -153,6 +155,7 @@ export class SnapshotBuilder {
         snapshot: encryptedDoc,
         deleted: !!itemSnapshot.deleted || undefined,
         ...(encryptedHeads ? { heads: encryptedHeads } : {}),
+        ...(baseVersion !== undefined ? { baseVersion } : {}),
       },
       heads,
     }

@@ -373,16 +373,19 @@ export class SyncWorkerContext {
 
   /**
    * Loads what earlier sessions left for each item: its sync record and parked log rows. Then runs the
-   * startup audit, which re-queues the items left flagged, apart from quarantined ones.
+   * startup audit, which re-queues the items left flagged, apart from quarantined ones. Server snapshots
+   * an earlier session found not to decrypt may still be replaced.
    */
   private async loadItemRecords(services: SyncWorkerServices): Promise<void> {
     const { itemSyncState, itemReconciler, recoveryManager, snapshotSchedule } = services
     const [flagged] = await Promise.all([itemSyncState.load(), itemReconciler.load()])
-    if (flagged.length === 0) return
     const quarantined = new Set<ItemId>()
     try {
-      for (const { itemId } of await recoveryManager.listRecoveryItems()) {
+      for (const { itemId, kind, serverVersion } of await recoveryManager.listRecoveryItems()) {
         quarantined.add(itemId)
+        if (kind === 'snapshotDecryption' && serverVersion !== undefined) {
+          itemSyncState.allowReplacing(itemId, serverVersion)
+        }
       }
     } catch (error) {
       if (isAbortError(error)) return
