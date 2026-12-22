@@ -1,5 +1,6 @@
 import type { StorageAdapterInterface, StorageKey, Chunk } from '@automerge/automerge-repo/slim'
 import { createLogger } from '../utils/logger'
+import { YIELDED_DATABASE_MESSAGE } from './utils/yieldedDatabase'
 
 const log = createLogger('VaultIndexedDBStorageAdapter')
 
@@ -43,8 +44,12 @@ const META_STORE = 'meta'
 export class VaultIndexedDBStorageAdapter implements StorageAdapterInterface {
   private db: IDBDatabase | null = null
   private dbPromise: Promise<IDBDatabase> | null = null
-  /** Set as soon as `close` is called, though transactions in flight still finish */
-  private isClosed = false
+  /**
+   * Why every operation rejects, once `close` or a `versionchange` event has closed this for good,
+   * though transactions in flight still finish. Reopening after a `versionchange` could recreate a
+   * database another tab has deleted, empty and without its device storage key.
+   */
+  private closedReason: string | null = null
   private activeTransactions = 0
   private drained: PromiseWithResolvers<void> | null = null
   private closePromise: Promise<void> | null = null
@@ -104,10 +109,15 @@ export class VaultIndexedDBStorageAdapter implements StorageAdapterInterface {
     return promise
   }
 
+  private assertOpen(): void {
+    if (this.closedReason !== null) throw new Error(this.closedReason)
+  }
+
   private handleVersionChange(db: IDBDatabase): void {
     log.warn(
       `Database versionchange event received for ${this.databaseName}. Closing connection to yield to upgrade/deletion.`
     )
+    this.closedReason ??= YIELDED_DATABASE_MESSAGE
 
     if (this.db === db) {
       this.db = null
@@ -122,7 +132,7 @@ export class VaultIndexedDBStorageAdapter implements StorageAdapterInterface {
   }
 
   private handleUnexpectedClose(db: IDBDatabase): void {
-    if (this.isClosed) {
+    if (this.closedReason !== null) {
       return
     }
 
@@ -137,7 +147,7 @@ export class VaultIndexedDBStorageAdapter implements StorageAdapterInterface {
   }
 
   private async getDB(): Promise<IDBDatabase> {
-    if (this.isClosed) throw new Error('Database is closed')
+    this.assertOpen()
     if (this.db) return this.db
     if (this.dbPromise) return this.dbPromise
 
@@ -151,7 +161,7 @@ export class VaultIndexedDBStorageAdapter implements StorageAdapterInterface {
     }
 
     this.closePromise = (async () => {
-      this.isClosed = true
+      this.closedReason ??= 'Database is closed'
 
       // If connection is in progress, wait for it to settle
       if (this.dbPromise) {
@@ -202,9 +212,7 @@ export class VaultIndexedDBStorageAdapter implements StorageAdapterInterface {
     mode: IDBTransactionMode,
     callback: (store: IDBObjectStore, transaction: IDBTransaction) => Promise<T> | T | void
   ): Promise<T> {
-    if (this.isClosed) {
-      throw new Error('Database is closed')
-    }
+    this.assertOpen()
 
     const MAX_RETRIES = 2
     let attempt = 0
@@ -212,10 +220,6 @@ export class VaultIndexedDBStorageAdapter implements StorageAdapterInterface {
     this.activeTransactions += 1
     try {
       while (true) {
-        if (this.isClosed) {
-          throw new Error('Database is closed')
-        }
-
         const db = await this.getDB()
         let transaction: IDBTransaction
         let store: IDBObjectStore
@@ -228,7 +232,8 @@ export class VaultIndexedDBStorageAdapter implements StorageAdapterInterface {
             (err instanceof DOMException && err.name === 'InvalidStateError') ||
             (err instanceof Error && (err.name === 'InvalidStateError' || /closed|closing/i.test(err.message)))
 
-          if (isInvalidState && !this.isClosed && attempt < MAX_RETRIES) {
+          if (isInvalidState) this.assertOpen()
+          if (isInvalidState && attempt < MAX_RETRIES) {
             log.warn(
               `Transaction creation failed on closing/closed connection for ${this.databaseName}. Reconnecting... (attempt ${attempt + 1})`,
               err

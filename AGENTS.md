@@ -63,13 +63,13 @@ Read [docs/sync-design.md](docs/sync-design.md) before changing or reviewing any
 5. **Shut down the Repo before clearing IndexedDB.** Clear an account's local data only with `clearAccountLocalData`, once the worker has closed.
 6. **DocHandle listeners must use the same function reference** for `.on()` and `.off()`.
 7. **`ClientEventHub.emit` doesn't await listeners.** Async listeners must synchronize themselves.
-8. **Snapshot reconciliation compares server-assigned `version` with the local `baseVersion`**, not timestamps.
+8. **Snapshot reconciliation and uploads compare server-assigned `version` with the local `baseVersion`**, not timestamps. Read the `baseVersion` sent with a snapshot in the same synchronous step as the doc's save.
 9. **Encrypt and decrypt snapshots and log rows with the ID of the item they belong to** (`encryptBytes(bytes, itemId)`, `decryptWithKeyResolution(payload, { docId })`), and snapshot heads with purpose `heads` as well. Every server path must keep the ciphertext's `format` field, and every item write must set or remove `heads`.
 10. **Never write user content to local storage unsealed.** Seal and open outside IndexedDB transactions (awaiting WebCrypto inside one throws `TransactionInactiveError`). A record that fails to decrypt throws; it's never treated as missing, and local data is never reset without the user confirming (docs/local-encryption.md).
 
 ## Intentional designs (don't "fix" or flag these)
 
-- Snapshot uploads are unconditional last-write-wins (LWW) with no OCC. Hydration is a CRDT merge, so stale snapshots are harmless.
+- The server refuses a live snapshot built on an older server version than the one it has (`baseVersion`), and the client then merges the newer one and uploads again. A conflict isn't a failure. Clients that don't send `baseVersion` still overwrite whatever is there (last write wins), and deletes are never checked. Hydration is a CRDT merge, so stale snapshots never harm a local doc.
 - Pull queries are strictly `seq > after` with no lookback window. A lookback previously caused infinite re-downloads.
 - Password change invalidates all other sessions.
 - A deleted item the server has uploads a payload-less tombstone snapshot, as does an oversized deleted item. Manifest sync doesn't push a locally tombstoned item that the manifest lacks.

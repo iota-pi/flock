@@ -21,7 +21,7 @@ class DirtyQueue {
   private lastTick = 0
   readonly flushPendingSave = vi.fn()
   readonly raiseBaseVersion = vi.fn()
-  readonly isAwaitingSnapshot = vi.fn(() => false)
+  readonly isHeld = vi.fn(() => false)
 
   markDirty(itemId: ItemId): void {
     this.lastTick += 1
@@ -144,6 +144,7 @@ function setUp({ items = ['item-1', 'item-2'], ...options }: {
     isRefused: () => false,
     storeDocs: vi.fn().mockResolvedValue(undefined),
     onSnapshotStored: details => parts.rewriter.onSnapshotStored(details),
+    conflicts: { settle: async () => [] },
     recoveryManager,
     oversizedItems: new OversizedItems({ recoveryManager, eventHub: new ClientEventHub() }),
     apiClient,

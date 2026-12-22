@@ -13,7 +13,7 @@ describe('SyncEventHub', () => {
       const listener = vi.fn()
 
       hub.subscribe(listener)
-      const event: ClientEvent = { type: 'ready' }
+      const event: ClientEvent = { type: 'startRequest' }
       hub.emit(event)
 
       expect(listener).toHaveBeenCalledWith(event)
@@ -24,9 +24,9 @@ describe('SyncEventHub', () => {
       const listener = vi.fn()
 
       const unsubscribe = hub.subscribe(listener)
-      hub.emit({ type: 'ready' })
+      hub.emit({ type: 'startRequest' })
       unsubscribe()
-      hub.emit({ type: 'ready' })
+      hub.emit({ type: 'startRequest' })
 
       expect(listener).toHaveBeenCalledTimes(1)
     })
@@ -40,7 +40,7 @@ describe('SyncEventHub', () => {
 
       hub.subscribe(failingListener)
       hub.subscribe(successfulListener)
-      hub.emit({ type: 'ready' })
+      hub.emit({ type: 'startRequest' })
 
       expect(failingListener).toHaveBeenCalled()
       expect(successfulListener).toHaveBeenCalled()
@@ -53,7 +53,7 @@ describe('SyncEventHub', () => {
         throw rejectionError
       })
 
-      hub.emit({ type: 'ready' })
+      hub.emit({ type: 'startRequest' })
 
       await vi.waitFor(() => {
         expect(consoleErrorSpy).toHaveBeenCalledWith(
@@ -71,7 +71,7 @@ describe('SyncEventHub', () => {
 
       hub.setExternalPort(mockPort)
 
-      const event: ClientEvent = { type: 'ready' }
+      const event: ClientEvent = { type: 'startRequest' }
       hub.emit(event)
 
       expect(mockPort.postMessage).toHaveBeenCalledWith(event)
@@ -82,7 +82,7 @@ describe('SyncEventHub', () => {
       hub.setExternalPort(null)
 
       expect(() => {
-        hub.emit({ type: 'ready' })
+        hub.emit({ type: 'startRequest' })
       }).not.toThrow()
     })
 
@@ -95,7 +95,7 @@ describe('SyncEventHub', () => {
       } as unknown as MessagePort
 
       hub.setExternalPort(mockPort)
-      hub.emit({ type: 'ready' })
+      hub.emit({ type: 'startRequest' })
 
       expect(consoleErrorSpy).toHaveBeenCalledWith(
         '[ClientEventHub] Error posting to external port:',
@@ -109,7 +109,7 @@ describe('SyncEventHub', () => {
         throw new Error('local error')
       })
 
-      hub.emit({ type: 'ready' })
+      hub.emit({ type: 'startRequest' })
 
       expect(consoleErrorSpy).toHaveBeenCalledWith(
         '[ClientEventHub] Error in local listener:',

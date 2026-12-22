@@ -18,9 +18,6 @@ describe('ITEM_LIMITS', () => {
 
     expect(ITEM_LIMITS.MAX_ITEM_SIZE_KB).toBe(350)
     expect(ITEM_LIMITS.MAX_ITEM_SIZE_BYTES).toBe(350 * 1024)
-
-    expect(ITEM_LIMITS.MAX_ITEM_CONTENT_KB).toBe(300)
-    expect(ITEM_LIMITS.MAX_ITEM_CONTENT_BYTES).toBe(300 * 1024)
   })
 })
 

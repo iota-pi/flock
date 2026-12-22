@@ -1,7 +1,7 @@
 import { IDBFactory, IDBKeyRange } from 'fake-indexeddb'
 import * as Automerge from '@automerge/automerge/slim'
 import type { ItemId } from '@vault/shared'
-import { Keyring } from '../../keys/Keyring'
+import { importKeyring, Keyring } from '../../keys/Keyring'
 import { generateVaultKey } from '../../keys/crypto'
 import { clearAccountStoreInstancesCacheForTesting } from '../../shared/createAccountStore'
 import { ClientEventHub } from '../SyncEventHub'
@@ -19,6 +19,29 @@ export async function createAccountKeys(): Promise<Keyring> {
   const keyring = new Keyring()
   keyring.replace(new Map([['2', await generateVaultKey()]]), '2')
   return keyring
+}
+
+/**
+ * One device's own copy of the account's keys, which gets a rotated key only from `deliverKeys`. Until
+ * then the key counts as missing at once, rather than after the real wait for it.
+ */
+class DeviceKeyring extends Keyring {
+  override async waitForKey(kver: string): Promise<boolean> {
+    this.noteKeyVersion(kver)
+    return this.hasKey(kver)
+  }
+}
+
+export async function createDeviceKeys(accountKeys: Keyring): Promise<Keyring> {
+  const keyring = new DeviceKeyring()
+  await deliverKeys(accountKeys, keyring)
+  return keyring
+}
+
+/** Gives a device's keyring every key the account has */
+async function deliverKeys(accountKeys: Keyring, deviceKeys: Keyring): Promise<void> {
+  const { keys, activeVersion } = await importKeyring(await accountKeys.export())
+  deviceKeys.merge(keys, activeVersion)
 }
 
 /** Makes a new data key the active one, as `rotateVaultKey` does, returning its version */
@@ -158,6 +181,13 @@ export class Device {
     } finally {
       unfence(this.name)
     }
+  }
+
+  /** Gives the device every key the account has, as the main thread does once it learns of a rotation */
+  async receiveKeys(accountKeys: Keyring): Promise<void> {
+    if (accountKeys === this.keys) return
+    await deliverKeys(accountKeys, this.keys)
+    this.context.onKeyringUpdated()
   }
 
   get isOnline(): boolean {

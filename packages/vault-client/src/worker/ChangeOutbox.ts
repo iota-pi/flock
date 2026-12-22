@@ -1,4 +1,4 @@
-import { AES_GCM_TAG_BYTES, MAX_INCREMENTAL_MESSAGE_BYTES, type ItemId, type SyncLogMessage } from '@vault/shared'
+import { MAX_INCREMENTAL_MESSAGE_BYTES, type ItemId, type SyncLogMessage } from '@vault/shared'
 import type { KeyProvider } from '../keys/Keyring'
 import type { AutomergeDocStore } from './docStore'
 import type { ItemSyncState } from './ItemSyncState'
@@ -8,6 +8,7 @@ import type { RecoveryManager } from './RecoveryManager'
 import type { SyncSessionState } from './SyncSessionState'
 import { areHeadsEqual } from './utils/automerge'
 import { compressChange } from './utils/compressChange'
+import { encryptedLength } from './utils/encryptedLength'
 import { SYNC_BATCH_SIZES, SYNC_TIMEOUTS } from '../shared/syncConfig'
 import { checkAlive } from '../utils/abort'
 import { classifySyncError } from '../utils/errorClassifier'
@@ -56,7 +57,7 @@ export interface ChangeOutboxDeps {
     ItemSyncState,
     | 'getServerHeads' | 'setServerHeads' | 'save' | 'requestSave' | 'hasUnsaved'
     | 'markPending' | 'clearPending' | 'recordPendingBlocked' | 'getPendingTick' | 'listPending'
-    | 'isAwaitingSnapshot'
+    | 'isHeld'
   >
   /** Sends messages in one `pollLog` and handles the log it reads (see LogExchange) */
   exchange: LogExchange
@@ -106,11 +107,6 @@ function groupIntoRows(changes: Uint8Array[]): Uint8Array[] {
   }
   if (current.length > 0) rows.push(current)
   return rows.map(concatenate)
-}
-
-/** The length of `size` bytes once encrypted, as base64 */
-function encryptedLength(size: number): number {
-  return Math.ceil((size + AES_GCM_TAG_BYTES) / 3) * 4
 }
 
 function messageChars(messages: SyncLogMessage[]): number {
@@ -376,7 +372,7 @@ export class ChangeOutbox {
       return
     }
     // Recreating it now would copy an item that may lack what the server's snapshot holds
-    if (this.deps.itemSyncState.isAwaitingSnapshot(itemId)) return
+    if (this.deps.itemSyncState.isHeld(itemId)) return
     await this.deps.oversizedItems.quarantine(itemId, encryptedLength(size))
   }
 

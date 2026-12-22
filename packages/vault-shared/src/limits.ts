@@ -9,16 +9,6 @@ export const MAX_ITEM_SIZE_KB = 350
 export const MAX_ITEM_SIZE_BYTES = MAX_ITEM_SIZE_KB * 1024
 
 /**
- * Maximum content size in kilobytes before recreation is rejected.
- */
-export const MAX_ITEM_CONTENT_KB = 300
-
-/**
- * Maximum content size in bytes before recreation is rejected (300 KB).
- */
-export const MAX_ITEM_CONTENT_BYTES = MAX_ITEM_CONTENT_KB * 1024
-
-/**
  * Maximum size in bytes of a log row before it's encrypted (262.5 KiB): what base64 makes as long as the
  * largest snapshot, which keeps a row under DynamoDB's 400 KB item limit. So a compressed change too
  * large for a row leaves its item too large for a snapshot as well.
@@ -45,6 +35,9 @@ export const MAX_LOG_PUSH_ROWS = 99
  * The server refuses a larger push with PAYLOAD_TOO_LARGE, and appends nothing of it.
  */
 export const MAX_LOG_PUSH_BYTES = 3.5 * 1024 * 1024
+
+/** Most snapshots in one `putSnapshots` request */
+export const MAX_SNAPSHOT_BATCH_ITEMS = 25
 
 /**
  * The ciphertext a client asks `fetchSnapshotsByIds` to return at most, in characters. Lambda refuses

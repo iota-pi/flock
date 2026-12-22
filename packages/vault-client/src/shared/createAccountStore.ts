@@ -3,10 +3,8 @@ import { runStorageOperation } from '../utils/storageManager'
 import { getVaultStorageNames, type VaultStorageNames } from './storageNames'
 
 export interface CreateAccountStoreOptions {
-  dbName?: string
+  /** The database to use instead of the store's own */
   name?: string
-  description?: string
-  driver?: string | string[]
 }
 
 const DB_PREFIX_KEY_BY_STORE: Record<string, keyof VaultStorageNames['accountPrefixes']> = {
@@ -31,18 +29,15 @@ export function resolveAccountStoreConfig(
   storeName: string,
   accountId: string,
   options?: CreateAccountStoreOptions
-): { name: string; storeName: string; description?: string; driver?: string | string[] } {
-  const name = options?.name ?? options?.dbName ?? getAccountDatabaseName(storeName, accountId)
-  const config: { name: string; storeName: string; description?: string; driver?: string | string[] } = {
+): { name: string; storeName: string; description?: string } {
+  const name = options?.name ?? getAccountDatabaseName(storeName, accountId)
+  const config: { name: string; storeName: string; description?: string } = {
     name,
     storeName,
   }
-  const description = options?.description ?? DEFAULT_DESCRIPTION_BY_STORE[storeName]
+  const description = DEFAULT_DESCRIPTION_BY_STORE[storeName]
   if (description) {
     config.description = description
-  }
-  if (options?.driver) {
-    config.driver = options.driver
   }
   return config
 }

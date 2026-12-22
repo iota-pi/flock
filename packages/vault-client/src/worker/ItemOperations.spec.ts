@@ -3,7 +3,6 @@ import { RecoveryManager } from './RecoveryManager'
 import type { VaultDoc } from '../shared/types'
 import { passthroughCodec } from './domain'
 import { settingsDocId, type ItemId } from '@vault/shared'
-import { MAX_ITEM_CONTENT_BYTES, MAX_ITEM_CONTENT_KB } from '@vault/shared'
 import * as manualRecoveryStoreModule from '../shared/manualRecoveryStore'
 import { spyOnExports } from '../../test/moduleMocks'
 
@@ -66,6 +65,7 @@ describe('ItemOperations', () => {
       } as any,
       markDocumentDirty: markDocumentDirtyMock,
       replaceServerSnapshot: replaceServerSnapshotMock,
+      isAwaitingSnapshot: () => false,
       recoveryManager: new RecoveryManager({ accountId: 'account-1', eventHub: { emit: emitMock } as any }),
     }
 
@@ -514,13 +514,6 @@ describe('ItemOperations', () => {
       getAutomergeItemMock.mockResolvedValue(null)
 
       await expect(operations.recreateOversizedItem('missing-item' as ItemId)).rejects.toThrow('No local item found')
-    })
-
-    it(`throws error if content size alone exceeds ${MAX_ITEM_CONTENT_KB} KB`, async () => {
-      const hugeItem = { id: 'item-huge' as ItemId, type: 'note', text: 'x'.repeat(MAX_ITEM_CONTENT_BYTES + 5 * 1024) } as unknown as VaultDoc
-      getAutomergeItemMock.mockResolvedValue(hugeItem)
-
-      await expect(operations.recreateOversizedItem('item-huge' as ItemId)).rejects.toThrow(`over ${MAX_ITEM_CONTENT_KB} KB`)
     })
   })
 

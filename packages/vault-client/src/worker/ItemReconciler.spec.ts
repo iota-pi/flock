@@ -15,6 +15,8 @@ type AnyMock = Mock<(...args: any[]) => any>
 
 const ITEM = 'item-1' as ItemId
 
+const NOTHING_ON_SERVER = { serverItemIds: [], unmerged: [] }
+
 function entry(seq: number, kver = '1'): SyncLogEntry {
   return { seq, itemId: ITEM, encryptedMessage: { iv: 'iv', cipher: `row-${seq}`, kver }, createdAt: 0 }
 }
@@ -75,7 +77,7 @@ describe('ItemReconciler', () => {
       resolveQuarantines: vi.fn().mockResolvedValue(undefined),
       listRecoveryItems: vi.fn().mockResolvedValue([]),
     }
-    fetchSnapshots = vi.fn().mockResolvedValue(undefined)
+    fetchSnapshots = vi.fn().mockResolvedValue([])
     onWorkDue = vi.fn()
     onHealingChange = vi.fn()
     reconciler = createReconciler()
@@ -107,6 +109,16 @@ describe('ItemReconciler', () => {
     expect(await parked()).toEqual([])
     expect(recoveryManager.resolveQuarantines).toHaveBeenCalledWith([ITEM], new Set(['missingChanges']))
     expect(onHealingChange).toHaveBeenLastCalledWith(false)
+  })
+
+  it('fetches a refused item\'s snapshot at the next poll, without asking for one or showing it as healing', async () => {
+    reconciler.fetchAtNextPoll(ITEM)
+
+    expect(onWorkDue).not.toHaveBeenCalled()
+    expect(onHealingChange).not.toHaveBeenCalled()
+
+    await reconciler.runDue()
+    expect(fetchSnapshots).toHaveBeenCalledExactlyOnceWith([ITEM], undefined)
   })
 
   it('stores the healed docs before deleting their rows', async () => {
@@ -295,7 +307,7 @@ describe('ItemReconciler', () => {
     await reconciler.runDue()
     expect(incoming.apply).toHaveBeenCalledTimes(2)
 
-    reconciler.onManifestSynced()
+    reconciler.onManifestSynced(NOTHING_ON_SERVER)
     await reconciler.runDue()
     expect(incoming.apply).toHaveBeenCalledTimes(3)
   })
@@ -303,7 +315,7 @@ describe('ItemReconciler', () => {
   it('asks for no poll after a manifest sync, since the poll that ran it works on the items', async () => {
     await reconciler.park(entry(1), 'missingDeps')
 
-    reconciler.onManifestSynced()
+    reconciler.onManifestSynced(NOTHING_ON_SERVER)
 
     expect(onWorkDue).not.toHaveBeenCalled()
   })
@@ -317,7 +329,7 @@ describe('ItemReconciler', () => {
     await reconciler.park(entry(2), 'missingDeps')
     reconciler.onLogEntry(ITEM)
     await reconciler.runDue()
-    reconciler.onManifestSynced()
+    reconciler.onManifestSynced(NOTHING_ON_SERVER)
     await reconciler.runDue()
 
     expect(fetchSnapshots).toHaveBeenCalledTimes(1)
@@ -388,7 +400,7 @@ describe('ItemReconciler', () => {
       )
 
       incoming.apply.mockResolvedValue(true)
-      reconciler.onManifestSynced()
+      reconciler.onManifestSynced(NOTHING_ON_SERVER)
       await reconciler.runDue()
       expect(recoveryManager.resolveQuarantines).toHaveBeenCalledWith([ITEM], new Set(['missingChanges']))
       expect(await parked()).toEqual([])
@@ -416,7 +428,7 @@ describe('ItemReconciler', () => {
       expect(await parked()).toHaveLength(1)
 
       incoming.apply.mockResolvedValue(true)
-      reconciler.onManifestSynced()
+      reconciler.onManifestSynced(NOTHING_ON_SERVER)
       await reconciler.runDue()
       expect(recoveryManager.resolveQuarantines).toHaveBeenCalledWith([ITEM], new Set(['missingChanges']))
       expect(await parked()).toEqual([])
@@ -435,7 +447,7 @@ describe('ItemReconciler', () => {
 
       indexManager.listTombstoneIds.mockResolvedValue([ITEM])
       vi.advanceTimersByTime(SYNC_TIMEOUTS.missingChangesQuarantine)
-      reconciler.onManifestSynced()
+      reconciler.onManifestSynced(NOTHING_ON_SERVER)
       await reconciler.runDue()
 
       expect(recoveryManager.quarantine).not.toHaveBeenCalled()
@@ -453,7 +465,7 @@ describe('ItemReconciler', () => {
 
     for (let attempt = 1; attempt < MAX_PULL_RETRIES; attempt += 1) {
       expect(recoveryManager.reportDecryptionFailure).not.toHaveBeenCalled()
-      reconciler.onManifestSynced()
+      reconciler.onManifestSynced(NOTHING_ON_SERVER)
       await reconciler.runDue()
     }
 
@@ -467,11 +479,11 @@ describe('ItemReconciler', () => {
     recoveryManager.reportDecryptionFailure.mockRejectedValueOnce(new Error('store failed'))
     await reconciler.park(entry(1), 'decryption')
     for (let attempt = 1; attempt < MAX_PULL_RETRIES - 1; attempt += 1) {
-      reconciler.onManifestSynced()
+      reconciler.onManifestSynced(NOTHING_ON_SERVER)
       await reconciler.runDue()
     }
 
-    reconciler.onManifestSynced()
+    reconciler.onManifestSynced(NOTHING_ON_SERVER)
     await expect(reconciler.runDue()).rejects.toThrow('store failed')
     expect(await parked()).toHaveLength(1)
 
@@ -545,6 +557,100 @@ describe('ItemReconciler', () => {
 
     await reconciler.runDue()
     expect(fetchSnapshots).toHaveBeenCalledTimes(2)
+  })
+
+  describe('an item whose fetch didn\'t merge its snapshot', () => {
+    beforeEach(() => {
+      vi.useFakeTimers({ toFake: ['Date'] })
+      fetchSnapshots.mockResolvedValue([ITEM])
+    })
+
+    afterEach(() => {
+      vi.useRealTimers()
+    })
+
+    it('is fetched again on the backoff until it merges, asking for no poll', async () => {
+      reconciler.reconcile(ITEM, { fetch: true })
+      await reconciler.runDue()
+      onWorkDue.mockClear()
+      expect(onHealingChange).toHaveBeenLastCalledWith(true)
+
+      for (const [index, delay] of GAP_HEAL_DELAYS.entries()) {
+        vi.advanceTimersByTime(delay - 1)
+        await reconciler.runDue()
+        expect(fetchSnapshots).toHaveBeenCalledTimes(index + 1)
+        if (index === GAP_HEAL_DELAYS.length - 1) fetchSnapshots.mockResolvedValue([])
+        vi.advanceTimersByTime(1)
+        await reconciler.runDue()
+        expect(fetchSnapshots).toHaveBeenCalledTimes(index + 2)
+      }
+
+      expect(onWorkDue).not.toHaveBeenCalled()
+      expect(onHealingChange).toHaveBeenLastCalledWith(false)
+      expect(recoveryManager.quarantine).not.toHaveBeenCalled()
+    })
+
+    it('keeps waiting when later rows for it, or its parked rows, apply', async () => {
+      await reconciler.park(entry(1), 'missingDeps')
+      await reconciler.runDue()
+      expect(await parked()).toEqual([])
+      reconciler.onLogEntry(ITEM)
+      await reconciler.runDue()
+      expect(fetchSnapshots).toHaveBeenCalledTimes(1)
+
+      vi.advanceTimersByTime(GAP_HEAL_DELAYS[0])
+      await reconciler.runDue()
+
+      expect(fetchSnapshots).toHaveBeenCalledTimes(2)
+    })
+
+    it('is fetched again at once after a keyring update', async () => {
+      reconciler.reconcile(ITEM, { fetch: true })
+      await reconciler.runDue()
+
+      reconciler.onKeyringUpdated()
+      await reconciler.runDue()
+
+      expect(fetchSnapshots).toHaveBeenCalledTimes(2)
+    })
+
+    it('keeps its backoff through a manifest sync that couldn\'t merge it either', async () => {
+      reconciler.reconcile(ITEM, { fetch: true })
+      await reconciler.runDue()
+
+      reconciler.onManifestSynced({ serverItemIds: [ITEM], unmerged: [ITEM] })
+      await reconciler.runDue()
+      expect(fetchSnapshots).toHaveBeenCalledTimes(1)
+      expect(onHealingChange).toHaveBeenLastCalledWith(true)
+
+      vi.advanceTimersByTime(GAP_HEAL_DELAYS[0])
+      await reconciler.runDue()
+      expect(fetchSnapshots).toHaveBeenCalledTimes(2)
+    })
+
+    it.each([
+      ['merged it, or skipped it as quarantined', [ITEM]],
+      ['found that the server doesn\'t have it', []],
+    ])('is done with after a manifest sync that %s', async (_, serverItemIds) => {
+      reconciler.reconcile(ITEM, { fetch: true })
+      await reconciler.runDue()
+
+      reconciler.onManifestSynced({ serverItemIds, unmerged: [] })
+      await reconciler.runDue()
+
+      expect(fetchSnapshots).toHaveBeenCalledTimes(1)
+      expect(onHealingChange).toHaveBeenLastCalledWith(false)
+    })
+
+    it('is done with at once if the last manifest showed that the server doesn\'t have it', async () => {
+      reconciler.onManifestSynced({ serverItemIds: ['item-2' as ItemId], unmerged: [] })
+
+      reconciler.reconcile(ITEM, { fetch: true })
+      await reconciler.runDue()
+
+      expect(fetchSnapshots).toHaveBeenCalledTimes(1)
+      expect(onHealingChange).toHaveBeenLastCalledWith(false)
+    })
   })
 
   describe('quarantined server copies', () => {

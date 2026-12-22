@@ -294,8 +294,8 @@ export class SyncWorkerContext {
         return resetDataVersion - 1
       }
       // Called only once the components exist
-      const { manifestSyncManager } = this.services
-      if (resetDataVersion !== undefined && this.legacy.uploadHeadlessSnapshots && !manifestSyncManager.hasUploadedHeadlessSnapshots()) {
+      const { level4Migration } = this.services
+      if (resetDataVersion !== undefined && level4Migration && !level4Migration.hasUploadedHeadlessSnapshots()) {
         return resetDataVersion - 1
       }
       return Number.POSITIVE_INFINITY
@@ -373,16 +373,19 @@ export class SyncWorkerContext {
 
   /**
    * Loads what earlier sessions left for each item: its sync record and parked log rows. Then runs the
-   * startup audit, which re-queues the items left flagged, apart from quarantined ones.
+   * startup audit, which re-queues the items left flagged, apart from quarantined ones. Server snapshots
+   * an earlier session found not to decrypt may still be replaced.
    */
   private async loadItemRecords(services: SyncWorkerServices): Promise<void> {
     const { itemSyncState, itemReconciler, recoveryManager, snapshotSchedule } = services
     const [flagged] = await Promise.all([itemSyncState.load(), itemReconciler.load()])
-    if (flagged.length === 0) return
     const quarantined = new Set<ItemId>()
     try {
-      for (const { itemId } of await recoveryManager.listRecoveryItems()) {
+      for (const { itemId, kind, serverVersion } of await recoveryManager.listRecoveryItems()) {
         quarantined.add(itemId)
+        if (kind === 'snapshotDecryption' && serverVersion !== undefined) {
+          itemSyncState.allowReplacing(itemId, serverVersion)
+        }
       }
     } catch (error) {
       if (isAbortError(error)) return
@@ -611,13 +614,12 @@ export class SyncWorkerContext {
     }
   }
 
-  /** Fetches every item the server has a newer copy of, quarantined ones too. Returns whether it all merged. */
+  /**
+   * Fetches every item the server has a newer copy of, quarantined ones too, in a poll that also pushes
+   * and uploads what this device owes. Returns whether it all merged.
+   */
   async fullResync(): Promise<boolean> {
-    const { orchestrator } = this.services
-    const result = await orchestrator.syncManifest('force')
-    if (result.success) {
-      orchestrator.flush()
-    }
+    const result = await this.services.orchestrator.syncManifest('force')
     return result.success
   }
 

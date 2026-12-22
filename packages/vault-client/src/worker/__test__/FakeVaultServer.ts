@@ -77,6 +77,8 @@ export class FakeVaultServer implements VaultServerBackend {
   isOverLogQuota = false
   /** Set to turn away snapshots, as for an account that has used its storage quota */
   isOverStorageQuota = false
+  /** Set to ignore the base versions sent with snapshots, as a server from before it checked them does */
+  ignoresBaseVersions = false
   clock = () => Date.now()
 
   /** An item left out of every answer to a snapshot fetch, which fails for it alone */
@@ -153,10 +155,23 @@ export class FakeVaultServer implements VaultServerBackend {
   /** The stored snapshot that refuses this one, being newer than the version it was built on */
   private findConflict({ itemId, deleted, baseVersion }: VaultSnapshotInput) {
     const existing = this.items.get(itemId)
-    if (deleted || baseVersion === undefined || !existing || existing.deleted || existing.version <= baseVersion) {
+    if (this.ignoresBaseVersions || deleted || baseVersion === undefined || !existing || existing.deleted || existing.version <= baseVersion) {
       return undefined
     }
     return { itemId, version: existing.version, ...(existing.heads ? { heads: existing.heads } : {}) }
+  }
+
+  /**
+   * Runs an upload as if from a build that doesn't send base versions, whose snapshots replace whatever
+   * the server has
+   */
+  async withoutBaseVersions<T>(upload: () => Promise<T>): Promise<T> {
+    this.ignoresBaseVersions = true
+    try {
+      return await upload()
+    } finally {
+      this.ignoresBaseVersions = false
+    }
   }
 
   /** Writes an item as the server's driver does, returning the version it made (0 for none) */

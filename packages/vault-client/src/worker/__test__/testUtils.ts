@@ -15,7 +15,7 @@ import type { ItemSyncRecord } from '../stores/itemSyncRecords'
 import { SYNC_LOG_STORES } from '../../shared/syncLogStorage'
 
 /** Snapshot coverage that lets every snapshot be built */
-export const noLogCoverage = { isCovered: () => true, getBaseVersion: () => 0, isAwaitingSnapshot: () => false }
+export const noLogCoverage = { isCovered: () => true, getBaseVersion: () => 0, getReplaceableVersion: () => 0, isHeld: () => false }
 
 /** A real local cipher over a fresh one-key keyring */
 export async function createTestLocalCipher(accountId = 'test-account'): Promise<LocalCipher> {
@@ -408,5 +408,16 @@ export function createMemoryItemRecords(initial: ItemSyncRecord[] = []) {
     db: db as unknown as Pick<SyncLogDatabase, 'getAll' | 'update' | 'delete'> & typeof db,
     records,
     get: (itemId: string) => records.get(itemId as ItemId),
+  }
+}
+
+/** Repeatable numbers from 0 up to 1 (mulberry32) */
+export function seededRandom(seed: number): () => number {
+  let state = seed
+  return () => {
+    state = (state + 0x6d2b79f5) | 0
+    let mixed = Math.imul(state ^ (state >>> 15), state | 1)
+    mixed ^= mixed + Math.imul(mixed ^ (mixed >>> 7), mixed | 61)
+    return ((mixed ^ (mixed >>> 14)) >>> 0) / 2 ** 32
   }
 }

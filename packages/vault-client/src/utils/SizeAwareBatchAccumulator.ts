@@ -1,11 +1,9 @@
-import { MAX_ITEM_SIZE_BYTES } from '@vault/shared'
+import { MAX_ITEM_SIZE_BYTES, MAX_SNAPSHOT_BATCH_ITEMS } from '@vault/shared'
 
 export interface SizeAwareBatchAccumulatorOptions {
   maxBatchBytes?: number
 }
 
-/** Most snapshots the server takes in one `putSnapshots` request */
-export const MAX_BATCH_COUNT = 25
 export const DEFAULT_MAX_BATCH_BYTES = MAX_ITEM_SIZE_BYTES
 
 export class SizeAwareBatchAccumulator<T> {
@@ -26,7 +24,7 @@ export class SizeAwareBatchAccumulator<T> {
   }
 
   wouldExceed(size: number): boolean {
-    const wouldExceedCount = this.currentBatch.length >= MAX_BATCH_COUNT
+    const wouldExceedCount = this.currentBatch.length >= MAX_SNAPSHOT_BATCH_ITEMS
     const wouldExceedBytes = this.currentBatchBytes + Math.max(0, size) > this.maxBatchBytes
     return wouldExceedCount || wouldExceedBytes
   }

@@ -1,4 +1,5 @@
 import { SnapshotBuilder } from '../SnapshotBuilder'
+import { SnapshotConflicts } from '../SnapshotConflicts'
 import { SnapshotPusher } from '../SnapshotPusher'
 import { SnapshotRewriter } from '../SnapshotRewriter'
 import type { InboundLayer } from './inboundLayer'
@@ -11,7 +12,7 @@ export interface SnapshotLayerDeps extends
     StorageLayer,
     'docStore' | 'indexManager' | 'itemSyncState' | 'recoveryManager' | 'oversizedItems' | 'snapshotSchedule'
   >,
-  Pick<InboundLayer, 'puller'>,
+  Pick<InboundLayer, 'puller' | 'itemReconciler'>,
   Pick<OutboundLayer, 'changeOutbox'> {}
 
 /** What builds and uploads the snapshots that `SnapshotSchedule` says are due */
@@ -23,7 +24,8 @@ export interface SnapshotLayer {
 export function buildSnapshotLayer(context: LayerContext, deps: SnapshotLayerDeps): SnapshotLayer {
   const { accountId, session, clientEventHub, apiClient, keys, domain, signals } = context
   const {
-    docStore, indexManager, itemSyncState, recoveryManager, oversizedItems, snapshotSchedule, puller, changeOutbox,
+    docStore, indexManager, itemSyncState, recoveryManager, oversizedItems, snapshotSchedule, puller, itemReconciler,
+    changeOutbox,
   } = deps
 
   const snapshotRewriter = new SnapshotRewriter({
@@ -46,6 +48,7 @@ export function buildSnapshotLayer(context: LayerContext, deps: SnapshotLayerDep
     pushToLog: (itemIds, signal) => changeOutbox.pushItems(itemIds, signal),
     isRefused: itemId => changeOutbox.isRefused(itemId),
     storeDocs: itemIds => docStore.flushToStorage(itemIds),
+    conflicts: new SnapshotConflicts({ keys, docStore, itemSyncState, reconciler: itemReconciler }),
     onSnapshotStored: details => snapshotRewriter.onSnapshotStored(details),
     eventHub: clientEventHub,
     recoveryManager,

@@ -1,5 +1,6 @@
 import * as Automerge from '@automerge/automerge/slim'
 import { mapWithConcurrency, type ItemId, type ManifestEntry } from '@vault/shared'
+import type { CryptoResult } from '../keys/crypto'
 import type { KeyProvider } from '../keys/Keyring'
 import type { AutomergeDocStore } from './docStore'
 import type { QuarantinedItem } from './calculateSyncDeltas'
@@ -26,7 +27,7 @@ export interface FindSnapshotsCoveredLocallyParams {
   activeItemIds: ItemId[]
   tombstoneItemIds: ItemId[]
   quarantinedMap: Map<ItemId, QuarantinedItem>
-  localVersionsMap: Map<ItemId, { baseVersion: number; isDirty: boolean }>
+  baseVersions: ReadonlyMap<ItemId, number>
   /** Items with pulled changes no snapshot has confirmed, which are checked whatever their version */
   unconfirmedPulls: ReadonlyMap<ItemId, number>
   keys: KeyProvider
@@ -36,7 +37,22 @@ export interface FindSnapshotsCoveredLocallyParams {
 }
 
 function isNewerThanBase(entry: ManifestEntry, params: FindSnapshotsCoveredLocallyParams): boolean {
-  return entry.version > (params.localVersionsMap.get(entry.itemId)?.baseVersion ?? 0)
+  return entry.version > (params.baseVersions.get(entry.itemId) ?? 0)
+}
+
+/**
+ * Decrypts a server snapshot's heads, returning them with the local document's if that already has them
+ * all, or null if it doesn't or isn't loaded. Throws if the heads don't decrypt, or their key isn't here.
+ */
+export async function findCoveredHeads(
+  { keys, docStore }: Pick<FindSnapshotsCoveredLocallyParams, 'keys' | 'docStore'>,
+  itemId: ItemId,
+  encryptedHeads: CryptoResult,
+): Promise<{ heads: string[]; docHeads: string[] } | null> {
+  const heads = await decryptSnapshotHeads(keys, itemId, encryptedHeads, { skipWait: true })
+  const handle = await docStore.findHandle(itemId)
+  const doc = handle?.isReady() ? handle.doc() : undefined
+  return doc && Automerge.hasHeads(doc, heads) ? { heads, docHeads: Automerge.getHeads(doc) } : null
 }
 
 /**
@@ -60,18 +76,10 @@ export async function findSnapshotsCoveredLocally(params: FindSnapshotsCoveredLo
   const results = await mapWithConcurrency(candidates, SYNC_BATCH_SIZES.hydrationConcurrency, async entry => {
     checkAlive(params.signal, params.isAlive)
     try {
-      const heads = await decryptSnapshotHeads(params.keys, entry.itemId, entry.heads!, { skipWait: true })
+      const covered = await findCoveredHeads(params, entry.itemId, entry.heads!)
       checkAlive(params.signal, params.isAlive)
-      const handle = await params.docStore.findHandle(entry.itemId)
-      const doc = handle?.isReady() ? handle.doc() : undefined
-      if (!doc || !Automerge.hasHeads(doc, heads)) return null
-      return {
-        itemId: entry.itemId,
-        version: entry.version,
-        heads,
-        docHeads: Automerge.getHeads(doc),
-        isNewer: isNewerThanBase(entry, params),
-      }
+      if (!covered) return null
+      return { itemId: entry.itemId, version: entry.version, ...covered, isNewer: isNewerThanBase(entry, params) }
     } catch (error) {
       if (params.signal.aborted || isAbortError(error)) throw error
       log.debug(`Couldn't check snapshot heads for ${entry.itemId}, fetching it instead`, error)
