@@ -20,7 +20,6 @@ import { createLogger } from '../utils/logger'
 
 const log = createLogger('ManifestHydrator')
 
-const UPSTREAM_SNAPSHOT_DEBOUNCE_MS = SYNC_TIMEOUTS.upstreamSnapshotDebounce
 const KEY_WAIT_TIMEOUT_MS = SYNC_TIMEOUTS.hydrationKeyWait
 
 export type HydrateItemResult =
@@ -420,7 +419,7 @@ export class ManifestHydrator {
     }
 
     if (hydrationResult?.hasLocalChanges) {
-      this.deps.snapshotSchedule.markItemDirty(itemId, UPSTREAM_SNAPSHOT_DEBOUNCE_MS)
+      this.deps.snapshotSchedule.markItemDirty(itemId, 0)
       await this.deps.onLocalChangesFound?.(itemId)
     }
 
@@ -458,7 +457,7 @@ export class ManifestHydrator {
     const snapshotId = snapshot.id as ItemId
     if (tombstoneSet.has(snapshotId) && snapshot.deleted !== true) {
       await this.deps.indexManager.removeItemIds([snapshotId])
-      this.deps.snapshotSchedule.markItemDirty(snapshotId, UPSTREAM_SNAPSHOT_DEBOUNCE_MS)
+      this.deps.snapshotSchedule.markItemDirty(snapshotId, 0)
       return {
         status: 'success',
         itemId,

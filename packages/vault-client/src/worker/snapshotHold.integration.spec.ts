@@ -505,19 +505,16 @@ describe('holding a snapshot until the server\'s has merged', () => {
     expect(await readFromServer(itemId)).toMatchObject({ title: 'second', blob })
   })
 
-  it('brings no poll forward for a held item, nor other items\' snapshots', { timeout: 20_000 }, async () => {
+  it('brings no poll forward for a held item, nor other items\' snapshots', async () => {
     const { a, itemId } = await itemWithServerOnlyChange()
     failFetches(a, 'left out')
     await a.services.recoveryManager.quarantine(itemId, 'localDecryption', { code: 'decryptionFailed' })
     // Directly, which leaves the orchestrator polling on its own schedule
     await expect(a.services.itemRecoveryService.replaceFromServer(itemId)).rejects.toThrow(/could not be downloaded/)
     await a.services.orchestrator.pollNow()
-    const executePoll = vi.spyOn(a.services.poller, 'executePoll')
 
-    // Past the delay a released or upstream snapshot is due after, and well short of the next idle poll
-    await new Promise(resolve => setTimeout(resolve, SYNC_TIMEOUTS.upstreamSnapshotDebounce + 1500))
-
-    expect(executePoll.mock.calls.length).toBeLessThanOrEqual(1)
+    // The next poll waits out the usual interval, rather than coming sooner for a snapshot or a retry
+    expect(a.services.orchestrator['pollState'].phase).toMatchObject({ kind: 'waiting', reason: 'cadence' })
     expect(a.services.itemSyncState.isDirty(itemId)).toBe(true)
     expect(a.services.snapshotSchedule.isDue()).toBe(false)
     expect(a.services.snapshotSchedule.nextDueAt).toBeUndefined()

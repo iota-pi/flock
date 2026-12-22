@@ -20,7 +20,6 @@ const log = createLogger('ManifestSyncManager')
 
 const MANIFEST_SYNC_MIN_GAP_MS = SYNC_TIMEOUTS.manifestSyncMinGap
 const MANIFEST_SYNC_INTERVAL_MS = SYNC_TIMEOUTS.manifestSyncInterval
-const UPSTREAM_SNAPSHOT_DEBOUNCE_MS = SYNC_TIMEOUTS.upstreamSnapshotDebounce
 const PULLED_CHANGES_GRACE_MS = SYNC_TIMEOUTS.pulledChangesGrace
 
 export interface ManifestSyncManagerDeps {
@@ -51,7 +50,6 @@ export interface ManifestSyncManagerDeps {
     | 'awaitSnapshots'
     | 'listAwaitingSnapshot'
     | 'stopAwaitingSnapshots'
-    | 'listDirty'
   >
   /** Fetches the manifest on every sync, rather than at most every `manifestSyncMinGap` on a device that has items */
   fetchManifestEverySync?: boolean
@@ -201,7 +199,7 @@ export class ManifestSyncManager {
 
   private async collectLocalSyncState(signal: AbortSignal) {
     const tombstoneItemIds = await this.deps.indexManager.listTombstoneIds()
-    const localVersionsMap = this.listLocalVersions()
+    const baseVersions = this.listBaseVersions()
     checkAlive(signal, this.isAlive)
 
     const quarantinedMap = new Map<ItemId, QuarantinedItem>()
@@ -216,7 +214,7 @@ export class ManifestSyncManager {
       log.warn('Failed to read manual recovery entries', err)
     }
 
-    return { tombstoneItemIds, quarantinedMap, localVersionsMap }
+    return { tombstoneItemIds, quarantinedMap, baseVersions }
   }
 
   /** Items waiting for a snapshot the server turns out not to have, not even a deleted one, stop waiting */
@@ -249,22 +247,16 @@ export class ManifestSyncManager {
   }
 
   /**
-   * Each item's base version, and whether it's queued for a snapshot. One awaiting the server's counts
-   * as having none, whatever its record says, so that snapshot is fetched or found in the doc.
+   * Each item's base version. One awaiting the server's snapshot counts as having none, whatever its
+   * record says, so that snapshot is fetched or found in the doc.
    */
-  private listLocalVersions(): Map<ItemId, { baseVersion: number; isDirty: boolean }> {
+  private listBaseVersions(): Map<ItemId, number> {
     const { itemSyncState } = this.deps
-    const result = new Map<ItemId, { baseVersion: number; isDirty: boolean }>()
-    for (const [itemId, baseVersion] of itemSyncState.listBaseVersions()) {
-      result.set(itemId, { baseVersion, isDirty: itemSyncState.isDirty(itemId) })
-    }
+    const baseVersions = itemSyncState.listBaseVersions()
     for (const itemId of itemSyncState.listAwaitingSnapshot()) {
-      result.set(itemId, { baseVersion: 0, isDirty: itemSyncState.isDirty(itemId) })
+      baseVersions.set(itemId, 0)
     }
-    for (const itemId of itemSyncState.listDirty()) {
-      if (!result.has(itemId)) result.set(itemId, { baseVersion: 0, isDirty: true })
-    }
-    return result
+    return baseVersions
   }
 
   private async checkGating(
@@ -338,7 +330,7 @@ export class ManifestSyncManager {
       knownItemIds: gating.knownItemIds,
       tombstoneItemIds: localState.tombstoneItemIds,
       quarantinedMap: localState.quarantinedMap,
-      localVersionsMap: localState.localVersionsMap,
+      baseVersions: localState.baseVersions,
     })
 
     // Step 2: Queue local updates
@@ -409,7 +401,7 @@ export class ManifestSyncManager {
     }
 
     for (const id of deltas.upstreamIds) {
-      this.deps.snapshotSchedule.markItemDirty(id, UPSTREAM_SNAPSHOT_DEBOUNCE_MS)
+      this.deps.snapshotSchedule.markItemDirty(id, 0)
     }
   }
 
@@ -461,7 +453,7 @@ export class ManifestSyncManager {
       activeItemIds: knownItemIds,
       tombstoneItemIds: localState.tombstoneItemIds,
       quarantinedMap: localState.quarantinedMap,
-      localVersionsMap: localState.localVersionsMap,
+      baseVersions: localState.baseVersions,
       unconfirmedPulls,
       keys: this.deps.keys,
       docStore: this.deps.docStore,
@@ -477,14 +469,13 @@ export class ManifestSyncManager {
       if (areHeadsEqual(heads, docHeads)) {
         if (unconfirmedPulls.has(itemId)) confirmed.add(itemId)
       } else if (isNewer || isPastGrace(itemId)) {
-        this.deps.snapshotSchedule.markItemDirty(itemId, UPSTREAM_SNAPSHOT_DEBOUNCE_MS)
+        this.deps.snapshotSchedule.markItemDirty(itemId, 0)
       }
     }
 
     const covered = found.filter(snapshot => snapshot.isNewer)
     for (const { itemId, version } of covered) {
-      const isDirty = localState.localVersionsMap.get(itemId)?.isDirty ?? false
-      localState.localVersionsMap.set(itemId, { baseVersion: version, isDirty })
+      localState.baseVersions.set(itemId, version)
     }
     if (covered.length > 0) {
       // The doc may hold the snapshot only in memory, such as changes pulled moments ago. Saving an

@@ -217,7 +217,7 @@ describe('ManifestHydrator', () => {
         hydratedId: 'item-binary-changes',
         merged: { itemId: 'item-binary-changes', version: 3, heads: ['head-1'] },
       })
-      expect(mockSnapshotSchedule.markItemDirty).toHaveBeenCalledWith('item-binary-changes', 2000)
+      expect(mockSnapshotSchedule.markItemDirty).toHaveBeenCalledWith('item-binary-changes', 0)
     })
 
     it('returns structured success for deleted metadata without decryption', async () => {

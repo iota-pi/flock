@@ -256,15 +256,16 @@ Only a poll runs a manifest sync. Anything else that wants one calls `ManifestSy
 |---|---|
 | V_server > V_base | Fetch the snapshot and merge it into the local doc |
 | V_server > V_base and server deleted | Apply the tombstone locally |
-| V_server ≤ V_base and dirty | Push a snapshot |
-| V_server ≤ V_base and clean | Do nothing |
+| V_server ≤ V_base | Do nothing |
 | Item missing from the server manifest | It was created offline, so push a snapshot |
 | Item missing from the server manifest and locally tombstoned | Don't push it (see "Tombstone uploads") |
 | Awaiting the server's snapshot | As above, with V_base taken as 0 (see "Held snapshots") |
 | Quarantined, V_server ≤ max(V_failed, V_base) | Skip (unless forced) |
 | Quarantined, V_server > max(V_failed, V_base) | Fetch the snapshot to retry recovery |
 
-No decision here compares clocks: dirtiness is a flag, and a quarantine is compared by version. V_failed is the recovery entry's `serverVersion`, the version that failed. A failed hydration doesn't advance V_base, so without it the same broken snapshot would be fetched at every manifest sync.
+Dirty items aren't in the table, because the sync makes all of them due once it has merged what it could (see "Snapshot uploads").
+
+No decision here compares clocks: a quarantine is compared by version. V_failed is the recovery entry's `serverVersion`, the version that failed. A failed hydration doesn't advance V_base, so without it the same broken snapshot would be fetched at every manifest sync.
 
 "Locally tombstoned" means the index's `tombstoneIds`. An item known only by its base version, neither indexed nor tombstoned, counts as unknown, so a live server copy is fetched.
 

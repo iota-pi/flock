@@ -290,7 +290,7 @@ export class ItemSyncState {
    * Clears the items' awaiting marks, once the server turns out to have no snapshot of them
    * (`recordMerged` clears them when one has merged). If the write fails, the items go on waiting, and
    * the next manifest sync tries again. One still dirty goes up with the next upload: hydration makes
-   * that due soon if the doc holds more than the snapshot, and a manifest sync makes it due in its own poll.
+   * that due now if the doc holds more than the snapshot, and a manifest sync makes it due in its own poll.
    */
   async stopAwaitingSnapshots(itemIds: ItemId[]): Promise<void> {
     const ticks = this.awaitingTicks(itemIds)
