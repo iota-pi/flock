@@ -15,6 +15,7 @@ import type {
   ItemFormatSummary,
   LogPushResult,
   ReadLogInput,
+  SetItemOptions,
   SetItemResult,
   StoredAccount,
   SyncLogPage,
@@ -175,8 +176,8 @@ export default class DynamoDriver implements VaultDriver {
     return accountRecords.raiseDataVersion(this.context, data)
   }
 
-  async set(item: VaultItem): Promise<SetItemResult> {
-    return itemRecords.setItem(this.context, item)
+  async set(item: VaultItem, options?: SetItemOptions): Promise<SetItemResult> {
+    return itemRecords.setItem(this.context, item, options)
   }
 
   async addStorageUsage(data: BaseData & { bytes: number }): Promise<void> {

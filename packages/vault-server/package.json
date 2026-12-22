@@ -16,6 +16,7 @@
   "dependencies": {
     "@aws-sdk/client-dynamodb": "3.1189.0",
     "@aws-sdk/lib-dynamodb": "3.1189.0",
+    "@aws-sdk/util-dynamodb": "^3.996.10",
     "@trpc/server": "^11.36.14",
     "@vault/shared": "workspace:*",
     "zod": "^4.6.7"

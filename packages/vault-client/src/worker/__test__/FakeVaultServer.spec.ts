@@ -349,6 +349,104 @@ describe.each([
     })
   })
 
+  describe('snapshots that say which version they were built on', () => {
+    it('refuses one built on an older version, reporting the stored version and heads', async () => {
+      const itemId = newItemId()
+      await put(snapshot(itemId, 'one'))
+      await put(snapshot(itemId, 'two'))
+
+      const result = await put(snapshot(itemId, 'stale', { baseVersion: 1 }))
+
+      expect(result).toEqual({
+        success: true,
+        persisted: 0,
+        total: 1,
+        results: [],
+        conflicts: [{ itemId, version: 2, heads: snapshot(itemId, 'two').heads }],
+      })
+      expect(await manifestEntry(itemId)).toEqual({ itemId, version: 2, heads: snapshot(itemId, 'two').heads })
+      expect(await fetchOne(itemId)).toEqual([expect.objectContaining({ snapshot: snapshot(itemId, 'two').snapshot })])
+    })
+
+    it('leaves the heads out of a conflict when the stored snapshot has none', async () => {
+      const itemId = newItemId()
+      await put(snapshot(itemId, 'one', { heads: undefined }))
+
+      expect((await put(snapshot(itemId, 'stale', { baseVersion: 0 }))).conflicts).toEqual([{ itemId, version: 1 }])
+    })
+
+    it('stores one built on the stored version or a later one, and the first of an item', async () => {
+      const itemId = newItemId()
+
+      const first = await put(snapshot(itemId, 'one', { baseVersion: 0 }))
+      const second = await put(snapshot(itemId, 'two', { baseVersion: 1 }))
+      const third = await put(snapshot(itemId, 'three', { baseVersion: 9 }))
+
+      expect(first).toEqual({ success: true, persisted: 1, total: 1, results: [{ itemId, version: 1 }] })
+      expect(second).toEqual({ success: true, persisted: 1, total: 1, results: [{ itemId, version: 2 }] })
+      expect(third).toEqual({ success: true, persisted: 1, total: 1, results: [{ itemId, version: 3 }] })
+    })
+
+    it('deletes over a newer version, with or without a payload', async () => {
+      const [withPayload, without] = [newItemId(), newItemId()]
+      await put(snapshot(withPayload, 'one'), snapshot(without, 'one'))
+      await put(snapshot(withPayload, 'two'), snapshot(without, 'two'))
+
+      const result = await put(
+        snapshot(withPayload, 'last', { deleted: true, baseVersion: 1 }),
+        { ...tombstone(without), baseVersion: 1 },
+      )
+
+      expect(result).toEqual({
+        success: true,
+        persisted: 2,
+        total: 2,
+        results: [{ itemId: withPayload, version: 3 }, { itemId: without, version: 3 }],
+      })
+      expect(await manifestEntry(withPayload)).toEqual({ itemId: withPayload, version: 3, isDeleted: true })
+      expect(await manifestEntry(without)).toEqual({ itemId: without, version: 3, isDeleted: true })
+    })
+
+    it.each([0, 2])('keeps a deleted item deleted, without a conflict, given base version %i', async baseVersion => {
+      const itemId = newItemId()
+      await put(snapshot(itemId, 'one'))
+      await put(tombstone(itemId))
+
+      const result = await put(snapshot(itemId, 'late', { baseVersion }))
+
+      expect(result).toEqual({ success: true, persisted: 1, total: 1, results: [{ itemId, version: 3 }] })
+      expect(await manifestEntry(itemId)).toEqual({ itemId, version: 3, isDeleted: true })
+    })
+
+    it('judges each item of a batch on its own', async () => {
+      const [stale, current, unchecked, large] = [newItemId(), newItemId(), newItemId(), newItemId()]
+      await put(snapshot(stale, 'one'), snapshot(current, 'one'), snapshot(unchecked, 'one'), snapshot(large, 'one'))
+
+      const batch = [
+        snapshot(stale, 'two', { baseVersion: 0 }),
+        snapshot(current, 'two', { baseVersion: 1 }),
+        snapshot(unchecked, 'two'),
+      ]
+      const conflicts = [{ itemId: stale, version: 1, heads: snapshot(stale, 'one').heads }]
+      expect(await put(...batch)).toEqual({
+        success: true,
+        persisted: 2,
+        total: 3,
+        results: [{ itemId: current, version: 2 }, { itemId: unchecked, version: 2 }],
+        conflicts,
+      })
+
+      // Too large to store, which is a failure whichever version it was built on
+      const tooLarge = snapshot(large, 'x'.repeat(MAX_ITEM_SIZE_BYTES + 1024), { baseVersion: 0 })
+      expect(await put(batch[0], tooLarge)).toEqual({ success: false, persisted: 0, total: 2, results: [], conflicts })
+    })
+
+    it('rejects a base version that is not a version', async () => {
+      await expect(put(snapshot(newItemId(), 'one', { baseVersion: -1 }))).rejects.toThrow()
+      await expect(put(snapshot(newItemId(), 'one', { baseVersion: 0.5 }))).rejects.toThrow()
+    })
+  })
+
   describe('deletion', () => {
     it('drops the snapshot and heads of an item deleted with a payload', async () => {
       const itemId = newItemId()

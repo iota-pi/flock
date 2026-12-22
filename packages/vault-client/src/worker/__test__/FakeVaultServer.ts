@@ -133,10 +133,30 @@ export class FakeVaultServer implements VaultServerBackend {
       throw serverError('TOO_MANY_REQUESTS', QUOTA_EXCEEDED_MESSAGE)
     }
     // Each is written on its own, and one the server can't store is left out of the results
-    const results = input.snapshots.filter(snapshot => storedSize(snapshot) <= MAX_ITEM_SIZE_BYTES)
-      .map(snapshot => ({ itemId: snapshot.itemId, version: this.write(snapshot) }))
+    const results: Outputs['items']['putSnapshots']['results'] = []
+    const conflicts: NonNullable<Outputs['items']['putSnapshots']['conflicts']> = []
+    for (const snapshot of input.snapshots.filter(sent => storedSize(sent) <= MAX_ITEM_SIZE_BYTES)) {
+      const conflict = this.findConflict(snapshot)
+      if (conflict) conflicts.push(conflict)
+      else results.push({ itemId: snapshot.itemId, version: this.write(snapshot) })
+    }
     const total = input.snapshots.length
-    return { success: results.length === total, persisted: results.length, total, results }
+    return {
+      success: results.length + conflicts.length === total,
+      persisted: results.length,
+      total,
+      results,
+      ...(conflicts.length > 0 ? { conflicts } : {}),
+    }
+  }
+
+  /** The stored snapshot that refuses this one, being newer than the version it was built on */
+  private findConflict({ itemId, deleted, baseVersion }: VaultSnapshotInput) {
+    const existing = this.items.get(itemId)
+    if (deleted || baseVersion === undefined || !existing || existing.deleted || existing.version <= baseVersion) {
+      return undefined
+    }
+    return { itemId, version: existing.version, ...(existing.heads ? { heads: existing.heads } : {}) }
   }
 
   /** Writes an item as the server's driver does, returning the version it made (0 for none) */
