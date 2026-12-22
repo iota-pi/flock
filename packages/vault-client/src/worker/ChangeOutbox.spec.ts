@@ -29,7 +29,7 @@ describe('ChangeOutbox', () => {
   let docStore: { [K in keyof ChangeOutboxDeps['docStore']]: AnyMock }
   let exchange: Mock<LogExchange>
   let encryptBytes: AnyMock
-  let markSnapshotOnly: AnyMock
+  let quarantine: AnyMock
   let quarantineOversized: AnyMock
   let onMarked: AnyMock
   let onAcknowledged: AnyMock
@@ -65,8 +65,7 @@ describe('ChangeOutbox', () => {
     }
     exchange = vi.fn(acknowledge)
     encryptBytes = vi.fn(async (data: Uint8Array) => ({ iv: 'iv', cipher: 'c'.repeat(data.byteLength), kver: '1', format: 2 }))
-    // As the schedule's does, which also makes the snapshot due
-    markSnapshotOnly = vi.fn((itemId: ItemId) => itemSyncState.setSnapshotOnly(itemId))
+    quarantine = vi.fn().mockResolvedValue(undefined)
     quarantineOversized = vi.fn().mockResolvedValue(true)
     onMarked = vi.fn()
     // As the context's does, through the snapshot schedule
@@ -78,8 +77,8 @@ describe('ChangeOutbox', () => {
       session,
       itemSyncState,
       exchange,
-      snapshotSchedule: { markSnapshotOnly },
       oversizedItems: { quarantine: quarantineOversized },
+      recoveryManager: { quarantine },
       onMarked,
       onAcknowledged,
       now: () => now,
@@ -125,26 +124,16 @@ describe('ChangeOutbox', () => {
   })
 
   describe('why a push skipped an item', () => {
-    it('records an item only a snapshot can deliver, once', async () => {
+    it('records a doc that exists but will not load, once', async () => {
+      docStore.readChangesSince.mockResolvedValue(null)
       await outbox.mark(ITEM)
-      itemSyncState.setSnapshotOnly(ITEM)
       const update = vi.spyOn(db, 'update')
 
       await outbox.pushPending(signal)
       await outbox.pushPending(signal)
 
-      expect((await storedMark(ITEM))?.blocked).toBe('snapshotOnly')
-      const blockedWrites = update.mock.calls.filter(([, keys]) => keys.includes(ITEM))
-      expect(blockedWrites).toHaveLength(1)
-    })
-
-    it('records a doc that exists but will not load', async () => {
-      docStore.readChangesSince.mockResolvedValue(null)
-      await outbox.mark(ITEM)
-
-      await outbox.pushPending(signal)
-
       expect((await storedMark(ITEM))?.blocked).toBe('unloadable')
+      expect(update.mock.calls.filter(([, keys]) => keys.includes(ITEM))).toHaveLength(1)
     })
   })
 
@@ -410,7 +399,6 @@ describe('ChangeOutbox', () => {
       expect(quarantineOversized).toHaveBeenCalledExactlyOnceWith(ITEM, expect.any(Number))
       expect(quarantineOversized.mock.calls[0][1]).toBeGreaterThan(MAX_ITEM_SIZE_BYTES)
       expect(exchange).not.toHaveBeenCalled()
-      expect(markSnapshotOnly).not.toHaveBeenCalled()
       expect(itemSyncState.isDirty(ITEM)).toBe(false)
       expect(await listPending()).toEqual([ITEM])
     })
@@ -461,32 +449,6 @@ describe('ChangeOutbox', () => {
       expect(await db.get(SYNC_LOG_STORES.items, ITEM)).toEqual({ itemId: ITEM, serverHeads: ['head-2'], dirty: true })
       expect(await listPending()).toEqual([])
     })
-  })
-
-  it('still leaves an item to its snapshot after a reload once the server has refused it', async () => {
-    await outbox.mark(ITEM)
-    itemSyncState.setSnapshotOnly(ITEM)
-    await itemSyncState.shutdown()
-
-    itemSyncState = new ItemSyncState({ db, session })
-    await itemSyncState.load()
-    const reloaded = new ChangeOutbox({
-      docStore: docStore as unknown as ChangeOutboxDeps['docStore'],
-      keys: { encryptBytes } as unknown as KeyProvider,
-      session,
-      itemSyncState,
-      exchange,
-      snapshotSchedule: { markSnapshotOnly },
-      oversizedItems: { quarantine: quarantineOversized },
-      onMarked,
-      onAcknowledged,
-    })
-    docStore.readChangesSince.mockClear()
-    await reloaded.pushPending(signal)
-
-    expect(itemSyncState.isSnapshotOnly(ITEM)).toBe(true)
-    expect(docStore.readChangesSince).not.toHaveBeenCalled()
-    expect(exchange).not.toHaveBeenCalled()
   })
 
   describe('filling requests', () => {
@@ -563,7 +525,7 @@ describe('ChangeOutbox', () => {
       await acknowledge(push, onResults, signal)
     }
 
-    it('delivers the item it refuses on its own by snapshot, and pushes the others', async () => {
+    it('quarantines the item it refuses on its own, and pushes the others', async () => {
       exchange.mockImplementation(refuseItem)
       await outbox.mark(ITEM)
       await outbox.mark(OTHER)
@@ -571,15 +533,55 @@ describe('ChangeOutbox', () => {
       // OTHER's request read the log
       expect(await outbox.pushPending(signal)).toBe(true)
 
-      expect(itemSyncState.isSnapshotOnly(ITEM)).toBe(true)
-      expect(markSnapshotOnly).toHaveBeenCalledWith(ITEM)
+      expect(quarantine).toHaveBeenCalledExactlyOnceWith(ITEM, 'pushRefused', { code: 'pushRefused' })
+      expect(outbox.isRefused(ITEM)).toBe(true)
+      expect(outbox.isRefused(OTHER)).toBe(false)
       expect(itemSyncState.getServerHeads(OTHER)).toEqual(['head-2'])
-      // The snapshot carries ITEM's changes, so its mark stays until that's confirmed
+      // Its changes are only on this device
       expect(await listPending()).toEqual([ITEM])
 
       exchange.mockClear()
       await outbox.pushPending(signal)
       expect(exchange).not.toHaveBeenCalled()
+    })
+
+    it('sends its changes again once it is marked again, as an edit or a retry does', async () => {
+      exchange.mockImplementationOnce(refuseItem)
+      await outbox.mark(ITEM)
+      await outbox.pushPending(signal)
+
+      await outbox.mark(ITEM)
+      await outbox.pushPending(signal)
+
+      expect(outbox.isRefused(ITEM)).toBe(false)
+      expect(itemSyncState.getServerHeads(ITEM)).toEqual(['head-2'])
+      expect(itemSyncState.isDirty(ITEM)).toBe(true)
+      expect(await listPending()).toEqual([])
+    })
+
+    it('tries again at the next push if the quarantine can\'t be stored', async () => {
+      vi.spyOn(console, 'error').mockImplementation(() => {})
+      exchange.mockImplementation(refuseItem)
+      quarantine.mockRejectedValueOnce(new DOMException('The disk is full', 'QuotaExceededError'))
+      await outbox.mark(ITEM)
+
+      await outbox.pushPending(signal)
+      expect(outbox.isRefused(ITEM)).toBe(false)
+
+      await outbox.pushPending(signal)
+      expect(outbox.isRefused(ITEM)).toBe(true)
+    })
+
+    it('leaves a deleted item\'s delete to its tombstone, clearing the mark', async () => {
+      docStore.readChangesSince.mockResolvedValue({ changes: [bytes(10)], heads: ['head-2'], isDeleted: true })
+      exchange.mockImplementation(refuseItem)
+      await outbox.mark(ITEM)
+
+      await outbox.pushPending(signal)
+
+      expect(quarantine).not.toHaveBeenCalled()
+      expect(itemSyncState.isDirty(ITEM)).toBe(true)
+      expect(await listPending()).toEqual([])
     })
 
     // The poll reads the log itself
@@ -598,7 +600,7 @@ describe('ChangeOutbox', () => {
 
       await outbox.pushPending(signal)
 
-      expect(itemSyncState.isSnapshotOnly(ITEM)).toBe(true)
+      expect(outbox.isRefused(ITEM)).toBe(true)
       expect(others.every(itemId => itemSyncState.getServerHeads(itemId)?.[0] === 'head-2')).toBe(true)
       expect(await listPending()).toEqual([ITEM])
       // 32 items take a refused request per halving down to ITEM, and one accepted request per other half
@@ -611,11 +613,10 @@ describe('ChangeOutbox', () => {
 
       await expect(outbox.pushPending(signal)).rejects.toThrow('Service unavailable')
 
-      expect(itemSyncState.isSnapshotOnly(ITEM)).toBe(false)
-      expect(markSnapshotOnly).not.toHaveBeenCalled()
+      expect(quarantine).not.toHaveBeenCalled()
     })
 
-    // The account is over its log quota: nothing is wrong with the item, so it mustn't go snapshot-only,
+    // The account is over its log quota: nothing is wrong with the item, so it mustn't be quarantined,
     // and the poll still has to read the log, so the push defers rather than failing it
     it('defers outbound writes when the account is over its log quota, keeping the marks, until the delay ends or is lifted', async () => {
       exchange.mockRejectedValue(Object.assign(new Error('QUOTA_EXCEEDED'), {
@@ -625,8 +626,7 @@ describe('ChangeOutbox', () => {
 
       expect(await outbox.pushPending(signal)).toBe(false)
       expect(session.outboundQuota.isDeferred(now)).toBe(true)
-      expect(itemSyncState.isSnapshotOnly(ITEM)).toBe(false)
-      expect(markSnapshotOnly).not.toHaveBeenCalled()
+      expect(quarantine).not.toHaveBeenCalled()
       expect(await listPending()).toEqual([ITEM])
 
       // Neither the poll's push nor a snapshot build's sends anything meanwhile
@@ -661,7 +661,7 @@ describe('ChangeOutbox', () => {
       await outbox.mark(ITEM)
 
       await expect(outbox.pushPending(signal)).rejects.toThrow('UNAUTHORIZED')
-      expect(itemSyncState.isSnapshotOnly(ITEM)).toBe(false)
+      expect(quarantine).not.toHaveBeenCalled()
     })
   })
 

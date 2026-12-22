@@ -10,6 +10,7 @@ const MANUAL_RECOVERY_KINDS = [
   'snapshotDecryption',
   'oversized',
   'snapshotFailure',
+  'pushRefused',
   'localDecryption',
   'missingChanges',
   'unknown',
@@ -27,6 +28,7 @@ export type ManualRecoveryDetail =
   | { code: 'hydrationFailed' }
   | { code: 'oversized'; sizeKb: number }
   | { code: 'snapshotFailed'; stage: ManualRecoveryStage }
+  | { code: 'pushRefused' }
   | { code: 'waitingForChanges' }
   | { code: 'changesWontApply' }
   | { code: 'unspecified' }
@@ -93,6 +95,7 @@ export function sanitizeManualRecoveryDetail(value: unknown): ManualRecoveryDeta
   switch (detail.code) {
     case 'decryptionFailed':
     case 'hydrationFailed':
+    case 'pushRefused':
     case 'waitingForChanges':
     case 'changesWontApply':
     case 'unspecified':
@@ -117,6 +120,9 @@ export function describeManualRecoveryDetail(detail: ManualRecoveryDetail): stri
         + 'Recreating the item with fresh history is required to resume sync.'
     case 'snapshotFailed':
       return `Snapshot ${detail.stage} failed repeatedly. Changes are stored locally only.`
+    case 'pushRefused':
+      return 'The server refused this item\'s changes, so they are stored on this device only. '
+        + 'Flock tries again when you edit the item or restart the app.'
     case 'waitingForChanges':
       return 'Waiting for changes from another device'
     case 'changesWontApply':

@@ -35,6 +35,8 @@ function getRecoveryTitle(kind: ManualRecoveryKind): string {
       return 'Decryption failure requires manual recovery'
     case 'snapshotFailure':
       return 'Snapshot upload failed'
+    case 'pushRefused':
+      return 'Changes refused by the server'
     case 'localDecryption':
       return "This device's copy can't be read"
     case 'missingChanges':

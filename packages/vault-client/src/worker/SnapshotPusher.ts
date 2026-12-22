@@ -52,6 +52,8 @@ export interface SnapshotPusherOptions {
   builder: Pick<SnapshotBuilder, 'build'>
   /** Pushes items' changes to the log, which comes before their snapshots */
   pushToLog: (itemIds: ItemId[], signal: AbortSignal) => Promise<unknown>
+  /** Whether the server refused the item's changes in the log (`ChangeOutbox.isRefused`) */
+  isRefused: (itemId: ItemId) => boolean
   /**
    * Writes the items' docs to storage, which has to happen before their snapshots count as stored.
    * Otherwise a crash could leave the device without changes its base version says it has.
@@ -280,15 +282,15 @@ export class SnapshotPusher {
     }
 
     if (buildResult.type === 'deferred') {
-      // The push found a change too large for a row and quarantined the item, so it would be deferred
-      // for good. Unless it's deleted, its snapshot would be too large as well.
-      if (this.deps.oversizedItems.has(itemId)) {
+      // It stays dirty, as a held item does. If its changes are too large for the log, the outbox
+      // quarantines it only once the server's snapshot has merged.
+      if (this.deps.state.isAwaitingSnapshot(itemId)) return { type: 'skip' }
+      // The outbox quarantined the item, as the log can't take its changes, so it would be deferred at
+      // every poll. A push that gets through marks it dirty again.
+      if (this.deps.oversizedItems.has(itemId) || this.deps.isRefused(itemId)) {
         this.deps.state.clearDirty(itemId, tick)
         return { type: 'skip' }
       }
-      // An item that waits for the server's snapshot isn't quarantined until that has merged, so it
-      // waits as a held one does
-      if (this.deps.state.isAwaitingSnapshot(itemId)) return { type: 'skip' }
     }
 
     if (buildResult.type === 'not-ready' || buildResult.type === 'deferred') {

@@ -214,10 +214,6 @@ describe('SyncWorkerContext', () => {
     await context.initialize()
   })
 
-  it('gives the outbox the snapshot schedule, for changes that can only reach the server in a snapshot', () => {
-    expect(depsOf<ChangeOutboxDeps>(context.services.changeOutbox).snapshotSchedule).toBe(context.services.snapshotSchedule)
-  })
-
   it('reports poll results and pull retries to the status manager', () => {
     const pollSpy = vi.spyOn(context.statusManager, 'handlePollResult')
     const degradedSpy = vi.spyOn(context.statusManager, 'setDegradedPull')

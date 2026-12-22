@@ -4,6 +4,7 @@ import type { Keyring } from '../keys/Keyring'
 import * as manualRecoveryStoreModule from '../shared/manualRecoveryStore'
 import { SYNC_TIMEOUTS } from '../shared/syncConfig'
 import { SYNC_LOG_STORES } from '../shared/syncLogStorage'
+import { SyncLogDatabase } from './stores/SyncLogDatabase'
 import { FakeVaultServer } from './__test__/FakeVaultServer'
 import { toDocumentIdFromItemId } from './utils/automerge'
 import { fence } from './__test__/crashFence'
@@ -935,18 +936,58 @@ describe('sync log', () => {
       expect(a.services.itemSyncState.isDirty(itemId)).toBe(true)
     })
 
-    it('delivers an item by snapshot when its push gets a 413', async () => {
+    it('quarantines an item whose push gets a 413, and syncs it when retried', async () => {
       const a = await startDevice('device-a')
       const itemId = await a.create('item-1', { title: 'first' })
       const letThrough = answerWith('pollLog', () => gatewayResponse(413, 'Request Entity Too Large'))
 
       await a.poll()
-      expect(a.services.itemSyncState.isSnapshotOnly(itemId)).toBe(true)
+      expect((await a.services.recoveryManager.listRecoveryItems()).map(entry => entry.kind)).toEqual(['pushRefused'])
 
       letThrough()
       await a.sync()
+      expect(server.items.has(itemId)).toBe(false)
+      expect(a.services.snapshotSchedule.isDue()).toBe(false)
+
+      await a.services.itemRecoveryService.retryRecoveryItem(itemId)
+      await a.sync()
       expect(server.items.has(itemId)).toBe(true)
       expect(await a.pending()).toEqual([])
+      expect(await a.quarantined()).toEqual([])
+    })
+
+    it('syncs a refused item in the next session if the server then takes it', async () => {
+      const a = await startDevice('device-a')
+      const itemId = await a.create('item-1', { title: 'first' })
+      const letThrough = answerWith('pollLog', () => gatewayResponse(413, 'Request Entity Too Large'))
+      await a.poll()
+      letThrough()
+
+      await a.restart()
+      await a.sync()
+
+      expect(server.items.has(itemId)).toBe(true)
+      expect(await a.pending()).toEqual([])
+      await vi.waitFor(async () => expect(await a.quarantined()).toEqual([]))
+    })
+
+    // Its pending mark is all this build goes by
+    it('pushes an item that an older build left for its snapshot to deliver', async () => {
+      const a = await startDevice('device-a')
+      const b = await startDevice('device-b')
+      const itemId = await a.create('item-1', { title: 'first' })
+      await a.stop()
+      const db = new SyncLogDatabase('device-a')
+      await db.update<Record<string, unknown>>(SYNC_LOG_STORES.items, [itemId], record => ({ ...record, dirty: true, snapshotOnly: true }))
+      await db.close()
+
+      await a.start()
+      await a.sync()
+      await b.poll()
+
+      expect((await b.read(itemId))?.title).toBe('first')
+      expect(await a.pending()).toEqual([])
+      expect(server.items.has(itemId)).toBe(true)
     })
   })
 

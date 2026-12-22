@@ -21,7 +21,6 @@ class DirtyQueue {
   private lastTick = 0
   readonly flushPendingSave = vi.fn()
   readonly raiseBaseVersion = vi.fn()
-  readonly confirmSnapshotOnly = vi.fn()
   readonly isAwaitingSnapshot = vi.fn(() => false)
 
   markDirty(itemId: ItemId): void {
@@ -142,6 +141,7 @@ function setUp({ items = ['item-1', 'item-2'], ...options }: {
     state: state as unknown as ItemSyncState,
     builder: { build },
     pushToLog: vi.fn().mockResolvedValue(undefined),
+    isRefused: () => false,
     storeDocs: vi.fn().mockResolvedValue(undefined),
     onSnapshotStored: details => parts.rewriter.onSnapshotStored(details),
     recoveryManager,

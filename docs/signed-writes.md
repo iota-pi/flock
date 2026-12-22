@@ -28,5 +28,5 @@ The choices that took the most working out:
 - **Accept only the active key version's signature,** and never register a key for a password-derived data key (v1). Otherwise a leaked old key, or an old password, could sign forever.
 - **Registering a key must prove the master key** (`currentAuthToken`), or a session token could add its own.
 - **No nonces.** Replaying a valid write does no lasting harm: log rows are idempotent, tombstones are terminal, and S2 heals a replayed old snapshot.
-- **Reject with `PRECONDITION_FAILED`.** `ChangeOutbox` treats 400, 413 and 422 as a refused row, and would fall back to sending each item as a snapshot.
+- **Reject with `PRECONDITION_FAILED`.** `ChangeOutbox` treats 400, 413 and 422 as a refused row, and would quarantine each item.
 - **A device that can't push keeps pulling.**

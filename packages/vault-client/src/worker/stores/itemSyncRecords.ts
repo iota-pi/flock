@@ -3,7 +3,7 @@ import { SYNC_LOG_STORES } from '../../shared/syncLogStorage'
 import { SyncLogDatabase } from './SyncLogDatabase'
 
 /** Why the last push skipped an item */
-export type PendingBlockReason = 'snapshotOnly' | 'unloadable'
+export type PendingBlockReason = 'unloadable'
 
 /**
  * An item's pending mark: it may have changes after its server heads. A new mark gets a new tick, so
@@ -49,8 +49,6 @@ export interface ItemSyncRecord {
   awaitingSnapshot?: number
   /** Set while the item owes the server a snapshot (see ItemSyncState.markDirty) */
   dirty?: true
-  /** Set while only a snapshot can deliver the item's changes, which the server refused in the log */
-  snapshotOnly?: true
   /**
    * When this device first pulled changes to the item that no snapshot has confirmed yet (rule S2 of
    * snapshot coverage)

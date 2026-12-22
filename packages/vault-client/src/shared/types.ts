@@ -24,10 +24,10 @@ export interface UnsyncedChanges {
 }
 
 /**
- * What holds up an item's changes: the server refused them in the log, so a snapshot delivers them
- * (`snapshotOnly`), this device can't load the doc (`unloadable`), or nothing known (`unknown`)
+ * What holds up an item's changes: this device can't load the doc (`unloadable`), or nothing known
+ * (`unknown`)
  */
-export type StuckReason = 'snapshotOnly' | 'unloadable' | 'unknown'
+export type StuckReason = 'unloadable' | 'unknown'
 
 /** Counts of stuck items by reason. A reason with none is absent. */
 export type StuckItems = Partial<Record<StuckReason, number>>

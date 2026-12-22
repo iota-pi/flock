@@ -49,6 +49,7 @@ export function buildRecoveryLayer(context: LayerContext, deps: RecoveryLayerDep
     recoveryManager,
     snapshotSchedule,
     oversizedItems,
+    outbox: changeOutbox,
     reconciler: itemReconciler,
     orchestrator,
     puller,

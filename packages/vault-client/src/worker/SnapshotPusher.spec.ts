@@ -31,6 +31,7 @@ describe('SnapshotPusher', () => {
   let mockTracker: any
   let mockBuilder: any
   let mockPushToLog: any
+  let mockIsRefused: any
   let mockStoreDocs: any
   let mockOnSnapshotStored: any
   let mockApiClient: any
@@ -76,6 +77,7 @@ describe('SnapshotPusher', () => {
     }
 
     mockPushToLog = vi.fn().mockResolvedValue(undefined)
+    mockIsRefused = vi.fn().mockReturnValue(false)
     mockStoreDocs = vi.fn().mockResolvedValue(undefined)
     mockOnSnapshotStored = vi.fn()
 
@@ -108,6 +110,7 @@ describe('SnapshotPusher', () => {
       hasPendingMarks: vi.fn().mockReturnValue(false),
       builder: mockBuilder as unknown as SnapshotBuilder,
       pushToLog: mockPushToLog,
+      isRefused: mockIsRefused,
       storeDocs: mockStoreDocs,
       onSnapshotStored: mockOnSnapshotStored,
       apiClient: mockApiClient,
@@ -288,6 +291,15 @@ describe('SnapshotPusher', () => {
     // It would otherwise be deferred at every poll, and make every dirty item due with it
     it('takes it out of the queue if the push quarantined it as oversized', async () => {
       mockPushToLog.mockImplementation(() => oversizedItems.quarantine('item-1' as ItemId, 400 * 1024))
+
+      await push()
+
+      expect(mockTracker.clearDirty).toHaveBeenCalledExactlyOnceWith('item-1', 1)
+      expect(mockTracker.retryNextPoll).not.toHaveBeenCalled()
+    })
+
+    it('takes it out of the queue if the server refused the push', async () => {
+      mockIsRefused.mockReturnValue(true)
 
       await push()
 
@@ -572,6 +584,7 @@ describe('SnapshotPusher', () => {
         hasPendingMarks: vi.fn().mockReturnValue(false),
         builder: new SnapshotBuilder({ findHandle } as any, keys, passthroughCodec, noLogCoverage),
         pushToLog: mockPushToLog,
+        isRefused: mockIsRefused,
         storeDocs: mockStoreDocs,
         onSnapshotStored: mockOnSnapshotStored,
         apiClient: mockApiClient,
@@ -675,6 +688,7 @@ describe('SnapshotPusher', () => {
         hasPendingMarks: vi.fn().mockReturnValue(false),
         builder: new SnapshotBuilder(docLookupFromRepo(mockRepo), keys, passthroughCodec, noLogCoverage),
         pushToLog: mockPushToLog,
+        isRefused: mockIsRefused,
         storeDocs: mockStoreDocs,
         onSnapshotStored: mockOnSnapshotStored,
         recoveryManager: mockRecoveryManager,
