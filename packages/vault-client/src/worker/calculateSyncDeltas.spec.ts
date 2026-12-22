@@ -14,10 +14,10 @@ describe('calculateSyncDeltas', () => {
         knownItemIds: ['item-server-deleted' as ItemId, 'item-in-sync' as ItemId, 'item-local-only' as ItemId],
         tombstoneItemIds: [],
         quarantinedMap: new Map(),
-        localVersionsMap: new Map([
-          ['item-server-deleted' as ItemId, { baseVersion: 1, isDirty: false }],
-          ['item-in-sync' as ItemId, { baseVersion: 1, isDirty: false }],
-          ['item-local-only' as ItemId, { baseVersion: 0, isDirty: true }],
+        baseVersions: new Map([
+          ['item-server-deleted' as ItemId, 1],
+          ['item-in-sync' as ItemId, 1],
+          ['item-local-only' as ItemId, 0],
         ]),
       })
 
@@ -46,10 +46,10 @@ describe('calculateSyncDeltas', () => {
           ['item-older' as ItemId, { serverVersion: 5 }],
         ]),
         // A failed hydration leaves baseVersion behind the version that failed
-        localVersionsMap: new Map([
-          ['item-newer' as ItemId, { baseVersion: 2, isDirty: false }],
-          ['item-same' as ItemId, { baseVersion: 2, isDirty: false }],
-          ['item-older' as ItemId, { baseVersion: 2, isDirty: false }],
+        baseVersions: new Map([
+          ['item-newer' as ItemId, 2],
+          ['item-same' as ItemId, 2],
+          ['item-older' as ItemId, 2],
         ]),
       })
 
@@ -72,9 +72,9 @@ describe('calculateSyncDeltas', () => {
           ['item-legacy-same' as ItemId, {}],
           ['item-legacy-unknown' as ItemId, {}],
         ]),
-        localVersionsMap: new Map([
-          ['item-legacy-newer' as ItemId, { baseVersion: 3, isDirty: false }],
-          ['item-legacy-same' as ItemId, { baseVersion: 3, isDirty: false }],
+        baseVersions: new Map([
+          ['item-legacy-newer' as ItemId, 3],
+          ['item-legacy-same' as ItemId, 3],
         ]),
       })
 
@@ -88,7 +88,7 @@ describe('calculateSyncDeltas', () => {
         knownItemIds: ['item-1' as ItemId],
         tombstoneItemIds: [],
         quarantinedMap: new Map([['item-1' as ItemId, { serverVersion: 2 }]]),
-        localVersionsMap: new Map([['item-1' as ItemId, { baseVersion: 4, isDirty: false }]]),
+        baseVersions: new Map([['item-1' as ItemId, 4]]),
       })
 
       expect(result.missingIds).toEqual([])
@@ -105,7 +105,7 @@ describe('calculateSyncDeltas', () => {
         quarantinedMap: new Map([
           ['item-quarantined-old' as ItemId, { serverVersion: 5 }],
         ]),
-        localVersionsMap: new Map(),
+        baseVersions: new Map(),
       })
 
       expect(result.missingIds).toEqual(['item-quarantined-old'])
@@ -120,7 +120,7 @@ describe('calculateSyncDeltas', () => {
         knownItemIds: [],
         tombstoneItemIds: ['item-tombstoned' as ItemId],
         quarantinedMap: new Map(),
-        localVersionsMap: new Map(),
+        baseVersions: new Map(),
       })
 
       expect(result.missingIds).not.toContain('item-tombstoned')
@@ -136,8 +136,8 @@ describe('calculateSyncDeltas', () => {
         knownItemIds: [], // not in active items
         tombstoneItemIds: [],
         quarantinedMap: new Map(),
-        localVersionsMap: new Map([
-          ['item-server-del' as ItemId, { baseVersion: 1, isDirty: false }],
+        baseVersions: new Map([
+          ['item-server-del' as ItemId, 1],
         ]),
       })
 
@@ -154,7 +154,7 @@ describe('calculateSyncDeltas', () => {
         knownItemIds: [],
         tombstoneItemIds: [],
         quarantinedMap: new Map(),
-        localVersionsMap: new Map([['item-unindexed' as ItemId, { baseVersion: 3, isDirty: false }]]),
+        baseVersions: new Map([['item-unindexed' as ItemId, 3]]),
       })
 
       expect(result.missingIds).toEqual(['item-unindexed'])
@@ -171,8 +171,8 @@ describe('calculateSyncDeltas', () => {
         knownItemIds: [],
         tombstoneItemIds: [],
         quarantinedMap: new Map(),
-        localVersionsMap: new Map([
-          ['item-server-del' as ItemId, { baseVersion: 2, isDirty: false }],
+        baseVersions: new Map([
+          ['item-server-del' as ItemId, 2],
         ]),
       })
 
@@ -191,8 +191,8 @@ describe('calculateSyncDeltas', () => {
         knownItemIds: ['item-1' as ItemId],
         tombstoneItemIds: [],
         quarantinedMap: new Map(),
-        localVersionsMap: new Map([
-          ['item-1' as ItemId, { baseVersion: 4, isDirty: false }],
+        baseVersions: new Map([
+          ['item-1' as ItemId, 4],
         ]),
       })
 
@@ -201,7 +201,7 @@ describe('calculateSyncDeltas', () => {
       expect(result.upstreamIds).toHaveLength(0)
     })
 
-    it('skips sync (in-sync) when serverVersion === baseVersion and isDirty is false', () => {
+    it('skips sync (in-sync) when serverVersion === baseVersion', () => {
       const result = calculateSyncDeltas({
         manifest: [
           { itemId: 'item-sync' as ItemId, version: 3 },
@@ -210,31 +210,13 @@ describe('calculateSyncDeltas', () => {
         knownItemIds: ['item-sync' as ItemId],
         tombstoneItemIds: [],
         quarantinedMap: new Map(),
-        localVersionsMap: new Map([
-          ['item-sync' as ItemId, { baseVersion: 3, isDirty: false }],
+        baseVersions: new Map([
+          ['item-sync' as ItemId, 3],
         ]),
       })
 
       expect(result.missingIds).toHaveLength(0)
       expect(result.upstreamIds).toHaveLength(0)
-    })
-
-    it('pushes upstream when serverVersion === baseVersion and isDirty is true', () => {
-      const result = calculateSyncDeltas({
-        manifest: [
-          { itemId: 'item-dirty' as ItemId, version: 3 },
-        ],
-        force: false,
-        knownItemIds: ['item-dirty' as ItemId],
-        tombstoneItemIds: [],
-        quarantinedMap: new Map(),
-        localVersionsMap: new Map([
-          ['item-dirty' as ItemId, { baseVersion: 3, isDirty: true }],
-        ]),
-      })
-
-      expect(result.missingIds).toHaveLength(0)
-      expect(result.upstreamIds).toEqual(['item-dirty'])
     })
 
     it('pushes upstream when item exists locally but is completely missing from server manifest', () => {
@@ -244,8 +226,8 @@ describe('calculateSyncDeltas', () => {
         knownItemIds: ['item-offline-created' as ItemId],
         tombstoneItemIds: [],
         quarantinedMap: new Map(),
-        localVersionsMap: new Map([
-          ['item-offline-created' as ItemId, { baseVersion: 0, isDirty: true }],
+        baseVersions: new Map([
+          ['item-offline-created' as ItemId, 0],
         ]),
       })
 
@@ -261,8 +243,8 @@ describe('calculateSyncDeltas', () => {
         knownItemIds: [],
         tombstoneItemIds: ['item-never-uploaded' as ItemId],
         quarantinedMap: new Map(),
-        localVersionsMap: new Map([
-          ['item-never-uploaded' as ItemId, { baseVersion: 0, isDirty: true }],
+        baseVersions: new Map([
+          ['item-never-uploaded' as ItemId, 0],
         ]),
       })
 
@@ -273,24 +255,24 @@ describe('calculateSyncDeltas', () => {
     it('does not push quarantined items upstream unless forced', () => {
       const params = {
         manifest: [
-          { itemId: 'item-quarantined-dirty' as ItemId, version: 3 },
+          { itemId: 'item-quarantined-on-server' as ItemId, version: 3 },
         ],
-        knownItemIds: ['item-quarantined-new' as ItemId, 'item-quarantined-dirty' as ItemId],
+        knownItemIds: ['item-quarantined-new' as ItemId, 'item-quarantined-on-server' as ItemId],
         tombstoneItemIds: [],
         quarantinedMap: new Map([
           ['item-quarantined-new' as ItemId, {}],
-          ['item-quarantined-dirty' as ItemId, {}],
+          ['item-quarantined-on-server' as ItemId, {}],
         ]),
-        localVersionsMap: new Map([
-          ['item-quarantined-new' as ItemId, { baseVersion: 0, isDirty: true }],
-          ['item-quarantined-dirty' as ItemId, { baseVersion: 3, isDirty: true }],
+        baseVersions: new Map([
+          ['item-quarantined-new' as ItemId, 0],
+          ['item-quarantined-on-server' as ItemId, 3],
         ]),
       }
 
       expect(calculateSyncDeltas({ ...params, force: false }).upstreamIds).toEqual([])
       // A forced sync retries them: the one on the server is fetched, the other is pushed
       const forced = calculateSyncDeltas({ ...params, force: true })
-      expect(forced.missingIds).toEqual(['item-quarantined-dirty'])
+      expect(forced.missingIds).toEqual(['item-quarantined-on-server'])
       expect(forced.upstreamIds).toEqual(['item-quarantined-new'])
     })
 
@@ -303,8 +285,8 @@ describe('calculateSyncDeltas', () => {
         knownItemIds: ['item-del' as ItemId],
         tombstoneItemIds: [],
         quarantinedMap: new Map(),
-        localVersionsMap: new Map([
-          ['item-del' as ItemId, { baseVersion: 6, isDirty: false }],
+        baseVersions: new Map([
+          ['item-del' as ItemId, 6],
         ]),
       })
 
@@ -322,8 +304,8 @@ describe('calculateSyncDeltas', () => {
         knownItemIds: [],
         tombstoneItemIds: ['item-tomb' as ItemId],
         quarantinedMap: new Map(),
-        localVersionsMap: new Map([
-          ['item-tomb' as ItemId, { baseVersion: 2, isDirty: true }],
+        baseVersions: new Map([
+          ['item-tomb' as ItemId, 2],
         ]),
       })
 

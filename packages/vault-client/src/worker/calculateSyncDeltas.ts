@@ -25,12 +25,12 @@ export interface CalculateSyncDeltasParams {
   knownItemIds: ItemId[]
   tombstoneItemIds: ItemId[]
   quarantinedMap: Map<ItemId, QuarantinedItem>
-  localVersionsMap: Map<ItemId, { baseVersion: number; isDirty: boolean }>
+  baseVersions: ReadonlyMap<ItemId, number>
 }
 
 /** The inputs both directions of reconciliation share */
 interface DeltaContext
-  extends Pick<CalculateSyncDeltasParams, 'manifest' | 'force' | 'quarantinedMap' | 'localVersionsMap'> {
+  extends Pick<CalculateSyncDeltasParams, 'manifest' | 'force' | 'quarantinedMap' | 'baseVersions'> {
   activeSet: Set<ItemId>
   tombstoneSet: Set<ItemId>
   /** Active and tombstoned items: everything this device has locally */
@@ -48,7 +48,7 @@ function calculateInboundDeltas(ctx: DeltaContext) {
     const serverVersion = entry.version
     const isDeleted = entry.isDeleted
 
-    const baseVersion = ctx.localVersionsMap.get(id)?.baseVersion ?? 0
+    const baseVersion = ctx.baseVersions.get(id) ?? 0
 
     // If not forced and item is currently quarantined in manual recovery, skip it unless the server
     // has a newer version than the one that failed. Versions are server-assigned, so this doesn't
@@ -130,9 +130,6 @@ function calculateUpstreamDeltas(
       if (!serverDeletedSet.has(localId)) {
         upstreamIds.push(localId)
       }
-    } else if (ctx.localVersionsMap.get(localId)?.isDirty) {
-      // Dirty items have local changes that need to be pushed upstream
-      upstreamIds.push(localId)
     }
   }
   return upstreamIds
@@ -149,7 +146,7 @@ export function calculateSyncDeltas(params: CalculateSyncDeltasParams): SyncDelt
     manifest: params.manifest,
     force: params.force,
     quarantinedMap: params.quarantinedMap,
-    localVersionsMap: params.localVersionsMap,
+    baseVersions: params.baseVersions,
     activeSet,
     tombstoneSet,
     knownSet,

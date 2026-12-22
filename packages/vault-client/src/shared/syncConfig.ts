@@ -72,8 +72,6 @@ export const SYNC_TIMEOUTS = {
   itemSyncSave: 1000,
   /** The longest steady editing can put off saving the items' sync records */
   itemSyncSaveMaxWait: 5000,
-  /** Debounce before uploading a snapshot that manifest sync found missing or newer on this device */
-  upstreamSnapshotDebounce: 2000,
   /** A device that last finished a pull this long ago may be behind the log's TTL */
   logCatchUpAge: 25 * 24 * 60 * 60 * 1000,
   /** How long an item's author has to upload a snapshot of pulled changes before this device does it */

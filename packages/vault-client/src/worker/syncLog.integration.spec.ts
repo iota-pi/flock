@@ -421,6 +421,21 @@ describe('sync log', () => {
       return { a, b, itemId }
     }
 
+    it('uploads a dirty item in the poll of a manifest sync that finds nothing newer to merge', async () => {
+      const a = await startDevice('device-a')
+      const itemId = await a.create('item-1', { title: 'base' })
+      await a.sync()
+      const version = server.items.get(itemId)!.version
+      await a.edit(itemId, { title: 'edited' })
+      await a.poll()
+      expect(server.items.get(itemId)!.version).toBe(version)
+
+      await a.manifestSync()
+
+      expect(server.items.get(itemId)!.version).toBe(version + 1)
+      expect(a.services.itemSyncState.isDirty(itemId)).toBe(false)
+    })
+
     it('heals a snapshot that replaced another device\'s at the replaced author\'s manifest sync (S2)', async () => {
       const { a, itemId } = await raceSnapshots()
       await a.poll()
