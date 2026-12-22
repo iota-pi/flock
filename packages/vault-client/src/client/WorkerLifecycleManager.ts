@@ -78,8 +78,8 @@ export interface WorkerLifecycleCallbacks {
   onEvent: (event: ClientEvent) => void
   onReady?: () => void
   /**
-   * The worker is closing. `internalRestart` means a new one is starting in its place, for the same
-   * account or another, or that another tab displaced it: either way what the app shows stays.
+   * The worker is closing. `internalRestart` means a new one is starting in its place, for another
+   * account, or that another tab displaced it: either way what the app shows stays.
    */
   onShutdownCleanup?: (options: { internalRestart: boolean }) => void
   /** Another tab took over the account, and this tab's worker has closed (see "One active tab" in docs/sync-design.md) */
@@ -88,10 +88,6 @@ export interface WorkerLifecycleCallbacks {
   onSyncWarning?: (message: string | null) => void
   onFatalError?: (message: string) => void
   getAccountId?: () => string | null
-}
-
-export interface WorkerInitOptions {
-  clearLocalData?: boolean
 }
 
 /** A run starting a worker, which an `abortRun` effect aborts */
@@ -198,11 +194,11 @@ export class WorkerLifecycleManager {
   /**
    * Makes this tab the account's active tab and starts a worker for it. A start that fails rejects,
    * and is retried in the background. Joins a worker for the account that is already running or on
-   * its way, unless `clearLocalData`.
+   * its way.
    */
-  initialize(accountId: string, options?: WorkerInitOptions): Promise<void> {
+  initialize(accountId: string): Promise<void> {
     this.lastKnownAccountId = accountId
-    this.dispatch({ type: 'initialize', accountId, clearLocalData: Boolean(options?.clearLocalData) })
+    this.dispatch({ type: 'initialize', accountId })
     const { phase } = this.state
     if (phase.kind === 'starting' && this.run?.id === phase.run) {
       return this.run.promise
@@ -246,7 +242,7 @@ export class WorkerLifecycleManager {
   private runEffect(effect: LifecycleEffect): void {
     switch (effect.type) {
       case 'startRun':
-        this.startRun(effect.run, effect.accountId, effect.clearLocalData)
+        this.startRun(effect.run, effect.accountId)
         break
       case 'abortRun':
         this.run?.abortController.abort(new AbortError('Initialization aborted'))
@@ -277,10 +273,10 @@ export class WorkerLifecycleManager {
     }
   }
 
-  private startRun(id: number, accountId: string, clearLocalData: boolean): void {
+  private startRun(id: number, accountId: string): void {
     const run: InitRun = { id, promise: Promise.resolve(), abortController: new AbortController() }
     this.run = run
-    run.promise = this.runInitialization(id, accountId, clearLocalData, run.abortController.signal)
+    run.promise = this.runInitialization(id, accountId, run.abortController.signal)
     // A retry or restart has no caller to see its failure, which was logged
     run.promise.catch(() => {})
   }
@@ -289,12 +285,7 @@ export class WorkerLifecycleManager {
    * Starts a worker for run `id`. Once a newer run or a shutdown supersedes it, it returns quietly:
    * whatever superseded it takes over the worker and shuts it down cleanly.
    */
-  private async runInitialization(
-    id: number,
-    accountId: string,
-    clearLocalData: boolean,
-    signal: AbortSignal,
-  ): Promise<void> {
+  private async runInitialization(id: number, accountId: string, signal: AbortSignal): Promise<void> {
     const isCurrent = () => isCurrentRun(this.state, id)
     if (this.activeShutdown) {
       await this.activeShutdown
@@ -305,9 +296,7 @@ export class WorkerLifecycleManager {
 
     try {
       if (this.session) {
-        await this.closeWorker({ accountId, clearLocalData, internalRestart: true })
-      } else if (clearLocalData) {
-        await clearAccountLocalData(accountId)
+        await this.closeWorker({ accountId, clearLocalData: false, internalRestart: true })
       }
     } catch (error) {
       if (!isCurrent()) return

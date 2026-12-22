@@ -21,22 +21,16 @@ function state(phase: LifecyclePhase, overrides: Partial<LifecycleState> = {}): 
 
 const idle: LifecyclePhase = { kind: 'idle' }
 const shuttingDown: LifecyclePhase = { kind: 'shuttingDown' }
-const starting = (accountId = 'a', run = LAST_RUN, clearLocalData = false): LifecyclePhase => (
-  { kind: 'starting', accountId, run, clearLocalData }
-)
-const retryWaiting = (accountId = 'a', clearLocalData = false): LifecyclePhase => (
-  { kind: 'retryWaiting', accountId, clearLocalData }
-)
+const starting = (accountId = 'a', run = LAST_RUN): LifecyclePhase => ({ kind: 'starting', accountId, run })
+const retryWaiting = (accountId = 'a'): LifecyclePhase => ({ kind: 'retryWaiting', accountId })
 const ready = (accountId = 'a'): LifecyclePhase => ({ kind: 'ready', accountId })
 const restarting = (accountId = 'a'): LifecyclePhase => ({ kind: 'restarting', accountId })
 const halted = (accountId = 'a'): LifecyclePhase => ({ kind: 'halted', accountId })
 const displaced = (accountId = 'a'): LifecyclePhase => ({ kind: 'displaced', accountId })
 
-const init = (accountId = 'a', clearLocalData = false): LifecycleEvent => ({ type: 'initialize', accountId, clearLocalData })
+const init = (accountId = 'a'): LifecycleEvent => ({ type: 'initialize', accountId })
 const NEXT_RUN = LAST_RUN + 1
-const startRun = (accountId = 'a', clearLocalData = false): LifecycleEffect => (
-  { type: 'startRun', run: NEXT_RUN, accountId, clearLocalData }
-)
+const startRun = (accountId = 'a'): LifecycleEffect => ({ type: 'startRun', run: NEXT_RUN, accountId })
 const ABORT_RUN: LifecycleEffect = { type: 'abortRun' }
 const CANCEL_TIMER: LifecycleEffect = { type: 'cancelTimer' }
 
@@ -104,13 +98,6 @@ describe('transitionLifecycle', () => {
         effects: [startRun()],
       },
       {
-        name: 'replaces a ready worker to clear local data',
-        from: state(ready()),
-        event: init('a', true),
-        phase: starting('a', NEXT_RUN, true),
-        effects: [startRun('a', true)],
-      },
-      {
         name: 'aborts a run for another account',
         from: state(starting('a')),
         event: init('b'),
@@ -166,9 +153,9 @@ describe('transitionLifecycle', () => {
       },
       {
         name: 'the first failure retries after the first delay',
-        from: state(starting('a', LAST_RUN, true)),
+        from: state(starting()),
         event: { type: 'runFailed', run: LAST_RUN },
-        phase: retryWaiting('a', true),
+        phase: retryWaiting(),
         initFailures: 1,
         effects: [{ type: 'armTimer', delayMs: INIT_RETRY_DELAYS[0] }, { type: 'reportRetry', delayMs: INIT_RETRY_DELAYS[0] }],
       },
@@ -200,11 +187,11 @@ describe('transitionLifecycle', () => {
   describe('the timer', () => {
     runTable([
       {
-        name: 'a retry starts a new run for the same account, keeping the failure count and clearLocalData',
-        from: state(retryWaiting('a', true), { initFailures: 2 }),
+        name: 'a retry starts a new run for the same account, keeping the failure count',
+        from: state(retryWaiting(), { initFailures: 2 }),
         event: { type: 'timerFired' },
-        phase: starting('a', NEXT_RUN, true),
-        effects: [startRun('a', true)],
+        phase: starting('a', NEXT_RUN),
+        effects: [startRun()],
       },
       {
         name: 'a restart starts a new run for the crashed account',

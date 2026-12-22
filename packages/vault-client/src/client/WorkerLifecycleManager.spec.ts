@@ -159,52 +159,6 @@ describe('WorkerLifecycleManager', () => {
     })
   })
 
-  describe('Explicit clearLocalData Parameter (No Ambient State Leaks)', () => {
-    it('clears account local data when clearLocalData: true is passed to initialize', async () => {
-      await manager.initialize('account-with-clear', { clearLocalData: true })
-
-      expect(clearAccountLocalDataSpy).toHaveBeenCalledWith('account-with-clear')
-    })
-
-    it('does NOT clear local data for subsequent accounts when clearLocalData is not passed', async () => {
-      // First account initializes with clearLocalData: true
-      await manager.initialize('account-one', { clearLocalData: true })
-      expect(clearAccountLocalDataSpy).toHaveBeenCalledWith('account-one')
-      clearAccountLocalDataSpy.mockClear()
-
-      // Shutdown first account
-      await manager.shutdown({ accountId: 'account-one' })
-
-      // Second account initializes normally
-      await manager.initialize('account-two')
-
-      // Must not leak clearLocalData to account-two
-      expect(clearAccountLocalDataSpy).not.toHaveBeenCalledWith('account-two')
-      expect(manager.isClearingLocalData('account-two')).toBe(false)
-    })
-
-    it('clears local data if worker was running during initialize({ clearLocalData: true })', async () => {
-      await manager.initialize('account-running')
-      clearAccountLocalDataSpy.mockClear()
-
-      // Re-initialize with clearLocalData: true
-      await manager.initialize('account-running', { clearLocalData: true })
-      expect(mockSyncApi.shutdown).toHaveBeenCalledWith(expect.objectContaining({ clearLocalData: true }))
-      expect(clearAccountLocalDataSpy).toHaveBeenCalledWith('account-running')
-    })
-
-    it('tracks pending shutdown clear per account without leaking ambient boolean', async () => {
-      manager.requestClearOnShutdown('acc-preempt')
-      expect(manager.isClearingLocalData('acc-preempt')).toBe(true)
-      expect(manager.isClearingLocalData('other-acc')).toBe(false)
-
-      await manager.shutdown({ accountId: 'acc-preempt' })
-
-      expect(clearAccountLocalDataSpy).toHaveBeenCalledWith('acc-preempt')
-      expect(manager.isClearingLocalData('acc-preempt')).toBe(false)
-    })
-  })
-
   describe('AbortController Initialization Cancellation', () => {
     it('aborts previous initialization when a new initialization starts concurrently', async () => {
       let resolveInit1: () => void = () => {}
@@ -839,6 +793,29 @@ describe('WorkerLifecycleManager', () => {
   })
 
   describe('clearing local data on shutdown', () => {
+    it('does not clear the next account started after a shutdown that cleared local data', async () => {
+      await manager.initialize('account-one')
+      await manager.shutdown({ clearLocalData: true, accountId: 'account-one' })
+      expect(clearAccountLocalDataSpy).toHaveBeenCalledWith('account-one')
+
+      await manager.initialize('account-two')
+      await manager.shutdown()
+
+      expect(clearAccountLocalDataSpy).not.toHaveBeenCalledWith('account-two')
+      expect(manager.isClearingLocalData('account-two')).toBe(false)
+    })
+
+    it('tracks pending shutdown clear per account without leaking ambient boolean', async () => {
+      manager.requestClearOnShutdown('acc-preempt')
+      expect(manager.isClearingLocalData('acc-preempt')).toBe(true)
+      expect(manager.isClearingLocalData('other-acc')).toBe(false)
+
+      await manager.shutdown({ accountId: 'acc-preempt' })
+
+      expect(clearAccountLocalDataSpy).toHaveBeenCalledWith('acc-preempt')
+      expect(manager.isClearingLocalData('acc-preempt')).toBe(false)
+    })
+
     it('clears local data when shutdown({ clearLocalData: true }) is called after the worker is already shut down', async () => {
       await manager.initialize('test-account-cleared')
       // Simulate unmount shutdown without args
@@ -968,18 +945,6 @@ describe('WorkerLifecycleManager', () => {
 
       await manager.shutdown({ clearLocalData: true })
       expect(order).toEqual(['worker shutdown', 'terminate', 'clear'])
-    })
-
-    it('rule 5: closes the old worker before clearing when re-initializing with clearLocalData', async () => {
-      await manager.initialize('test-account')
-      const order: string[] = []
-      workers[0].terminate.mockImplementation(() => { order.push('terminate') })
-      clearAccountLocalDataSpy.mockImplementation(async () => { order.push('clear') })
-
-      await manager.initialize('test-account', { clearLocalData: true })
-      expect(order).toEqual(['terminate', 'clear'])
-      expect(workers).toHaveLength(2)
-      expect(manager.getSyncApi()).not.toBeNull()
     })
   })
   describe('one active tab', () => {

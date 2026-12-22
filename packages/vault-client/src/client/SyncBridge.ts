@@ -328,10 +328,10 @@ export class SyncBridgeService<TDoc extends VaultDoc = VaultDoc, TMeta extends V
    * Starts sync for the account in this tab, which takes the account over from any other tab (see
    * "One active tab" in docs/sync-design.md)
    */
-  initialize(accountId: string, options?: { clearLocalData?: boolean }): Promise<void> {
+  initialize(accountId: string): Promise<void> {
     this.telemetry.setUser(accountId)
     this.telemetry.setTag('accountId', accountId)
-    return this.lifecycleManager.initialize(accountId, options)
+    return this.lifecycleManager.initialize(accountId)
   }
 
   /** Whether another tab took over the account, so sync has stopped here until `takeOverHere` */
