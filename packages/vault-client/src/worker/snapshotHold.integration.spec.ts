@@ -1,9 +1,10 @@
 import * as Automerge from '@automerge/automerge/slim'
 import { FRESH_LOG_GAP_MS, MAX_INCREMENTAL_MESSAGE_BYTES, SYNC_LOG_TTL_DAYS, type ItemId } from '@vault/shared'
 import type { Keyring } from '../keys/Keyring'
-import { SYNC_TIMEOUTS } from '../shared/syncConfig'
+import { GAP_HEAL_DELAYS, SYNC_TIMEOUTS } from '../shared/syncConfig'
 import { FakeVaultServer } from './__test__/FakeVaultServer'
 import { createAccountKeys, Device, installLocalStorage, rotateKey } from './__test__/syncLogHarness'
+import { REPEATED_ERROR_LIMIT } from './ManifestHydrator'
 import { toDocumentIdFromItemId } from './utils/automerge'
 
 function randomBytes(length: number): Uint8Array {
@@ -219,6 +220,82 @@ describe('holding a snapshot until the server\'s has merged', () => {
 
       expect(await a.liveIds()).toEqual([])
       expect(a.services.itemSyncState.listAwaitingSnapshot()).toEqual([])
+    })
+  })
+
+  describe('fetching an item again after its fetch failed on its own', () => {
+    beforeEach(() => {
+      vi.useFakeTimers({ toFake: ['Date'] })
+    })
+
+    afterEach(() => {
+      vi.useRealTimers()
+    })
+
+    /** Polls once at the end of each wait between targeted fetches, all before the next hourly manifest sync */
+    async function pollThroughBackoff(a: Device): Promise<void> {
+      for (const delay of GAP_HEAL_DELAYS.slice(0, 3)) {
+        vi.advanceTimersByTime(delay)
+        expect(await a.poll()).toBe('success')
+      }
+    }
+
+    it.each(['refused', 'left out', 'deferred', 'missing key', 'unmergeable'] as const)(
+      'restores a missing item at the first retry, without another manifest sync (%s)',
+      async failure => {
+        const { a, itemId, blob } = await itemWithServerOnlyChange()
+        const restoreFetches = failFetches(a, failure)
+        await recover(a, itemId, 'restoreMissing')
+        expect((await a.read(itemId))?.blob).toBeUndefined()
+        restoreFetches()
+        const fetchManifest = vi.spyOn(server, 'fetchManifest')
+        const fetchSnapshots = vi.spyOn(server, 'fetchSnapshotsByIds')
+
+        // The next poll, a few seconds later, leaves it to the backoff
+        await a.poll()
+        expect(fetchSnapshots).not.toHaveBeenCalled()
+
+        vi.advanceTimersByTime(GAP_HEAL_DELAYS[0])
+        await a.poll()
+
+        expect(await a.read(itemId)).toMatchObject({ title: 'second', blob })
+        expect(a.services.itemSyncState.isAwaitingSnapshot(itemId)).toBe(false)
+
+        // And it's done with once merged
+        await pollThroughBackoff(a)
+        expect(fetchSnapshots).toHaveBeenCalledTimes(1)
+        expect(fetchManifest).not.toHaveBeenCalled()
+      },
+    )
+
+    it('stops fetching an indexed item the server doesn\'t have', async () => {
+      const a = await startDevice('device-a')
+      await a.sync()
+      const itemId = 'item-gone' as ItemId
+      await a.services.indexManager.addItemIds([itemId])
+      const onHealingChange = vi.spyOn(a.context.statusManager, 'setDegradedPull')
+      const fetchSnapshots = vi.spyOn(server, 'fetchSnapshotsByIds')
+
+      await a.services.itemRecoveryService.restoreMissing(itemId)
+      await a.poll()
+      expect(fetchSnapshots).toHaveBeenCalled()
+      expect(onHealingChange).toHaveBeenLastCalledWith(false)
+      fetchSnapshots.mockClear()
+
+      await pollThroughBackoff(a)
+      expect(fetchSnapshots).not.toHaveBeenCalled()
+    })
+
+    it('stops fetching an item once it\'s quarantined for hydration errors', async () => {
+      const { a, itemId } = await itemWithServerOnlyChange()
+      failFetches(a, 'unmergeable')
+      const fetchSnapshots = vi.spyOn(server, 'fetchSnapshotsByIds')
+      await recover(a, itemId, 'restoreMissing')
+      await pollThroughBackoff(a)
+
+      expect(await a.quarantined()).toEqual([itemId])
+      expect(fetchSnapshots).toHaveBeenCalledTimes(REPEATED_ERROR_LIMIT)
+      expect(a.services.itemSyncState.isAwaitingSnapshot(itemId)).toBe(true)
     })
   })
 

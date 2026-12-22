@@ -78,7 +78,7 @@ export function buildPollingLayer(context: LayerContext, deps: PollingLayerDeps)
     onSyncedWithoutFailures: () => {
       fireAndForget(dataVersionTracker.onSyncedWithoutFailures(), 'SyncWorkerContext:recordDeviceDataVersion')
     },
-    onManifestSynced: () => itemReconciler.onManifestSynced(),
+    onManifestSynced: outcome => itemReconciler.onManifestSynced(outcome),
     itemSyncState,
   })
 

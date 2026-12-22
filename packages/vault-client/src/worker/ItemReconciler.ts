@@ -65,6 +65,20 @@ interface HealingItem {
   snapshotDueAt?: number
   /** Snapshot fetches since the item started waiting, for that backoff */
   fetches: number
+  /**
+   * Whether the last fetch left its snapshot unmerged (the response lacked it, the server refused it or
+   * merging it failed), so the item waits for another whatever its rows need. This ends when one merges
+   * or quarantines the item, or at a manifest sync that leaves nothing to fetch.
+   */
+  isUnmerged: boolean
+}
+
+/** What a manifest sync tells the reconciler */
+export interface ManifestSyncOutcome {
+  /** Every item the server has, deleted ones included */
+  serverItemIds: ItemId[]
+  /** The items whose snapshot it couldn't merge, and which another fetch may */
+  unmerged: ItemId[]
 }
 
 export interface ItemReconcilerDeps {
@@ -79,8 +93,11 @@ export interface ItemReconcilerDeps {
     RecoveryManager,
     'quarantine' | 'reportDecryptionFailure' | 'resolveQuarantines' | 'listRecoveryItems'
   >
-  /** Fetches items' snapshots and merges them into their docs. Throws if a request fails as a whole. */
-  fetchSnapshots: (itemIds: ItemId[], signal?: AbortSignal) => Promise<void>
+  /**
+   * Fetches items' snapshots and merges them into their docs, returning the items to fetch again. Throws
+   * if a request fails as a whole.
+   */
+  fetchSnapshots: (itemIds: ItemId[], signal?: AbortSignal) => Promise<ItemId[]>
   /** Asks for a poll, which runs whatever is due */
   onWorkDue: () => void
   onKeyVersionMissing?: (kver: string) => void
@@ -96,15 +113,17 @@ export interface ReconcileOptions {
 /**
  * The one targeted path for bringing a single item up to date with the server, away from manifest
  * sync. It owns the items that have parked entries or missing dependencies, and those another part of
- * the engine (or the user) asks it to fetch. It fetches an item's snapshot at once, rather than at the
- * next hourly manifest sync, and applies what was parked. If the server doesn't have the dependencies
- * yet, some device's doc still holds them, so it keeps trying. Work runs in the poll (`runDue`), under
- * its backoff.
+ * the engine (or the user) asks it to fetch, until their snapshot merges. It fetches an item's snapshot
+ * at once, rather than at the next hourly manifest sync, and applies what was parked. If the server
+ * doesn't have the dependencies yet, some device's doc still holds them, so it keeps trying. Work runs
+ * in the poll (`runDue`), under its backoff.
  */
 export class ItemReconciler {
   private readonly items = new Map<ItemId, HealingItem>()
   /** Set by a keyring update: the quarantined server copies are fetched at the next run */
   private isQuarantineRetryDue = false
+  /** The items in the last manifest, or undefined before this session's first */
+  private serverItemIds: ReadonlySet<ItemId> | undefined
 
   constructor(private readonly deps: ItemReconcilerDeps) {}
 
@@ -127,7 +146,7 @@ export class ItemReconciler {
   private track(itemId: ItemId, since = Date.now()): HealingItem {
     let item = this.items.get(itemId)
     if (!item) {
-      item = { since, attempts: 0, nextAttemptAt: 0, fetches: 0 }
+      item = { since, attempts: 0, nextAttemptAt: 0, fetches: 0, isUnmerged: false }
       this.items.set(itemId, item)
     }
     return item
@@ -182,10 +201,17 @@ export class ItemReconciler {
 
   /**
    * A manifest sync may have merged what any item was waiting for. It fetched every snapshot newer
-   * than this device's itself, so the items apply their rows again without fetching. It asks for no
-   * poll, since the one that ran the sync goes on to `runDue`, or if it fails, the next one does.
+   * than this device's itself, so the items apply their rows again without fetching. An item whose own
+   * fetch failed goes on being fetched only if this sync couldn't merge it either. Otherwise it merged,
+   * it's quarantined, or the server doesn't have it. It asks for no poll, since the one that ran the
+   * sync goes on to `runDue`, or if it fails, the next one does.
    */
-  onManifestSynced(): void {
+  onManifestSynced({ serverItemIds, unmerged }: ManifestSyncOutcome): void {
+    this.serverItemIds = new Set(serverItemIds)
+    const unmergedIds = new Set(unmerged)
+    for (const [itemId, item] of this.items) {
+      item.isUnmerged &&= unmergedIds.has(itemId)
+    }
     this.markAllDue(false)
   }
 
@@ -233,8 +259,11 @@ export class ItemReconciler {
     const needSnapshots = due.filter(([, item]) => isSnapshotDue(item))
     if (needSnapshots.length > 0) {
       // A failed request throws, leaving the snapshots due for the next poll (rule 4)
-      await this.deps.fetchSnapshots(needSnapshots.map(([itemId]) => itemId), signal)
-      for (const [, item] of needSnapshots) {
+      const unmerged = new Set(await this.deps.fetchSnapshots(needSnapshots.map(([itemId]) => itemId), signal))
+      for (const [itemId, item] of needSnapshots) {
+        // An item the last manifest lacks has no snapshot to wait for. One uploaded since is fetched by
+        // the next manifest sync, as any new item is.
+        item.isUnmerged = unmerged.has(itemId) && (this.serverItemIds?.has(itemId) ?? true)
         item.fetches += 1
         item.snapshotDueAt = now + gapHealDelay(item.fetches)
       }
@@ -347,7 +376,7 @@ export class ItemReconciler {
     item: HealingItem,
     { isMissingDeps, applyFailed, hasRowsLeft }: HealOutcome,
   ): Promise<void> {
-    if (!isMissingDeps && !hasRowsLeft) {
+    if (!isMissingDeps && !hasRowsLeft && !item.isUnmerged) {
       this.items.delete(itemId)
       await this.deps.recoveryManager.resolveQuarantines([itemId], MISSING_CHANGES_KINDS)
       return

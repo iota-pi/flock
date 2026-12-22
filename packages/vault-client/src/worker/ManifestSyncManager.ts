@@ -10,12 +10,14 @@ import { checkAlive, isAbortError } from '../utils/abort'
 import { SYNC_TIMEOUTS } from '../shared/syncConfig'
 import { calculateSyncDeltas, type QuarantinedItem, type SyncDeltas } from './calculateSyncDeltas'
 import type { ManifestHydrator } from './ManifestHydrator'
+import type { ManifestSyncOutcome } from './ItemReconciler'
 import { findSnapshotsCoveredLocally } from './findSnapshotsCoveredLocally'
 import { areHeadsEqual } from './utils/automerge'
 import type { ItemSyncState } from './ItemSyncState'
 import type { Level4Migration } from './Level4Migration'
 import type { KeyProvider } from '../keys/Keyring'
 import { createLogger } from '../utils/logger'
+import { difference } from 'lodash-es'
 
 const log = createLogger('ManifestSyncManager')
 
@@ -47,7 +49,7 @@ export interface ManifestSyncManagerDeps {
   hydrator: Pick<ManifestHydrator, 'fetchAndHydrateRemoteItems'>
   storeItems: (items: VaultDoc[], options?: StoreItemsOptions) => Promise<void>
   /** Called once a sync has fetched the manifest and merged what it could */
-  onManifestSynced?: () => void
+  onManifestSynced?: (outcome: ManifestSyncOutcome) => void
   /** The items' base versions, which are dirty, and their unconfirmed pulls for snapshot coverage's S2 */
   itemSyncState: Pick<
     ItemSyncState,
@@ -336,6 +338,7 @@ export class ManifestSyncManager {
     checkAlive(signal, this.isAlive)
 
     let added: ItemId[] = []
+    let unmerged: ItemId[] = []
     let hasFailures = false
 
     // Step 3: Fetch and hydrate remote items
@@ -349,6 +352,7 @@ export class ManifestSyncManager {
         signal,
       )
       added = hydrationResult.added
+      unmerged = difference(hydrationResult.unmerged, hydrationResult.quarantined)
       hasFailures = hydrationResult.hasFailures
       // Before anything can stop the sync, which would leave the items free to upload
       await this.holdUnmergedItems(hydrationResult.unmerged, manifest, localState.quarantinedMap)
@@ -358,7 +362,7 @@ export class ManifestSyncManager {
     // Step 4: Leave the dirty items to the poll's snapshot phase
     this.makeDirtyItemsDue()
 
-    this.deps.onManifestSynced?.()
+    this.deps.onManifestSynced?.({ serverItemIds: manifest.map(entry => entry.itemId), unmerged })
 
     await this.migrateLegacySettings()
     checkAlive(signal, this.isAlive)
