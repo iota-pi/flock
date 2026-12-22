@@ -559,6 +559,82 @@ describe('SyncWorkerHealthMonitor', () => {
   })
 })
 
+describe('repeated heartbeat timeouts', () => {
+  /** Longer than it takes to confirm a hang: two missed pings */
+  const HANG_MS = 90000
+  let monitor: SyncWorkerHealthMonitor
+  let sink: ReturnType<typeof createFakeSink>
+  let onCrash: ReturnType<typeof vi.fn<(willRestart?: boolean) => void>>
+  let channels: MessageChannel[]
+
+  /** Watches a new worker, as each restart does */
+  const watchWorker = ({ answers }: { answers: boolean }) => {
+    const channel = new MessageChannel()
+    channels.push(channel)
+    if (answers) {
+      channel.port2.onmessage = () => channel.port2.postMessage('pong')
+    }
+    monitor.setupWorkerHealthCheck({
+      worker: { terminate: vi.fn(), addEventListener: vi.fn(), removeEventListener: vi.fn() } as unknown as Worker,
+      pingPort: channel.port1,
+      isCurrentWorker: () => true,
+      onCrash,
+    })
+    return channel
+  }
+
+  const hangWorkers = async (count: number) => {
+    for (let i = 0; i < count; i += 1) {
+      watchWorker({ answers: false })
+      // Starting a worker records activity, which mustn't reset the count
+      monitor.recordActivity()
+      await vi.advanceTimersByTimeAsync(HANG_MS)
+    }
+  }
+
+  beforeEach(() => {
+    vi.useFakeTimers()
+    sink = createFakeSink()
+    monitor = new SyncWorkerHealthMonitor({
+      setSyncStatus: sink.setSyncStatus,
+      setSyncWarning: vi.fn(),
+      setFatalError: sink.setFatalError,
+    })
+    onCrash = vi.fn<(willRestart?: boolean) => void>()
+    channels = []
+  })
+
+  afterEach(() => {
+    monitor.stopWorkerHeartbeat()
+    channels.forEach(channel => {
+      channel.port1.close()
+      channel.port2.close()
+    })
+    vi.useRealTimers()
+  })
+
+  it('halts once every restarted worker has hung', async () => {
+    await hangWorkers(MAX_CONSECUTIVE_TIMEOUTS)
+
+    expect(onCrash.mock.calls).toEqual([[true], [true], [true], [true], [false]])
+    expect(sink.state.syncStatus).toBe('dead')
+    expect(sink.state.fatalError).toContain('became unresponsive')
+  })
+
+  it('starts counting again once a worker answers a ping', async () => {
+    await hangWorkers(MAX_CONSECUTIVE_TIMEOUTS - 1)
+
+    const channel = watchWorker({ answers: true })
+    await vi.advanceTimersByTimeAsync(20000)
+    channel.port2.onmessage = null
+    await vi.advanceTimersByTimeAsync(HANG_MS)
+
+    expect(onCrash).toHaveBeenCalledTimes(MAX_CONSECUTIVE_TIMEOUTS)
+    expect(onCrash).toHaveBeenLastCalledWith(true)
+    expect(sink.state.fatalError).toBeNull()
+  })
+})
+
 describe('SyncWorkerHealthMonitor class', () => {
   const createReporter = () => ({ setSyncStatus: vi.fn(), setSyncWarning: vi.fn(), setFatalError: vi.fn() })
 
