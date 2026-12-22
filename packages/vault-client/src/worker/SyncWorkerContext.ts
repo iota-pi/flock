@@ -294,8 +294,8 @@ export class SyncWorkerContext {
         return resetDataVersion - 1
       }
       // Called only once the components exist
-      const { manifestSyncManager } = this.services
-      if (resetDataVersion !== undefined && this.legacy.uploadHeadlessSnapshots && !manifestSyncManager.hasUploadedHeadlessSnapshots()) {
+      const { level4Migration } = this.services
+      if (resetDataVersion !== undefined && level4Migration && !level4Migration.hasUploadedHeadlessSnapshots()) {
         return resetDataVersion - 1
       }
       return Number.POSITIVE_INFINITY

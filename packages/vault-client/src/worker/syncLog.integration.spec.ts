@@ -1906,7 +1906,7 @@ describe('sync log', () => {
 
       expect(server.items.get(itemId)?.version).toBeGreaterThan(version)
       expect(server.items.get(itemId)?.heads).toBeDefined()
-      expect(a.services.manifestSyncManager.hasUploadedHeadlessSnapshots()).toBe(true)
+      expect(a.services.level4Migration?.hasUploadedHeadlessSnapshots()).toBe(true)
     })
 
     it('leaves a snapshot without heads alone in the main app', async () => {

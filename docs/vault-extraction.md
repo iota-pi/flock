@@ -63,8 +63,7 @@ Paths starting `worker/`, `keys/` or `shared/` are in `packages/vault-client/src
 | `upgradeLocalEncryption`, `LocalEncryptionUpgrade`, `retireLegacyStores`, the `retiringLegacyStores` event and `SyncStateSink.beforeRetiringLegacyStores` | `worker/localEncryption/` | Level 3: plaintext local data | Level 3 is retired (see "Data levels" in [local-encryption.md](local-encryption.md)) |
 | `syncResetDataVersion`, `resetSyncState`, `hasFinishedSyncReset` | `worker/syncReset.ts` | Level 4: the sync reset | Level 4 is retired |
 | `importItemSyncRecords`, `importPendingMarks`, `REMOVED_STORES` | `worker/stores/` | Level 4: whole-account sync values and the `outbox` store | Level 4 is retired |
-| `uploadHeadlessSnapshots` and `hasUploadedHeadlessSnapshots` | `worker/ManifestSyncManager.ts` | Level 4: snapshots written before snapshots had heads | Level 4 is retired |
-| `reapplyLostDeletes` | `worker/ManifestSyncManager.ts` | Level 4: docs left live under an index tombstone | Level 4 is retired |
+| `Level4Migration`, for the `uploadHeadlessSnapshots` and `reapplyLostDeletes` hooks | `worker/Level4Migration.ts` | Level 4: snapshots written before snapshots had heads, and docs left live under an index tombstone | Level 4 is retired |
 | `fetchManifestEverySync` | `worker/ManifestSyncManager.ts` | Levels 1 and up: seeing every legacy row, even on a device that synced within `manifestSyncMinGap` | No level needs a full manifest any more |
 | `migrateLocalData` | `src/migrate/legacy/localData.ts` | Levels 1 and 4: older local layouts | The last level whose layout it reads is retired |
 | Taking an unknown `blocked` reason as `unknown` in `countStuckItems` | `worker/stuckItems.ts` | Pending marks from builds before 2026-12-22, which may say `snapshotOnly` | Devices that haven't opened the app since are accepted as abandoned |
@@ -106,6 +105,8 @@ It changes only device data. Server heads, base versions, dirty flags and pendin
 - **Lost deletes** (`reapplyLostDeletes`). Builds before 2026-11-27 tombstoned the index before storing the doc's delete, so a crash could leave a live doc under a tombstone. Each manifest sync deletes such a doc before the push.
 - **Manual recovery reasons** (`rewriteManualRecoveryReasons`). Builds before 2026-11-15 stored a free-text `reason`, which can quote decrypted content. It's replaced with the kind it implies.
 
-The device level stays below 4 until `hasFinishedSyncReset` and `hasUploadedHeadlessSnapshots` both hold.
+`uploadHeadlessSnapshots` and `reapplyLostDeletes` run in every manifest sync, where `ManifestSyncManager` calls `Level4Migration` for them. The rest runs before the engine syncs.
 
-**To retire it:** delete this level's rows in "Retire when", `migrateItemSyncRecords`, `importItemSyncRecords`, `importPendingMarks`, `rewriteManualRecoveryReasons`, the two legacy keys and `SyncLogDatabase`'s `REMOVED_STORES`. The `outbox` and `first-start` store names and the `firstStartReset`, `firstStartSynced` and `walCleared` keys stay reserved, because names never change.
+The device level stays below 4 until `hasFinishedSyncReset` and `Level4Migration.hasUploadedHeadlessSnapshots` both hold.
+
+**To retire it:** delete this level's rows in "Retire when", `Level4Migration` with its two calls in `ManifestSyncManager` and its wiring in `pollingLayer.ts` and `maxDeviceVersion`, `migrateItemSyncRecords`, `importItemSyncRecords`, `importPendingMarks`, `rewriteManualRecoveryReasons`, the two legacy keys and `SyncLogDatabase`'s `REMOVED_STORES`. The `outbox` and `first-start` store names and the `firstStartReset`, `firstStartSynced` and `walCleared` keys stay reserved, because names never change.
