@@ -991,6 +991,48 @@ describe('sync log', () => {
     })
   })
 
+  it('pushes and uploads everything in the one poll of a full resync, quarantined items too', async () => {
+    const a = await startDevice('device-a')
+    const b = await startDevice('device-b')
+    /** Leaves the item as repeated snapshot failures do: in the log, and out of the queue */
+    const quarantine = async (itemId: ItemId) => {
+      a.services.snapshotSchedule.deleteDirtyItem(itemId)
+      await a.services.recoveryManager.quarantine(itemId, 'snapshotFailure', { code: 'snapshotFailed', stage: 'upload' })
+    }
+    const edited = await a.create('item-1', { title: 'first' })
+    const stale = await a.create('item-2', { title: 'first' })
+    await a.sync()
+    await a.edit(stale, { title: 'latest' })
+    const neverUploaded = await a.create('item-3', { title: 'latest' })
+    await a.poll()
+    await quarantine(stale)
+    await quarantine(neverUploaded)
+    await a.edit(edited, { title: 'latest' })
+    const executePoll = vi.spyOn(a.services.poller, 'executePoll')
+
+    try {
+      expect(await a.context.fullResync()).toBe(true)
+    } finally {
+      // It would go on polling on its own schedule
+      await a.services.orchestrator.shutdown()
+    }
+
+    expect(executePoll).toHaveBeenCalledTimes(1)
+    expect(a.services.itemSyncState.listDirty()).toEqual([])
+    await vi.waitFor(async () => expect(await a.quarantined()).toEqual([]))
+    await b.poll()
+    for (const itemId of [edited, stale, neverUploaded]) {
+      const snapshot = Automerge.load(await keys.decryptBytes(server.items.get(itemId)!.snapshot!, itemId))
+      expect(snapshot).toMatchObject({ title: 'latest' })
+      expect((await b.read(itemId))?.title).toBe('latest')
+    }
+    // Merging the stale snapshot marks its item pending, which asks for a poll itself, but nothing is left to send
+    const { head } = server
+    await a.poll()
+    expect(server.head).toBe(head)
+    expect(await a.pending()).toEqual([])
+  })
+
   describe('rule 4: a poll that threw reports failure', () => {
     // A failed snapshot request is logged and retried later, so these fail reading local storage
 

@@ -67,6 +67,5 @@ export const VaultItemSchema = VaultKeySchema.extend({
   snapshot: VaultItemSnapshotSchema.optional(),
   /** The snapshot's encrypted heads. Written or removed with every write, so they never outlive it. */
   heads: CryptoResultSchema.optional(),
-  ttl: z.number().optional(),
   version: z.number().optional(),
 })

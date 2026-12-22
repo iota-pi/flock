@@ -290,8 +290,6 @@ export class SyncWorker implements SyncApi {
 
       await this.initializeAccountSession(context)
 
-      this.clientEventHub.emit({ type: 'ready' })
-
       this.ready.resolve(context)
     } catch (err) {
       this.ready.reject(err)

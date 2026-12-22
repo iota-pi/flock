@@ -46,6 +46,9 @@ export const MAX_LOG_PUSH_ROWS = 99
  */
 export const MAX_LOG_PUSH_BYTES = 3.5 * 1024 * 1024
 
+/** Most snapshots in one `putSnapshots` request */
+export const MAX_SNAPSHOT_BATCH_ITEMS = 25
+
 /**
  * The ciphertext a client asks `fetchSnapshotsByIds` to return at most, in characters. Lambda refuses
  * responses over 6 MB, and 50 items of up to 350 KB each (more as base64) can pass that, so this

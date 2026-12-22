@@ -611,13 +611,12 @@ export class SyncWorkerContext {
     }
   }
 
-  /** Fetches every item the server has a newer copy of, quarantined ones too. Returns whether it all merged. */
+  /**
+   * Fetches every item the server has a newer copy of, quarantined ones too, in a poll that also pushes
+   * and uploads what this device owes. Returns whether it all merged.
+   */
   async fullResync(): Promise<boolean> {
-    const { orchestrator } = this.services
-    const result = await orchestrator.syncManifest('force')
-    if (result.success) {
-      orchestrator.flush()
-    }
+    const result = await this.services.orchestrator.syncManifest('force')
     return result.success
   }
 

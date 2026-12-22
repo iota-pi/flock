@@ -4875,7 +4875,6 @@ __metadata:
     hash-wasm: "npm:^4.13.0"
     localforage: "npm:^1.10.0"
     lodash-es: "npm:^4.17.23"
-    nanoid: "npm:^6.0.2"
     typescript: "npm:^6.0.3"
     vite: "npm:8.4.2"
     vitest: "npm:^5.1.2"

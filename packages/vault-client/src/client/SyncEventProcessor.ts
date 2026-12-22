@@ -83,8 +83,6 @@ export class SyncEventProcessor<TDoc extends VaultDoc = VaultDoc, TMeta extends 
   handleSyncEvent = (event: ClientEvent): void => {
     this.callbacks.onActivity?.()
     switch (event.type) {
-      case 'ready':
-        break
       case 'statusChange':
         this.sink.setSyncStatus(event.status)
         break

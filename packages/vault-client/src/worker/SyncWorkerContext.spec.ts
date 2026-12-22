@@ -598,11 +598,10 @@ describe('SyncWorkerContext', () => {
       })
     })
 
-    it('forces a manifest sync for a full resync, and pushes after it', async () => {
+    it('forces a manifest sync for a full resync', async () => {
       expect(await context.fullResync()).toBe(true)
 
       expect(context.services.orchestrator.syncManifest).toHaveBeenCalledWith('force')
-      expect(context.services.orchestrator.flush).toHaveBeenCalled()
     })
   })
 
