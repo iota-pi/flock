@@ -41,15 +41,8 @@ describe('SyncOrchestrator', () => {
     vi.useFakeTimers()
 
     mockManifestSyncManager = {
-      // Each ask's handle reads as already served, unless a test opens it, so every event asks again
-      ask: vi.fn(() => {
-        const handle = {
-          isOpen: false,
-          result: undefined as unknown,
-          close: vi.fn(() => handle.result ?? { added: [], success: false, fetchedManifest: false }),
-        }
-        return handle
-      }),
+      request: vi.fn(),
+      lastResult: undefined,
       getDueAt: vi.fn(() => undefined),
     }
 
@@ -293,7 +286,7 @@ describe('SyncOrchestrator', () => {
     await vi.advanceTimersByTimeAsync(SYNC_TIMEOUTS.manifestSyncInterval * 2)
 
     expect(mockPoller.executePoll).not.toHaveBeenCalled()
-    expect(mockManifestSyncManager.ask).not.toHaveBeenCalled()
+    expect(mockManifestSyncManager.request).not.toHaveBeenCalled()
   })
 
   it('executes poll after batch timeout delay when flush is called', async () => {
@@ -454,36 +447,22 @@ describe('SyncOrchestrator', () => {
       expect(mockPoller.executePoll).toHaveBeenCalledTimes(1)
     })
 
-    it('asks for a manifest sync, which skips itself when one ran recently', async () => {
+    it('requests a manifest sync, which skips itself when one ran recently', async () => {
       orchestrator.start()
       setOnline(orchestrator, true)
       await vi.advanceTimersByTimeAsync(0)
-      mockManifestSyncManager.ask.mockClear()
+      mockManifestSyncManager.request.mockClear()
 
       orchestrator.onForeground()
       await vi.advanceTimersByTimeAsync(0)
-      expect(mockManifestSyncManager.ask).toHaveBeenCalledTimes(1)
-      expect(mockManifestSyncManager.ask).toHaveBeenLastCalledWith({ mode: 'due' })
+      expect(mockManifestSyncManager.request).toHaveBeenCalledTimes(1)
+      expect(mockManifestSyncManager.request).toHaveBeenLastCalledWith('due')
 
       setOnline(orchestrator, false)
-      mockManifestSyncManager.ask.mockClear()
+      mockManifestSyncManager.request.mockClear()
       orchestrator.onForeground()
       await vi.advanceTimersByTimeAsync(0)
-      expect(mockManifestSyncManager.ask).not.toHaveBeenCalled()
-    })
-
-    it('asks only once while its earlier ask is still waiting for a phase', async () => {
-      orchestrator.start()
-      setOnline(orchestrator, true)
-      await vi.advanceTimersByTimeAsync(0)
-      mockManifestSyncManager.ask.mockReturnValue({ isOpen: true, close: vi.fn() })
-      orchestrator.onForeground()
-      mockManifestSyncManager.ask.mockClear()
-
-      orchestrator.onForeground()
-      await vi.advanceTimersByTimeAsync(0)
-
-      expect(mockManifestSyncManager.ask).not.toHaveBeenCalled()
+      expect(mockManifestSyncManager.request).not.toHaveBeenCalled()
     })
   })
 
@@ -681,27 +660,24 @@ describe('SyncOrchestrator', () => {
     })
   })
 
-  describe('manifest sync as a phase of the poll', () => {
-    it('asks for a manifest sync on reconnection', async () => {
+  describe('manifest syncs', () => {
+    it('requests a manifest sync on reconnection', async () => {
       orchestrator.start()
       await vi.advanceTimersByTimeAsync(0)
       setOnline(orchestrator, false)
-      mockManifestSyncManager.ask.mockClear()
+      mockManifestSyncManager.request.mockClear()
       mockPoller.executePoll.mockClear()
 
       setOnline(orchestrator, true)
       await vi.advanceTimersByTimeAsync(0)
 
-      expect(mockManifestSyncManager.ask).toHaveBeenCalledWith({ mode: 'due' })
+      expect(mockManifestSyncManager.request).toHaveBeenCalledWith('due')
       expect(mockPoller.executePoll).toHaveBeenCalledTimes(1)
     })
 
-    it('asks for a manifest sync on start, before the poll that runs it', async () => {
+    it('requests a manifest sync on start, before the poll that runs it', async () => {
       const order: string[] = []
-      mockManifestSyncManager.ask.mockImplementation(() => {
-        order.push('request')
-        return { isOpen: false, close: vi.fn() }
-      })
+      mockManifestSyncManager.request.mockImplementation(() => { order.push('request') })
       mockPoller.executePoll.mockImplementation(async () => {
         order.push('poll')
         return 'success'
@@ -711,7 +687,7 @@ describe('SyncOrchestrator', () => {
       await vi.advanceTimersByTimeAsync(0)
 
       expect(order).toEqual(['request', 'poll'])
-      expect(mockManifestSyncManager.ask).toHaveBeenCalledWith({ mode: 'due' })
+      expect(mockManifestSyncManager.request).toHaveBeenCalledWith('due')
     })
 
     it('runs no manifest sync of its own: there is no timer beside the poll', async () => {
@@ -742,39 +718,39 @@ describe('SyncOrchestrator', () => {
     describe('syncManifest', () => {
       const SERVED = { added: [], success: true, fetchedManifest: true }
 
-      it('returns the result of the sync the poll ran for its ask', async () => {
+      it('returns the result of the sync the poll ran', async () => {
         orchestrator.start()
         await vi.advanceTimersByTimeAsync(0)
         mockPoller.executePoll.mockImplementation(async () => {
-          mockManifestSyncManager.ask.mock.results.at(-1).value.result = SERVED
+          mockManifestSyncManager.lastResult = SERVED
           return 'success'
         })
 
         await expect(orchestrator.syncManifest('force')).resolves.toEqual(SERVED)
 
-        expect(mockManifestSyncManager.ask).toHaveBeenLastCalledWith({ mode: 'force' })
-        expect(mockManifestSyncManager.ask.mock.results.at(-1).value.close).toHaveBeenCalledTimes(1)
+        expect(mockManifestSyncManager.request).toHaveBeenLastCalledWith('force')
       })
 
-      it('asks only after the poll in flight, so that poll can\'t fail it', async () => {
+      it('requests it only after the poll in flight, so that poll can\'t fail it', async () => {
         let resolveFirst!: (outcome: PollOutcome) => void
         mockPoller.executePoll.mockImplementationOnce(() => new Promise(resolve => { resolveFirst = resolve }))
         orchestrator.start()
         await vi.advanceTimersByTimeAsync(0)
 
-        mockManifestSyncManager.ask.mockClear()
+        mockManifestSyncManager.request.mockClear()
         const synced = orchestrator.syncManifest('due')
         await vi.advanceTimersByTimeAsync(0)
-        expect(mockManifestSyncManager.ask).not.toHaveBeenCalled()
+        expect(mockManifestSyncManager.request).not.toHaveBeenCalled()
 
         resolveFirst('failure')
         await synced
 
-        expect(mockManifestSyncManager.ask).toHaveBeenCalledTimes(1)
+        expect(mockManifestSyncManager.request).toHaveBeenCalledTimes(1)
         expect(mockPoller.executePoll).toHaveBeenCalledTimes(2)
       })
 
-      it('returns a failure, leaving nothing asked for, when the poll fails before its manifest phase', async () => {
+      it('returns a failure, not an earlier sync\'s result, when the poll fails before its manifest sync', async () => {
+        mockManifestSyncManager.lastResult = SERVED
         orchestrator.start()
         await vi.advanceTimersByTimeAsync(0)
         mockPoller.executePoll.mockResolvedValue('failure')
@@ -782,8 +758,7 @@ describe('SyncOrchestrator', () => {
         const result = await orchestrator.syncManifest('force')
 
         expect(result).toEqual({ added: [], success: false, fetchedManifest: false })
-        expect(mockManifestSyncManager.ask).toHaveBeenLastCalledWith({ mode: 'force' })
-        expect(mockManifestSyncManager.ask.mock.results.at(-1).value.close).toHaveBeenCalledTimes(1)
+        expect(mockManifestSyncManager.request).toHaveBeenLastCalledWith('force')
       })
 
       it('returns a failure without polling while offline', async () => {

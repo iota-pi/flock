@@ -20,14 +20,15 @@ describe('SyncPoller', () => {
   let puller: {
     cursor: number
     recordOwnPushes: AnyMock
-    askCatchUpIfBehind: AnyMock
+    isCaughtUp: boolean
+    onCatchUpSynced: AnyMock
     dropPageIfBehind: AnyMock
     process: AnyMock
   }
   let outbox: { pushPending: AnyMock }
   let reconciler: { runDue: AnyMock }
   let apiClient: { pollLog: AnyMock }
-  let runManifestPhase: AnyMock
+  let manifestSync: { sync: AnyMock; runDue: AnyMock }
   let snapshots: { pushDue: AnyMock }
   let exchange: LogExchange
   let poller: SyncPoller
@@ -37,14 +38,15 @@ describe('SyncPoller', () => {
     puller = {
       cursor: 7,
       recordOwnPushes: vi.fn(),
-      askCatchUpIfBehind: vi.fn().mockReturnValue(false),
+      isCaughtUp: true,
+      onCatchUpSynced: vi.fn(() => { puller.isCaughtUp = true }),
       dropPageIfBehind: vi.fn().mockReturnValue(false),
       process: vi.fn().mockResolvedValue(undefined),
     }
     outbox = { pushPending: vi.fn().mockResolvedValue(false) }
     reconciler = { runDue: vi.fn().mockResolvedValue(undefined) }
     apiClient = { pollLog: vi.fn().mockResolvedValue(response()) }
-    runManifestPhase = vi.fn().mockResolvedValue(null)
+    manifestSync = { sync: vi.fn().mockResolvedValue({}), runDue: vi.fn().mockResolvedValue(null) }
     snapshots = { pushDue: vi.fn().mockResolvedValue(undefined) }
     exchange = createLogExchange({
       accountId: 'account-1',
@@ -58,7 +60,7 @@ describe('SyncPoller', () => {
       exchange,
       outbox,
       reconciler,
-      runManifestPhase,
+      manifestSync,
       snapshots,
     })
   })
@@ -70,32 +72,21 @@ describe('SyncPoller', () => {
     expect(apiClient.pollLog).not.toHaveBeenCalled()
   })
 
-  it('runs a manifest phase before and after pushing and reading the log, then heals and uploads snapshots', async () => {
+  it('pushes and reads the log, runs the manifest sync that is due, then heals and uploads snapshots', async () => {
     const order: string[] = []
-    puller.askCatchUpIfBehind.mockImplementation(() => { order.push('catchUp?') })
     outbox.pushPending.mockImplementation(async () => { order.push('push') })
     apiClient.pollLog.mockImplementation(async () => {
       order.push('pollLog')
       return response()
     })
-    runManifestPhase.mockImplementation(async (stage: string) => {
-      order.push(`manifest ${stage}`)
-      return null
-    })
+    manifestSync.runDue.mockImplementation(async () => { order.push('manifest') })
     reconciler.runDue.mockImplementation(async () => { order.push('heal') })
     snapshots.pushDue.mockImplementation(async () => { order.push('snapshots') })
 
     expect(await poller.executePoll()).toBe('success')
 
-    expect(order).toEqual([
-      'catchUp?',
-      'manifest beforeRead',
-      'push',
-      'pollLog',
-      'manifest afterRead',
-      'heal',
-      'snapshots',
-    ])
+    expect(order).toEqual(['push', 'pollLog', 'manifest', 'heal', 'snapshots'])
+    expect(manifestSync.sync).not.toHaveBeenCalled()
     expect(apiClient.pollLog).toHaveBeenCalledWith(
       { account: 'account-1', push: [], after: 7 },
       { signal: expect.any(AbortSignal) },
@@ -110,25 +101,28 @@ describe('SyncPoller', () => {
     expect(snapshots.pushDue).toHaveBeenCalledWith(controller.signal)
   })
 
-  it('runs the manifest phases with the poll signal, so aborting the poll aborts them', async () => {
+  it('runs the manifest syncs with the poll signal, so aborting the poll aborts them', async () => {
     const controller = new AbortController()
+
+    puller.isCaughtUp = false
 
     await poller.executePoll(controller.signal)
 
-    expect(runManifestPhase.mock.calls).toEqual([['beforeRead', controller.signal], ['afterRead', controller.signal]])
+    expect(manifestSync.sync).toHaveBeenCalledExactlyOnceWith('now', controller.signal)
+    expect(manifestSync.runDue).toHaveBeenCalledExactlyOnceWith(controller.signal)
   })
 
   // Rule 4: reporting success would reset backoff
-  it('fails the poll, without uploading snapshots, when the manifest phase throws', async () => {
-    runManifestPhase.mockRejectedValue(new Error('Network down'))
+  it('fails the poll, without uploading snapshots, when the manifest sync throws', async () => {
+    manifestSync.runDue.mockRejectedValue(new Error('Network down'))
 
     expect(await poller.executePoll()).toBe('failure')
 
     expect(snapshots.pushDue).not.toHaveBeenCalled()
   })
 
-  it('reports an expired session from the manifest phase as an auth failure', async () => {
-    runManifestPhase.mockRejectedValue(new AuthError('expired'))
+  it('reports an expired session from the manifest sync as an auth failure', async () => {
+    manifestSync.runDue.mockRejectedValue(new AuthError('expired'))
 
     expect(await poller.executePoll()).toBe('auth-failure')
   })
@@ -178,8 +172,9 @@ describe('SyncPoller', () => {
       expect(await poller.executePoll(controller.signal)).toBe('no-poll')
     })
 
-    it('stops before it pushes or reads when a shutdown makes the first manifest phase throw', async () => {
-      runManifestPhase.mockImplementation(async () => {
+    it('stops before it pushes or reads when a shutdown makes catch-up throw', async () => {
+      puller.isCaughtUp = false
+      manifestSync.sync.mockImplementation(async () => {
         session.markShutdown()
         throw new AbortError()
       })
@@ -193,34 +188,63 @@ describe('SyncPoller', () => {
   })
 
   describe('catching up', () => {
-    it('asks the puller whether it is behind by the server clock it last saw before the first manifest phase', async () => {
-      await poller.executePoll()
-
-      expect(puller.askCatchUpIfBehind).toHaveBeenCalledWith()
-    })
-
-    // Rule 4: a catch-up or recovery request stays until a manifest is fetched, and the poll fails
-    it('fails the poll without reading the log when the manifest phase before the read throws', async () => {
-      runManifestPhase.mockImplementation(async (stage: string) => {
-        if (stage === 'beforeRead') throw new Error('Catching up needs the manifest')
-        return null
+    it('syncs the manifest before it pushes or reads, then tells the puller it has caught up', async () => {
+      const order: string[] = []
+      puller.isCaughtUp = false
+      manifestSync.sync.mockImplementation(async () => { order.push('manifest') })
+      puller.onCatchUpSynced.mockImplementation(() => {
+        order.push('caught up')
+        puller.isCaughtUp = true
       })
-
-      expect(await poller.executePoll()).toBe('failure')
-      expect(apiClient.pollLog).not.toHaveBeenCalled()
-    })
-
-    it('drops a page the server clock shows the device is behind for, rather than applying it', async () => {
-      const page = response({ serverNow: 5000 })
-      apiClient.pollLog.mockResolvedValue(page)
-      puller.dropPageIfBehind.mockReturnValue(true)
+      outbox.pushPending.mockImplementation(async () => { order.push('push') })
 
       expect(await poller.executePoll()).toBe('success')
 
-      expect(puller.dropPageIfBehind).toHaveBeenCalledWith(page)
-      expect(puller.process).not.toHaveBeenCalled()
-      // Only the read is dropped: catch-up's sync runs in the phase after it
-      expect(runManifestPhase).toHaveBeenLastCalledWith('afterRead', expect.any(AbortSignal))
+      expect(order).toEqual(['manifest', 'caught up', 'push'])
+    })
+
+    // Rule 4: the poll fails and backs off, and the device is still behind, so the next one tries again
+    it('fails the poll without reading the log when the manifest sync throws', async () => {
+      puller.isCaughtUp = false
+      manifestSync.sync.mockRejectedValue(new Error('Catching up needs the manifest'))
+
+      expect(await poller.executePoll()).toBe('failure')
+
+      expect(puller.onCatchUpSynced).not.toHaveBeenCalled()
+      expect(apiClient.pollLog).not.toHaveBeenCalled()
+    })
+
+    describe('when the response shows the device is behind after all', () => {
+      const page = response({ serverNow: 5000 })
+
+      beforeEach(() => {
+        apiClient.pollLog.mockResolvedValue(page)
+        puller.dropPageIfBehind.mockImplementation(() => {
+          puller.isCaughtUp = false
+          return true
+        })
+      })
+
+      it('drops the page and catches up before anything uploads', async () => {
+        const order: string[] = []
+        manifestSync.sync.mockImplementation(async () => { order.push('manifest') })
+        snapshots.pushDue.mockImplementation(async () => { order.push('snapshots') })
+
+        expect(await poller.executePoll()).toBe('success')
+
+        expect(puller.dropPageIfBehind).toHaveBeenCalledWith(page)
+        expect(puller.process).not.toHaveBeenCalled()
+        expect(puller.onCatchUpSynced).toHaveBeenCalledTimes(1)
+        expect(order).toEqual(['manifest', 'snapshots'])
+      })
+
+      it('uploads nothing when it can\'t catch up', async () => {
+        manifestSync.sync.mockRejectedValue(new Error('Catching up needs the manifest'))
+
+        expect(await poller.executePoll()).toBe('failure')
+
+        expect(snapshots.pushDue).not.toHaveBeenCalled()
+      })
     })
   })
 })

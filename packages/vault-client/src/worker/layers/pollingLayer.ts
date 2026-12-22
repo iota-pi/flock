@@ -79,7 +79,7 @@ export function buildPollingLayer(context: LayerContext, deps: PollingLayerDeps)
     exchange: logExchange,
     outbox: changeOutbox,
     reconciler: itemReconciler,
-    runManifestPhase: (stage, signal) => manifestSyncManager.runPhase(stage, signal),
+    manifestSync: manifestSyncManager,
     snapshots: snapshotPusher,
   })
 

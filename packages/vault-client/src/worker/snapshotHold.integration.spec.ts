@@ -543,7 +543,7 @@ describe('holding a snapshot until the server\'s has merged', () => {
       restoreFetches()
       failFetches(a, 'left out')
 
-      a.services.manifestSyncManager.ask({ mode: 'force' })
+      a.services.manifestSyncManager.request('force')
       await a.poll()
 
       expect(a.services.itemSyncState.isAwaitingSnapshot(itemId)).toBe(false)

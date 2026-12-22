@@ -1,6 +1,6 @@
 import type { PollOutcome, SyncPoller } from './SyncPoller'
 import type { SyncLogPuller } from './SyncLogPuller'
-import type { ManifestAsk, ManifestMode, ManifestPhaseResult, ManifestSyncManager } from './ManifestSyncManager'
+import type { ManifestMode, ManifestPhaseResult, ManifestSyncManager } from './ManifestSyncManager'
 import type { SyncSessionState } from './SyncSessionState'
 import type { ClientEventHub } from './SyncEventHub'
 import {
@@ -25,7 +25,7 @@ export interface SyncOrchestratorDeps {
   poller: Pick<SyncPoller, 'executePoll'>
   clientEventHub: ClientEventHub
   puller: Pick<SyncLogPuller, 'hasImmediatePendingPulls'>
-  manifestSyncManager: Pick<ManifestSyncManager, 'ask' | 'getDueAt'>
+  manifestSyncManager: Pick<ManifestSyncManager, 'request' | 'getDueAt' | 'lastResult'>
   /** Receives each poll's outcome */
   onPollResult?: (outcome: PollOutcome) => void
   /**
@@ -39,10 +39,9 @@ export interface SyncOrchestratorDeps {
 }
 
 /**
- * Runs the session's sync: polls on the schedule `transitionPoll` decides. The
- * manifest sync is a phase of the poll, which this asks for (`ManifestSyncManager.ask`). This
- * class owns the timers and runs the poll; every decision about when to poll is a transition of
- * `pollState` (see `pollSchedule.ts`).
+ * Runs the session's sync: polls on the schedule `transitionPoll` decides. The poll runs the
+ * manifest syncs this requests (`ManifestSyncManager.request`). This class owns the timers and runs
+ * the poll; every decision about when to poll is a transition of `pollState` (see `pollSchedule.ts`).
  *
  * Polls and the tasks run between them never overlap, even after an abort: each waits for the one
  * before it to settle (`pollInFlight`). What runs only inside a poll, such as applying log rows,
@@ -60,8 +59,6 @@ export class SyncOrchestrator {
   private readonly pollTimer = new RetryTimer()
   /** Armed while a flush is queued, so flushes made in the same turn share one poll */
   private readonly flushTimer = new RetryTimer()
-  /** The `due` manifest sync starting, coming online or the foreground asked for */
-  private dueManifestAsk: ManifestAsk | undefined
 
   constructor(private readonly deps: SyncOrchestratorDeps) {}
 
@@ -187,14 +184,8 @@ export class SyncOrchestrator {
 
   /** Polls now, with a manifest sync unless a clean one ran within `manifestSyncMinGap` */
   private startSyncing(options?: { resetBackoff?: boolean }): void {
-    this.askDueManifestSync()
+    this.deps.manifestSyncManager.request('due')
     this.startPolling(options)
-  }
-
-  /** Asks for a `due` manifest sync, which the next poll's phase serves, unless one is already asked for */
-  private askDueManifestSync(): void {
-    if (this.dueManifestAsk?.isOpen) return
-    this.dueManifestAsk = this.deps.manifestSyncManager.ask({ mode: 'due' })
   }
 
   /** Cancels scheduled and in-flight polls, and with them any manifest sync */
@@ -221,13 +212,13 @@ export class SyncOrchestrator {
   /**
    * Polls now when the user comes back to the tab, unless a poll is running or one
    * finished in the last `foregroundPollMinGap`. Backoff after failures resets too: the connection
-   * may be back without an `online` event (captive portal, flaky network, a phone waking). Also asks
-   * for a manifest sync, which skips itself if one finished in the last `manifestSyncMinGap`; if no
+   * may be back without an `online` event (captive portal, flaky network, a phone waking). Also
+   * requests a manifest sync, which skips itself if one finished in the last `manifestSyncMinGap`; if no
    * poll runs now, the next one runs it.
    */
   onForeground(): void {
     if (!this.isOperational) return
-    this.askDueManifestSync()
+    this.deps.manifestSyncManager.request('due')
     this.dispatch({ type: 'foreground' })
   }
 
@@ -263,23 +254,21 @@ export class SyncOrchestrator {
   }
 
   /**
-   * Runs a poll whose manifest phase syncs at `mode` or stronger, after the poll in flight, and
-   * returns that sync's result. A poll that fails before its manifest phase, or one that doesn't run
-   * (offline, shut down), returns a failure without leaving the sync asked for.
+   * Runs a poll with a manifest sync at `mode` or stronger, after the poll in flight, and returns the
+   * result of the last sync it ran. That's a failure if none did, because the poll failed first or
+   * didn't run (offline, shut down). The sync then stays requested, for the next poll.
    */
   async syncManifest(mode: ManifestMode): Promise<ManifestPhaseResult> {
-    // Asked for only now, since a poll in flight may meet the ask with a sync that fails
+    // Requested only now, since a poll in flight may use the request up with a sync that fails
     while (this.pollInFlight) {
       await this.pollInFlight
     }
-    const ask = this.deps.manifestSyncManager.ask({ mode })
-    let result: ManifestPhaseResult
-    try {
-      await this.pollNow()
-    } finally {
-      result = ask.close()
-    }
-    return result
+    const { manifestSyncManager } = this.deps
+    const previous = manifestSyncManager.lastResult
+    manifestSyncManager.request(mode)
+    await this.pollNow()
+    const result = manifestSyncManager.lastResult
+    return result && result !== previous ? result : { added: [], success: false, fetchedManifest: false }
   }
 
   /**

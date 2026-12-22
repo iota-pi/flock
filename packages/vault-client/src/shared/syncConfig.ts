@@ -35,7 +35,7 @@ export const SYNC_TIMEOUTS = {
   /** A tab coming back into view polls only if the last poll finished at least this long ago */
   foregroundPollMinGap: 10_000,
   /**
-   * The poll's manifest phase runs at most this often unasked, counting from the last sync that
+   * The poll runs a manifest sync at most this often unasked, counting from the last sync that
    * fetched the manifest, so one with item failures retries hourly rather than at every poll
    */
   manifestSyncInterval: 60 * 60 * 1000,

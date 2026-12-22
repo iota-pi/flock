@@ -741,6 +741,6 @@ function bindSignals(signals: SyncSignals, services: SyncWorkerServices): void {
       'SyncWorkerContext:restoreMissing',
     ),
     metadataUpdated: metadata => accountSettings.handleLocalMetadata(metadata),
-    askManifest: options => manifestSyncManager.ask(options),
+    logRowsLost: () => manifestSyncManager.request('now'),
   })
 }

@@ -2,7 +2,6 @@ import type { Mock } from 'vitest'
 import { IDBFactory } from 'fake-indexeddb'
 import type { ItemId, SyncLogEntry } from '@vault/shared'
 import type { KeyProvider } from '../keys/Keyring'
-import type { ManifestAsk, ManifestAskOptions } from './ManifestSyncManager'
 import { SyncLogPuller, type LogPage, type SyncLogPullerDeps } from './SyncLogPuller'
 import { IncomingChanges, type IncomingChangesDeps } from './IncomingChanges'
 import { ItemSyncState } from './ItemSyncState'
@@ -32,39 +31,8 @@ function page(entries: SyncLogEntry[], overrides: Partial<LogPage> = {}): LogPag
   return { entries, hasMore: false, serverNow: NOW, ...overrides }
 }
 
-const FETCHED = { added: [], success: true, fetchedManifest: true }
-
-/** Holds asks as `ManifestSyncManager` does, and meets them all when a sync fetches the manifest */
-class FakeManifest {
-  private readonly asks = new Set<ManifestAskOptions>()
-
-  readonly ask = (options: ManifestAskOptions): ManifestAsk => {
-    const { asks } = this
-    asks.add(options)
-    return {
-      get isOpen() { return asks.has(options) },
-      close: () => {
-        asks.delete(options)
-        return { added: [], success: false, fetchedManifest: false }
-      },
-    }
-  }
-
-  /** The asks waiting */
-  get open(): ManifestAskOptions[] {
-    return Array.from(this.asks)
-  }
-
-  fetch(): void {
-    for (const options of this.open) {
-      this.asks.delete(options)
-      options.onMet?.(FETCHED)
-    }
-  }
-}
-
-const RECOVERY = { mode: 'now' }
-const CATCH_UP = expect.objectContaining({ mode: 'now', beforeRead: true })
+/** The server's clock once this device may be behind the log's TTL, after a last pull at `NOW - 1000` */
+const BEHIND_AT = NOW - 1000 + SYNC_TIMEOUTS.logCatchUpAge + 1
 
 describe('SyncLogPuller', () => {
   let session: SyncSessionState
@@ -75,7 +43,7 @@ describe('SyncLogPuller', () => {
   let reconciler: { park: AnyMock; onLogEntry: AnyMock }
   let itemSyncState: { save: AnyMock }
   let onRemoteChangesApplied: AnyMock
-  let manifest: FakeManifest
+  let onRowsLost: AnyMock
   let puller: SyncLogPuller
 
   beforeEach(async () => {
@@ -99,14 +67,14 @@ describe('SyncLogPuller', () => {
     reconciler = { park: vi.fn().mockResolvedValue(undefined), onLogEntry: vi.fn() }
     itemSyncState = { save: vi.fn().mockResolvedValue(undefined) }
     onRemoteChangesApplied = vi.fn()
-    manifest = new FakeManifest()
+    onRowsLost = vi.fn()
     puller = new SyncLogPuller({
       cursorStore: cursorStore as unknown as SyncLogPullerDeps['cursorStore'],
       keys: keys as unknown as KeyProvider,
       session,
       incoming: incoming as unknown as SyncLogPullerDeps['incoming'],
       reconciler: reconciler as unknown as SyncLogPullerDeps['reconciler'],
-      askManifest: manifest.ask,
+      onRowsLost,
       itemSyncState: itemSyncState as unknown as SyncLogPullerDeps['itemSyncState'],
       onRemoteChangesApplied,
     })
@@ -284,7 +252,7 @@ describe('SyncLogPuller', () => {
       expect(onRemoteChangesApplied).not.toHaveBeenCalled()
     })
 
-    it('passes a lost row again, asking for one recovery sync', async () => {
+    it('passes a lost row again, requesting a recovery sync', async () => {
       const afterGap = page([entry(3)])
       await expect(puller.process(afterGap)).rejects.toThrow('disk full')
       expect(puller.cursor).toBe(0)
@@ -292,20 +260,19 @@ describe('SyncLogPuller', () => {
       await puller.process(afterGap)
 
       expect(puller.cursor).toBe(3)
-      expect(manifest.open).toEqual([RECOVERY])
+      expect(onRowsLost).toHaveBeenCalled()
     })
 
     it('goes on catching up', async () => {
       await puller.rewind()
-      puller.askCatchUpIfBehind(NOW)
-      manifest.fetch()
+      puller.onCatchUpSynced()
       await expect(puller.process(page([entry(1)]))).rejects.toThrow('disk full')
       await puller.shutdown()
       expect(stored).toEqual({ cursor: 0, lastPullAt: null })
 
-      // Expected while catching up, so it asks for no recovery
+      // Expected while catching up, so it requests no recovery
       await puller.process(page([entry(3)]))
-      expect(manifest.open).toEqual([])
+      expect(onRowsLost).not.toHaveBeenCalled()
       expect(puller.isCaughtUp).toBe(true)
     })
   })
@@ -324,26 +291,14 @@ describe('SyncLogPuller', () => {
   })
 
   describe('gaps', () => {
-    it('moves past a gap, logs it and asks for a manifest sync', async () => {
+    it('moves past a gap, logs it and requests a manifest sync', async () => {
       await puller.process(page([entry(3)]))
 
       expect(puller.cursor).toBe(3)
-      expect(manifest.open).toEqual([RECOVERY])
-      expect(manifest.open[0].beforeRead).toBeFalsy()
+      expect(onRowsLost).toHaveBeenCalledTimes(1)
     })
 
-    it('keeps asking for the recovery sync until one fetches the manifest', async () => {
-      await puller.process(page([entry(3)]))
-      await puller.process(page([entry(4)]))
-
-      expect(manifest.open).toEqual([RECOVERY])
-      expect(puller.isRecoveryAsked).toBe(true)
-
-      manifest.fetch()
-      expect(puller.isRecoveryAsked).toBe(false)
-    })
-
-    it('expects gaps while catching up, and asks for no second manifest sync', async () => {
+    it('expects gaps while catching up, and requests no manifest sync', async () => {
       stored = { cursor: 0, lastPullAt: null }
       const fresh = new SyncLogPuller({
         cursorStore: cursorStore as unknown as SyncLogPullerDeps['cursorStore'],
@@ -351,17 +306,16 @@ describe('SyncLogPuller', () => {
         session,
         incoming: incoming as unknown as SyncLogPullerDeps['incoming'],
         reconciler: reconciler as unknown as SyncLogPullerDeps['reconciler'],
-        askManifest: manifest.ask,
+        onRowsLost,
         itemSyncState: itemSyncState as unknown as SyncLogPullerDeps['itemSyncState'],
       })
       await fresh.loadState()
-      expect(fresh.askCatchUpIfBehind(NOW)).toBe(true)
-      manifest.fetch()
+      fresh.onCatchUpSynced()
 
       await fresh.process(page([entry(5)]))
 
       expect(fresh.cursor).toBe(5)
-      expect(manifest.open).toEqual([])
+      expect(onRowsLost).not.toHaveBeenCalled()
       await fresh.shutdown({ clearLocalData: true })
     })
   })
@@ -375,36 +329,30 @@ describe('SyncLogPuller', () => {
         session,
         incoming: incoming as unknown as SyncLogPullerDeps['incoming'],
         reconciler: reconciler as unknown as SyncLogPullerDeps['reconciler'],
-        askManifest: manifest.ask,
+        onRowsLost,
         itemSyncState: itemSyncState as unknown as SyncLogPullerDeps['itemSyncState'],
       })
       await fresh.loadState()
 
-      expect(fresh.needsCatchUpManifest(NOW)).toBe(true)
       expect(fresh.isCaughtUp).toBe(false)
 
-      expect(fresh.askCatchUpIfBehind(NOW)).toBe(true)
-      expect(fresh.askCatchUpIfBehind(NOW)).toBe(true)
-      expect(manifest.open).toEqual([CATCH_UP])
-
       const caughtUp = fresh.whenCaughtUp()
-      manifest.fetch()
+      fresh.onCatchUpSynced()
       await caughtUp
-      expect(fresh.needsCatchUpManifest(NOW)).toBe(false)
-      expect(fresh.askCatchUpIfBehind(NOW)).toBe(false)
+      expect(fresh.isCaughtUp).toBe(true)
       await fresh.shutdown({ clearLocalData: true })
     })
 
     it('drops a page when the server clock shows it is behind, and reads again at once after catching up', async () => {
-      const behind = page([entry(1)], { serverNow: NOW - 1000 + SYNC_TIMEOUTS.logCatchUpAge + 1 })
+      const behind = page([entry(1)], { serverNow: BEHIND_AT })
 
       expect(puller.dropPageIfBehind(behind)).toBe(true)
       expect(puller.hasImmediatePendingPulls()).toBe(true)
-      expect(puller.isCatchUpAsked).toBe(true)
-      // Asked for, so it's due whatever the local clock says
-      expect(puller.needsCatchUpManifest(NOW)).toBe(true)
+      // By the server's clock, though a poll that fails to catch up tries again later
+      expect(puller.isCaughtUp).toBe(false)
 
-      manifest.fetch()
+      puller.onCatchUpSynced()
+      expect(puller.isCaughtUp).toBe(true)
       expect(puller.dropPageIfBehind(behind)).toBe(false)
     })
 
@@ -417,20 +365,19 @@ describe('SyncLogPuller', () => {
         session,
         incoming: incoming as unknown as SyncLogPullerDeps['incoming'],
         reconciler: reconciler as unknown as SyncLogPullerDeps['reconciler'],
-        askManifest: manifest.ask,
+        onRowsLost,
         itemSyncState: itemSyncState as unknown as SyncLogPullerDeps['itemSyncState'],
       })
       puller = fresh
       await fresh.loadState()
-      fresh.askCatchUpIfBehind(NOW)
-      manifest.fetch()
+      fresh.onCatchUpSynced()
 
       await fresh.process(page([entry(1)], { hasMore: true }))
-      expect(fresh.needsCatchUpManifest(NOW + SYNC_TIMEOUTS.logCatchUpAge * 2)).toBe(false)
+      expect(fresh.dropPageIfBehind(page([], { serverNow: NOW + SYNC_TIMEOUTS.logCatchUpAge * 2 }))).toBe(false)
 
       await fresh.process(page([entry(2)]))
-      expect(fresh.needsCatchUpManifest(NOW)).toBe(false)
-      expect(fresh.needsCatchUpManifest(NOW + SYNC_TIMEOUTS.logCatchUpAge + 1)).toBe(true)
+      expect(fresh.isCaughtUp).toBe(true)
+      expect(fresh.dropPageIfBehind(page([], { serverNow: NOW + SYNC_TIMEOUTS.logCatchUpAge + 1 }))).toBe(true)
     })
 
     it('goes by the server clock from the last page, however far off the device clock is', async () => {
@@ -439,13 +386,11 @@ describe('SyncLogPuller', () => {
 
       expect(puller.serverNow).toBeCloseTo(NOW, -3)
       expect(puller.isCaughtUp).toBe(true)
-      expect(puller.askCatchUpIfBehind()).toBe(false)
-      expect(manifest.open).toEqual([])
     })
 
     it('needs one when the last finished pull is older than the catch-up age', () => {
-      expect(puller.needsCatchUpManifest(NOW)).toBe(false)
-      expect(puller.needsCatchUpManifest(NOW - 1000 + SYNC_TIMEOUTS.logCatchUpAge + 1)).toBe(true)
+      expect(puller.dropPageIfBehind(page([], { serverNow: BEHIND_AT - 1 }))).toBe(false)
+      expect(puller.dropPageIfBehind(page([], { serverNow: BEHIND_AT }))).toBe(true)
     })
 
     it('records a finished pull only when the log has no more rows', async () => {
@@ -470,7 +415,7 @@ describe('SyncLogPuller', () => {
 
       expect(puller.cursor).toBe(2)
       expect(puller.hasImmediatePendingPulls()).toBe(false)
-      expect(manifest.open).toEqual([])
+      expect(onRowsLost).not.toHaveBeenCalled()
       await puller.shutdown()
       expect(stored).toEqual({ cursor: 2, lastPullAt: NOW - 1000 })
 
@@ -504,36 +449,34 @@ describe('SyncLogPuller', () => {
       await puller.process(truncated([entry(3)]))
 
       expect(puller.cursor).toBe(3)
-      expect(manifest.open).toEqual([RECOVERY])
+      expect(onRowsLost).toHaveBeenCalled()
     })
 
     it('goes on catching up, so that rows that expired before a fresh one never count as lost', async () => {
       await puller.rewind()
-      puller.askCatchUpIfBehind(NOW)
-      manifest.fetch()
+      puller.onCatchUpSynced()
 
       // Rows 1 to 4 have expired, and row 5 was just written
       await puller.process(truncated([]))
       expect(puller.isCaughtUp).toBe(true)
-      expect(puller.needsCatchUpManifest(NOW + SYNC_TIMEOUTS.logCatchUpAge * 2)).toBe(false)
+      expect(puller.dropPageIfBehind(page([], { serverNow: NOW + SYNC_TIMEOUTS.logCatchUpAge * 2 }))).toBe(false)
       await puller.shutdown()
       expect(stored).toEqual({ cursor: 0, lastPullAt: null })
 
       await puller.process(page([entry(5)]))
       expect(puller.cursor).toBe(5)
-      expect(manifest.open).toEqual([])
+      expect(onRowsLost).not.toHaveBeenCalled()
 
       // It has finished catching up now, so the next gap is an error again
       await puller.process(page([entry(7)]))
-      expect(manifest.open).toEqual([RECOVERY])
+      expect(onRowsLost).toHaveBeenCalled()
     })
 
     it('reads from the start after a rewind, applying its own rows once they are visible', async () => {
       puller.recordOwnPushes([{ itemId: ITEM, seq: 2 }])
       await puller.process(truncated([]))
       await puller.rewind()
-      puller.askCatchUpIfBehind(NOW)
-      manifest.fetch()
+      puller.onCatchUpSynced()
 
       await puller.process(truncated([entry(1)]))
       await puller.process(page([entry(2)]))
@@ -626,7 +569,7 @@ describe('SyncLogPuller', () => {
           session,
           incoming: realIncoming,
           reconciler: reconciler as unknown as SyncLogPullerDeps['reconciler'],
-          askManifest: manifest.ask,
+          onRowsLost,
           itemSyncState: state,
         })
       })
@@ -677,7 +620,7 @@ describe('SyncLogPuller', () => {
       expect(puller.cursor).toBe(0)
       expect(puller.isCaughtUp).toBe(false)
       expect(puller.dropPageIfBehind(page([entry(1), entry(2)]))).toBe(true)
-      manifest.fetch()
+      puller.onCatchUpSynced()
       await puller.process(page([entry(1), entry(2)]))
       expect(incoming.apply).toHaveBeenCalledTimes(2)
       expect(puller.cursor).toBe(2)

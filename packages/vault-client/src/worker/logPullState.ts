@@ -2,17 +2,14 @@ import { SYNC_TIMEOUTS } from '../shared/syncConfig'
 
 /**
  * Where reading the log stands, as one state value and a pure transition function. `SyncLogPuller`
- * owns the cursor and applies entries, and places the manifest syncs it needs on
- * `ManifestSyncManager`, which the poller runs. See "Gaps" in docs/sync-design.md.
+ * owns the cursor and applies entries, and `SyncPoller` runs the manifest sync that catching up needs.
+ * See "Gaps" in docs/sync-design.md.
  */
 
 export interface LogPullState {
   /** The last page said the log has more rows to read at once */
   hasMorePages: boolean
-  /**
-   * Catch-up's manifest sync has run, so gaps are expected until a pull reaches the end of the log.
-   * Whether a manifest sync is due is `ManifestSyncManager`'s, which holds the puller's asks.
-   */
+  /** Catch-up's manifest sync has run, so gaps are expected until a pull reaches the end of the log */
   catchingUp: boolean
 }
 
@@ -23,7 +20,7 @@ export interface LogPullState {
 export type PageEnd = 'morePages' | 'truncated' | 'logEnd'
 
 export type LogPullEvent =
-  /** The server's clock showed the device may be behind the log's TTL, so the page was dropped and catch-up asked for */
+  /** The server's clock showed the device may be behind the log's TTL, so the page was dropped until it has caught up */
   | { type: 'pageDropped' }
   /** Catch-up's manifest sync fetched the manifest */
   | { type: 'catchUpSynced' }

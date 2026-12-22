@@ -228,7 +228,7 @@ describe('sync log', () => {
     expect(b.services.puller.cursor).toBe(2)
     expect((await b.read(first))?.title).toBe('one')
     expect((await b.read(second))?.title).toBe('two')
-    expect(b.services.puller.isRecoveryAsked).toBe(false)
+    expect(b.services.manifestSyncManager.getDueAt(0)).not.toBe(0)
   })
 
   it('takes its own row for an echo, though another device\'s hidden row kept it off the page it was pushed with', async () => {

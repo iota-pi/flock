@@ -21,10 +21,10 @@ The local Automerge doc in IndexedDB is always the complete, authoritative state
 
 All of it runs in one loop. `SyncOrchestrator` runs one poll at a time, waiting for an aborted one to settle too, and `SyncPoller.executePoll` is a fixed pipeline, so every phase shares one online state, abort signal, auth pause and backoff, and no two uploads overlap:
 
-1. **Manifest sync, `beforeRead`:** only for an ask that must come before the read (catch-up).
+1. **Catch-up's manifest sync,** if the device may be behind the log's TTL (see "Gaps").
 2. **Push pending changes and read the log.**
-3. **Manifest sync, `afterRead`:** for any other ask, or the periodic one.
-4. **Heal:** `ItemReconciler.runDue`. It comes after both manifest phases, so a manifest sync makes the waiting items due without asking for another poll.
+3. **Manifest sync,** if one is requested or the periodic one is due. Catch-up's comes first if the response's clock showed that the device is behind after all.
+4. **Heal:** `ItemReconciler.runDue`. It comes after the manifest syncs, so a manifest sync makes the waiting items due without asking for another poll.
 5. **Upload due snapshots.** It's the only place they're uploaded, and it comes last, so a device merges the server's newer snapshots before it replaces any.
 
 ## Sync log
@@ -80,7 +80,7 @@ A gap is a missing seq between the cursor and the next visible row. The server e
 - **A truncated page isn't the end of the log.** Its rows are applied and the cursor moves past them, but `lastPullAt` and catching up stay as they were, and it never counts as more pages (rule 4): the next poll comes at the normal rate.
   - It can be empty, even while this device's own new rows sit behind the gap. They're still skipped as echoes once they're visible.
   - If it ended catch-up, rows that expired before a fresh one would be reported as lost a minute later.
-- **A gap in a page is passed.** Its rows expired, or were lost. Losing one can't happen by design, so the puller logs an error and asks for a manifest sync, unless it's catching up.
+- **A gap in a page is passed.** Its rows expired, or were lost. Losing one can't happen by design, so the puller logs an error and requests a manifest sync, unless it's catching up.
 - **Catch-up.** A device with no finished pull, or whose last one was more than `logCatchUpAge` (25 days) ago, may be behind the TTL. It runs a manifest sync before it reads the log, because the first visible row may still look contiguous. Until its next pull that reaches the end of the log, gaps are expected and cause no error.
 
 Where reading stopped, and whether the device is catching up, is one state value moved by the pure `transitionLogPull` (`logPullState.ts`).
@@ -230,10 +230,11 @@ A request waits for catch-up, lists the outdated items from the manifest, marks 
 
 ## Manifest sync
 
-Every manifest sync is asked for through `ManifestSyncManager.ask({ mode, beforeRead?, onMet? })`, and a poll normally runs one, at the strongest mode asked for, which meets every ask waiting.
+Only a poll runs a manifest sync. Anything else that wants one calls `ManifestSyncManager.request(mode)`, which raises a single `requested` mode, so one sync at the strongest mode serves every request.
 
 - **Modes.** `due` is skipped within `manifestSyncMinGap` (50 min) of the last clean sync unless the device has no items. `now` (catch-up, gap recovery) ignores the gap. `force` (full resync) also fetches quarantined items and every newer copy.
-- **How long an ask stays.** Until a sync at its mode or stronger runs, or its caller closes it. A `now` or `force` sync always fetches the manifest, or fails the poll and leaves the ask in place. A `due` sync that skips itself still meets `due` asks, or they would keep the poll due.
+- **How long a request stays.** A sync takes it as it starts, and puts it back if it throws, so a request made during a sync waits for the next one. A `now` or `force` sync always fetches the manifest or fails the poll. A `due` sync that skips itself still uses up a `due` request, or that would keep the poll due. A full resync whose poll fails stays requested, though its caller has been told it failed.
+- **Catch-up's isn't a request.** `SyncPoller` runs it whenever the puller isn't caught up, then tells the puller. Being behind is worked out from the pull state, so a sync that throws leaves the device behind, and the next poll tries again. It takes any request with it.
 - **Periodic.** Otherwise one is due `manifestSyncMinGap` after the last clean sync, or `manifestSyncInterval` (1 h) after the last that fetched the manifest, whichever is later, so a sync with item failures retries hourly rather than at every poll. Both times come from this device's clock, so one later than now was recorded while the clock was ahead and counts as never. Otherwise no periodic sync would run until real time caught up with it.
 
 ### Monotonic versions (no clock-based reconciliation)
