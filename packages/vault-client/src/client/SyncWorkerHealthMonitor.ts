@@ -86,6 +86,10 @@ export class SyncWorkerHealthMonitor {
 
   private heartbeatTimer: ReturnType<typeof setInterval> | null = null
   private crashCount = 0
+  /**
+   * Restarts for unanswered pings since a worker last answered one. A time window can't reset this,
+   * since each timeout takes over a minute to confirm. Nor can other activity, since every start has some.
+   */
   private timeoutCrashCount = 0
   private lastCrashTime = 0
   /** Aborts the ping in flight. Set exactly while there is one. */
@@ -143,13 +147,11 @@ export class SyncWorkerHealthMonitor {
 
     const now = Date.now()
     if (now - this.lastCrashTime > CRASH_RESET_WINDOW_MS) {
-      this.crashCount = 1
-      this.timeoutCrashCount = isTimeout ? 1 : 0
-    } else {
-      this.crashCount += 1
-      if (isTimeout) {
-        this.timeoutCrashCount += 1
-      }
+      this.crashCount = 0
+    }
+    this.crashCount += 1
+    if (isTimeout) {
+      this.timeoutCrashCount += 1
     }
     this.lastCrashTime = now
 
@@ -258,6 +260,7 @@ export class SyncWorkerHealthMonitor {
         })
 
         // Ping succeeded
+        this.timeoutCrashCount = 0
         this.recordActivity()
       } catch (error) {
         if (!isCurrentWorker() || isExternalAbort(abortController.signal)) {

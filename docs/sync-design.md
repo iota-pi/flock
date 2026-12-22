@@ -385,7 +385,7 @@ Inside the worker, components call each other through plain callbacks that `Sync
 
 ## Worker health
 
-`SyncWorkerHealthMonitor` pings every 15s and treats 30s of silence as a timeout. A crashed worker restarts automatically until `MAX_CONSECUTIVE_CRASHES` (3) in a row, and an unresponsive one until `MAX_CONSECUTIVE_TIMEOUTS` (5), each count resetting after a minute without one. Then sync stops and the user is asked to refresh.
+`SyncWorkerHealthMonitor` pings every 15s and treats 30s of silence as a timeout. Two timeouts in a row mean the worker is unresponsive. A crashed worker restarts automatically until `MAX_CONSECUTIVE_CRASHES` (3) in a row, a count that resets after a minute without a crash. An unresponsive one restarts until `MAX_CONSECUTIVE_TIMEOUTS` (5), a count that resets only when a worker answers a ping, since each takes over a minute to confirm. Then sync stops and the user is asked to refresh.
 
 ## Moving onto the log
 
