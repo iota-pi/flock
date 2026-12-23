@@ -56,6 +56,13 @@ export interface SyncStateSink<TDoc extends VaultDoc = VaultDoc, TMeta extends V
    */
   onDisplaced?(): void
   /**
+   * Called when the sync worker's script has failed to load at least twice in a row while the device
+   * said it was online, and again after each later failure. The build's files are probably gone from the
+   * server, so the app should update itself. The client keeps retrying meanwhile, and doesn't limit how
+   * often it asks: an app that reloads must stop itself from doing so in a loop.
+   */
+  onWorkerLoadFailed?(): void
+  /**
    * Called when a change by the user may not have been stored, whether the worker reported it or the
    * call to the worker rejected. The app should tell the user, who may think it was saved. It's called
    * for every failed change, so the app should combine repeats.

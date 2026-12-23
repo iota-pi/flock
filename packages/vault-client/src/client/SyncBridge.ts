@@ -99,6 +99,9 @@ export class SyncBridgeService<TDoc extends VaultDoc = VaultDoc, TMeta extends V
       onFatalError: error => {
         this.sink.setFatalError(error)
       },
+      onWorkerLoadFailed: () => {
+        this.sink.onWorkerLoadFailed?.()
+      },
       getAccountId: options.getAccountId,
       onDisplaced: () => {
         this.sink.onDisplaced?.()

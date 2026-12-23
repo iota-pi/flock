@@ -1,6 +1,8 @@
 import * as Sentry from '@sentry/react'
 import { createSyncBridge, lockVaultKeys } from '@vault/client'
 import type { SyncStateSink, SyncStatus, SyncTelemetry } from '@vault/client'
+import { recoverFromWorkerLoadFailure } from '../app/brokenBuild'
+import { setClientOutdatedWarning } from './clientOutdatedWarning'
 import { MIGRATION_CHANNEL, type MigrationChannelMessage } from './detection'
 
 export interface MigrationSyncState {
@@ -55,6 +57,14 @@ const sink: SyncStateSink = {
   finishRequest: () => {},
   reset: () => setState(initialState),
   onDisplaced: () => setState({ displaced: true }),
+  // Nothing is migrating without a worker, and the migration picks up where it left off once the user
+  // logs in again. A plain reload is enough, as for `onClientOutdated` in setup.ts.
+  onWorkerLoadFailed: () => {
+    void recoverFromWorkerLoadFailure({
+      showWarning: setClientOutdatedWarning,
+      applyUpdate: () => window.location.reload(),
+    })
+  },
   beforeRetiringLegacyStores: accountId => {
     if (typeof BroadcastChannel === 'undefined') return
     // This page doesn't listen on the channel, so it can post from a channel of its own

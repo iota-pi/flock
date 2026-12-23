@@ -1,6 +1,6 @@
 import { WorkerLifecycleManager, type WorkerLifecycleCallbacks } from './WorkerLifecycleManager'
 import type { ItemId } from '@vault/shared'
-import { MAX_INIT_RETRIES } from './workerLifecycleState'
+import { INIT_RETRY_DELAYS, MAX_INIT_RETRIES } from './workerLifecycleState'
 import * as localDataCleanup from './localDataCleanup'
 import * as vaultModule from '../keys/vault'
 import * as sessionModule from '../keys/session'
@@ -105,6 +105,7 @@ describe('WorkerLifecycleManager', () => {
       onStatusChange: vi.fn(),
       onSyncWarning: vi.fn(),
       onFatalError: vi.fn(),
+      onWorkerLoadFailed: vi.fn(),
       getAccountId: vi.fn().mockReturnValue('mock-account'),
     }
 
@@ -473,7 +474,7 @@ describe('WorkerLifecycleManager', () => {
     }
 
     it.each([
-      ['error', loadFailure, 'Sync Worker Error'],
+      ['error', loadFailure, "The sync worker's script could not be loaded"],
       ['messageerror', () => new MessageEvent('messageerror'), 'Could not read a message from the sync worker'],
     ])('terminates a worker that fires %s before answering, and recovers if the next one starts', async (_, event, message) => {
       const { initPromise } = await startUnansweredWorker()
@@ -495,14 +496,22 @@ describe('WorkerLifecycleManager', () => {
       expect(callbacks.onFatalError).not.toHaveBeenCalled()
     })
 
-    it('gives up with a fatal error once every retry has failed to load', async () => {
+    /** Makes every worker from now on fire `event()` shortly after it's created, and never answer */
+    const failEveryWorker = (event: () => Event) => {
       const createWorker = callbacks.createWorker
       callbacks.createWorker = () => {
         const worker = createWorker()
-        setTimeout(() => worker.dispatchEvent(loadFailure()), 100)
+        setTimeout(() => worker.dispatchEvent(event()), 100)
         return worker
       }
       mockSyncApi.initRepo.mockImplementation(neverAnswers)
+    }
+
+    /** Lets the worker that was just created, or is due after `delay`, fail */
+    const runAttempt = (delay = 0) => vi.advanceTimersByTimeAsync(delay + 100)
+
+    it('gives up with a fatal error once every retry has failed to load', async () => {
+      failEveryWorker(loadFailure)
 
       const callers = Promise.allSettled([manager.initialize('test-account'), manager.ensureReady()])
       await vi.advanceTimersByTimeAsync(5 * 60 * 1000)
@@ -513,9 +522,54 @@ describe('WorkerLifecycleManager', () => {
       expect(callbacks.onFatalError).toHaveBeenCalledWith('Unable to start sync. Please refresh the page.')
       expect(callbacks.onStatusChange).toHaveBeenLastCalledWith('offline')
       expect(await callers).toEqual([
-        { status: 'rejected', reason: new Error('Sync Worker Error') },
+        { status: 'rejected', reason: expect.objectContaining({ name: 'WorkerLoadError', message: "The sync worker's script could not be loaded" }) },
         { status: 'rejected', reason: new Error('SyncBridge not initialized') },
       ])
+    })
+
+    it('tells the app once the script has failed to load twice in a row, and after each later failure', async () => {
+      failEveryWorker(loadFailure)
+      manager.initialize('test-account').catch(() => {})
+
+      await runAttempt()
+      expect(workers).toHaveLength(1)
+      expect(callbacks.onWorkerLoadFailed).not.toHaveBeenCalled()
+
+      await runAttempt(INIT_RETRY_DELAYS[0])
+      expect(workers).toHaveLength(2)
+      expect(callbacks.onWorkerLoadFailed).toHaveBeenCalledTimes(1)
+
+      await runAttempt(INIT_RETRY_DELAYS[1])
+      expect(callbacks.onWorkerLoadFailed).toHaveBeenCalledTimes(2)
+    })
+
+    it("doesn't count failed loads while offline", async () => {
+      const onLine = vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(false)
+      failEveryWorker(loadFailure)
+      manager.initialize('test-account').catch(() => {})
+
+      await runAttempt()
+      await runAttempt(INIT_RETRY_DELAYS[0])
+      onLine.mockReturnValue(true)
+      await runAttempt(INIT_RETRY_DELAYS[1])
+      expect(workers).toHaveLength(3)
+      expect(callbacks.onWorkerLoadFailed).not.toHaveBeenCalled()
+
+      await runAttempt(INIT_RETRY_DELAYS[2])
+      expect(callbacks.onWorkerLoadFailed).toHaveBeenCalledTimes(1)
+    })
+
+    it("doesn't take an uncaught error for a failed load", async () => {
+      failEveryWorker(() => new ErrorEvent('error', { message: 'Uncaught Error: broken' }))
+      const initPromise = manager.initialize('test-account')
+      initPromise.catch(() => {})
+
+      await vi.advanceTimersByTimeAsync(5 * 60 * 1000)
+
+      await expect(initPromise).rejects.toThrow('Uncaught Error: broken')
+      expect(workers).toHaveLength(MAX_INIT_RETRIES + 1)
+      expect(callbacks.onFatalError).toHaveBeenCalledTimes(1)
+      expect(callbacks.onWorkerLoadFailed).not.toHaveBeenCalled()
     })
 
     it('leaves an error from a worker that has started to the crash handling', async () => {

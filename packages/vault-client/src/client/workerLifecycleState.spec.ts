@@ -29,6 +29,7 @@ const halted = (accountId = 'a'): LifecyclePhase => ({ kind: 'halted', accountId
 const displaced = (accountId = 'a'): LifecyclePhase => ({ kind: 'displaced', accountId })
 
 const init = (accountId = 'a'): LifecycleEvent => ({ type: 'initialize', accountId })
+const runFailed = ({ run = LAST_RUN, loadFailed = false } = {}): LifecycleEvent => ({ type: 'runFailed', run, loadFailed })
 const NEXT_RUN = LAST_RUN + 1
 const startRun = (accountId = 'a'): LifecycleEffect => ({ type: 'startRun', run: NEXT_RUN, accountId })
 const ABORT_RUN: LifecycleEffect = { type: 'abortRun' }
@@ -40,15 +41,17 @@ interface Row {
   event: LifecycleEvent
   phase: LifecyclePhase
   initFailures?: number
+  loadFailures?: number
   effects?: LifecycleEffect[]
 }
 
-/** Each row runs one transition and checks the phase, failure count and effects */
+/** Each row runs one transition and checks the phase, failure counts and effects */
 function runTable(rows: Row[]): void {
   it.each(rows.map(row => [row.name, row] as const))('%s', (_name, row) => {
     const { state: next, effects } = transitionLifecycle(row.from, row.event)
     expect(next.phase).toEqual(row.phase)
     expect(next.initFailures).toBe(row.initFailures ?? row.from.initFailures)
+    expect(next.loadFailures).toBe(row.loadFailures ?? row.from.loadFailures)
     expect(effects).toEqual(row.effects ?? [])
     // Only starting a run takes a new run number
     const startsRun = effects.some(effect => effect.type === 'startRun')
@@ -154,7 +157,7 @@ describe('transitionLifecycle', () => {
       {
         name: 'the first failure retries after the first delay',
         from: state(starting()),
-        event: { type: 'runFailed', run: LAST_RUN },
+        event: runFailed(),
         phase: retryWaiting(),
         initFailures: 1,
         effects: [{ type: 'armTimer', delayMs: INIT_RETRY_DELAYS[0] }, { type: 'reportRetry', delayMs: INIT_RETRY_DELAYS[0] }],
@@ -162,7 +165,7 @@ describe('transitionLifecycle', () => {
       {
         name: 'later failures back off further',
         from: state(starting(), { initFailures: 2 }),
-        event: { type: 'runFailed', run: LAST_RUN },
+        event: runFailed(),
         phase: retryWaiting(),
         initFailures: 3,
         effects: [{ type: 'armTimer', delayMs: INIT_RETRY_DELAYS[2] }, { type: 'reportRetry', delayMs: INIT_RETRY_DELAYS[2] }],
@@ -170,7 +173,7 @@ describe('transitionLifecycle', () => {
       {
         name: 'gives up once the retries run out, and drops the account',
         from: state(starting(), { initFailures: MAX_INIT_RETRIES }),
-        event: { type: 'runFailed', run: LAST_RUN },
+        event: runFailed(),
         phase: idle,
         initFailures: 0,
         effects: [{ type: 'reportFatal' }],
@@ -178,8 +181,68 @@ describe('transitionLifecycle', () => {
       {
         name: 'a superseded run failing changes nothing',
         from: state(starting('b')),
-        event: { type: 'runFailed', run: LAST_RUN - 1 },
+        event: runFailed({ run: LAST_RUN - 1 }),
         phase: starting('b'),
+      },
+    ])
+  })
+
+  describe('a script that fails to load', () => {
+    const LOAD_REPORT: LifecycleEffect = { type: 'reportLoadFailed' }
+    const retry = (delayMs: number): LifecycleEffect[] => [{ type: 'armTimer', delayMs }, { type: 'reportRetry', delayMs }]
+
+    runTable([
+      {
+        name: 'the first failure is only retried',
+        from: state(starting()),
+        event: runFailed({ loadFailed: true }),
+        phase: retryWaiting(),
+        initFailures: 1,
+        loadFailures: 1,
+        effects: retry(INIT_RETRY_DELAYS[0]),
+      },
+      {
+        name: 'the second in a row is reported, and still retried',
+        from: state(starting(), { initFailures: 1, loadFailures: 1 }),
+        event: runFailed({ loadFailed: true }),
+        phase: retryWaiting(),
+        initFailures: 2,
+        loadFailures: 2,
+        effects: [...retry(INIT_RETRY_DELAYS[1]), LOAD_REPORT],
+      },
+      {
+        name: 'another kind of failure starts the count again',
+        from: state(starting(), { initFailures: 1, loadFailures: 1 }),
+        event: runFailed(),
+        phase: retryWaiting(),
+        initFailures: 2,
+        loadFailures: 0,
+        effects: retry(INIT_RETRY_DELAYS[1]),
+      },
+      {
+        name: 'the last failure is reported as well as fatal',
+        from: state(starting(), { initFailures: MAX_INIT_RETRIES, loadFailures: 1 }),
+        event: runFailed({ loadFailed: true }),
+        phase: idle,
+        initFailures: 0,
+        loadFailures: 0,
+        effects: [{ type: 'reportFatal' }, LOAD_REPORT],
+      },
+      {
+        name: 'a retry keeps the count',
+        from: state(retryWaiting(), { initFailures: 1, loadFailures: 1 }),
+        event: { type: 'timerFired' },
+        phase: starting('a', NEXT_RUN),
+        effects: [startRun()],
+      },
+      {
+        name: 'a success resets the count',
+        from: state(starting(), { initFailures: 2, loadFailures: 2 }),
+        event: { type: 'runSucceeded', run: LAST_RUN },
+        phase: ready(),
+        initFailures: 0,
+        loadFailures: 0,
+        effects: [{ type: 'ready' }],
       },
     ])
   })
