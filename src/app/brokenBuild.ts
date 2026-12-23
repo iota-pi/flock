@@ -1,6 +1,6 @@
 import { isPageInPlaceOfFile } from 'src/utils/builtAssets'
 import { createLogger } from 'src/utils/logger'
-import { handleClientOutdated } from './vault/clientOutdated'
+import { handleClientOutdated, type ClientOutdatedOptions } from './vault/clientOutdated'
 
 const log = createLogger('brokenBuild')
 
@@ -14,12 +14,6 @@ const log = createLogger('brokenBuild')
  * worker's second retry delay, so a worker that recovers by itself isn't followed by a late reload.
  */
 export const SITE_CHECK_TIMEOUT_MS = 4000
-
-export interface RecoveryOptions {
-  showWarning: (message: string) => void
-  /** Lets an installing service worker take over and reload the page */
-  applyUpdate: () => void
-}
 
 /** Whether an error says a lazily loaded script couldn't be loaded */
 export function isChunkLoadError(error: unknown): boolean {
@@ -57,7 +51,7 @@ export async function purgePagesCachedAsFiles(): Promise<number> {
  * the same build, so this clears out broken copies, then takes the newest version: the service
  * worker's update if there is one, or a reload, which now fetches the missing files from the server.
  */
-export async function recoverFromChunkLoadError(options: RecoveryOptions): Promise<void> {
+export async function recoverFromChunkLoadError(options: ClientOutdatedOptions): Promise<void> {
   try {
     const purged = await purgePagesCachedAsFiles()
     if (purged > 0) {
@@ -84,7 +78,7 @@ async function isSiteReachable(): Promise<boolean> {
  * locks the vault, and with no connection it could fetch nothing new, so if the site doesn't answer this
  * leaves it to the next failed retry.
  */
-export async function recoverFromWorkerLoadFailure(options: RecoveryOptions): Promise<void> {
+export async function recoverFromWorkerLoadFailure(options: ClientOutdatedOptions): Promise<void> {
   if (!await isSiteReachable()) {
     log.warn('The sync worker failed to load, and the site could not be reached')
     return

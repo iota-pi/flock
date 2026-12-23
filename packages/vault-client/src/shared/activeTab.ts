@@ -13,6 +13,21 @@ export function hasWebLocks(): boolean {
   return typeof navigator !== 'undefined' && typeof navigator.locks?.request === 'function'
 }
 
+/**
+ * Whether any tab, this one included, is running an engine, for whichever account. Undefined if the
+ * browser can't say.
+ */
+export async function isAnyTabActive(): Promise<boolean | undefined> {
+  if (!hasWebLocks() || typeof navigator.locks.query !== 'function') return undefined
+  try {
+    const { held = [] } = await navigator.locks.query()
+    const prefix = activeTabLockName('')
+    return held.some(lock => lock.name?.startsWith(prefix))
+  } catch {
+    return undefined
+  }
+}
+
 const ACTIVE_TAB_TAKEN = 'ActiveTabTakenError'
 
 /** Another tab took the active-tab lock before this tab's engine could, so this engine didn't start */

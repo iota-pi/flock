@@ -5,7 +5,7 @@ import { useAppStore } from '../../state/store'
 import type { Item } from '../../state/items'
 import type { AccountMetadata } from '../../state/metadata'
 import { goToMigration } from '../../migrate/detection'
-import { forceAppUpdate } from '../appUpdate'
+import { forceAppUpdate, lockThenReload } from '../appUpdate'
 import { recoverFromWorkerLoadFailure } from '../brokenBuild'
 import { lockVault } from './session'
 
@@ -58,6 +58,7 @@ export const storeSink: SyncStateSink<Item, AccountMetadata> = {
     void recoverFromWorkerLoadFailure({
       showWarning: message => useAppStore.getState().setSyncWarning(message),
       applyUpdate: forceAppUpdate,
+      reload: lockThenReload,
     })
   },
   onMutationFailed: showMutationFailure,

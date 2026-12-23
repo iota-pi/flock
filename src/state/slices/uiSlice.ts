@@ -8,6 +8,11 @@ export interface UIState {
   appUpdateReady: boolean
   /** The user chose to update later, so the prompt stays hidden (Settings still offers it) */
   appUpdateDismissed: boolean
+  /**
+   * The update can't be applied from here for now, as this window is locked or displaced and another
+   * one is active, which taking the update would interrupt (see src/app/appUpdate.ts)
+   */
+  appUpdateHeld: boolean
   darkMode: boolean | null
   /**
    * Whether the delete account dialog is open. It lives in the store, and the dialog in App, because
@@ -23,16 +28,28 @@ type SetUiPayload = Partial<UIState>
 
 export interface UiSlice extends UIState {
   setAppUpdateReady: (ready: boolean) => void
+  setAppUpdateHeld: (held: boolean) => void
   dismissAppUpdate: () => void
   setUi: (payload: SetUiPayload) => void
   startRequest: () => void
   finishRequest: (error?: string) => void
 }
 
+/** Whether a new version is ready and can be applied from this window */
+export function isAppUpdateAvailable(state: UIState): boolean {
+  return state.appUpdateReady && !state.appUpdateHeld
+}
+
+/** Whether to prompt for the update, which stops once the user has put it off */
+export function isAppUpdatePromptOpen(state: UIState): boolean {
+  return isAppUpdateAvailable(state) && !state.appUpdateDismissed
+}
+
 const initialUiState: UIState = {
   activeRequests: 0,
   appUpdateReady: false,
   appUpdateDismissed: false,
+  appUpdateHeld: false,
   darkMode: null,
   deleteAccountOpen: false,
   filters: DEFAULT_FILTER_CRITERIA,
@@ -49,6 +66,7 @@ export const createUiSlice: StateCreator<
   ...initialUiState,
   // A newer version prompts again, even if the user put off the last one
   setAppUpdateReady: ready => set({ appUpdateReady: ready, appUpdateDismissed: false }),
+  setAppUpdateHeld: held => set({ appUpdateHeld: held }),
   dismissAppUpdate: () => set({ appUpdateDismissed: true }),
   setUi: payload => {
     set(() => ({ ...payload }))

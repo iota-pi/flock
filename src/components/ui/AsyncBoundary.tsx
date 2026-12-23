@@ -5,7 +5,7 @@ import Box from '@mui/material/Box'
 import Button from '@mui/material/Button'
 import CircularProgress from '@mui/material/CircularProgress'
 import { createLogger } from 'src/utils/logger'
-import { forceAppUpdate } from 'src/app/appUpdate'
+import { forceAppUpdate, lockThenReload } from 'src/app/appUpdate'
 import { isChunkLoadError, recoverFromChunkLoadError } from 'src/app/brokenBuild'
 
 const log = createLogger('AsyncBoundary')
@@ -84,7 +84,7 @@ class AsyncErrorBoundary extends Component<AsyncErrorBoundaryProps, AsyncErrorBo
     log.error('render failed', error, errorInfo)
     if (isChunkLoadError(error)) {
       // The fallback already tells the user to reload, so there's no other warning to show
-      void recoverFromChunkLoadError({ showWarning: () => {}, applyUpdate: forceAppUpdate })
+      void recoverFromChunkLoadError({ showWarning: () => {}, applyUpdate: forceAppUpdate, reload: lockThenReload })
       return
     }
 

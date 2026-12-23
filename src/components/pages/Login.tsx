@@ -16,6 +16,7 @@ import { useAppStore } from 'src/state/store'
 import {
   checkForAppUpdate,
   forceAppUpdate,
+  lockThenReload,
   setLoginPageIdle,
   whenNotApplyingAppUpdate,
   whenUpdateCheckSettled,
@@ -304,7 +305,7 @@ function LoginPage() {
         if (isChunkLoadError(error)) {
           log.warn('Part of the app failed to load; updating', error)
           failLogin(APP_RELOADING)
-          void recoverFromChunkLoadError({ showWarning: failLogin, applyUpdate: forceAppUpdate })
+          void recoverFromChunkLoadError({ showWarning: failLogin, applyUpdate: forceAppUpdate, reload: lockThenReload })
           return
         }
         log.error('Error during vault initialization:', error)
@@ -333,7 +334,7 @@ function LoginPage() {
         setShowPasswordForm(true)
         if (isChunkLoadError(err)) {
           setError(APP_RELOADING)
-          void recoverFromChunkLoadError({ showWarning: setError, applyUpdate: forceAppUpdate })
+          void recoverFromChunkLoadError({ showWarning: setError, applyUpdate: forceAppUpdate, reload: lockThenReload })
         } else if (err instanceof StaleBiometricKeyError) {
           setError(
             `Your password or account security changed on another device, so ${biometricLabel} unlock was turned off. `

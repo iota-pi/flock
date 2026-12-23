@@ -47,6 +47,7 @@ export { configureVaultEndpoint, createVaultLinks, initVaultTrpcClient } from '.
 
 export { createSyncBridge, type SyncBridgeOptions, type SyncBridgeService } from './client/SyncBridge'
 export type { SyncStateSink, SyncTelemetry } from './client/host'
+export { isAnyTabActive } from './shared/activeTab'
 export type {
   DataVersionStatus,
   MigrationRequiredReason,
