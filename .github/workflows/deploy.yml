@@ -23,9 +23,18 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/setup
 
+      # Must not depend on the commit, only on the client's code: users get an update whenever the
+      # built files change (src/site/appVersionPlugin.ts)
       - run: yarn vite build
-        env:
-          VITE_RELEASE: ${{ github.sha }}
+
+      - name: Record which commit this version of the app came from
+        run: |
+          version="$(sed -n 's/.*<meta name="app-version" content="\([0-9a-f]\{12\}\)".*/\1/p' dist/app/index.html)"
+          if [ -z "$version" ]; then
+            echo "::error::The build has no app version"
+            exit 1
+          fi
+          echo "App version $version, built from $GITHUB_SHA" | tee -a "$GITHUB_STEP_SUMMARY"
 
       # Needs no credentials. It changes the JS, which has to match the maps sent to Sentry.
       - run: yarn sentry sourcemap inject dist/app

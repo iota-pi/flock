@@ -1,6 +1,7 @@
 import * as Sentry from '@sentry/react'
 import { CLIENT_OUTDATED_MESSAGE } from '@vault/shared'
 import env from '../env'
+import { getAppRelease } from './appVersion'
 import { scrubBreadcrumb, scrubEvent } from '../utils/telemetryScrub'
 
 export const NETWORK_ERROR_MATCHERS: Array<string | RegExp> = [
@@ -74,7 +75,7 @@ export function getAppSentryConfig({ app }: AppSentryOptions): SentryInitOptions
   return {
     dsn: env.SENTRY_DSN,
     environment: env.ENVIRONMENT,
-    release: import.meta.env.VITE_RELEASE || undefined,
+    release: getAppRelease(),
     tracesSampleRate: 0.0,
     ignoreErrors: [...NETWORK_ERROR_MATCHERS, CLIENT_OUTDATED_MESSAGE],
     initialScope: { tags: { app } },

@@ -1,7 +1,10 @@
-import { renderHook, waitFor } from '@testing-library/react'
+import { act, renderHook, waitFor } from '@testing-library/react'
 import { ZxcvbnFactory } from '@zxcvbn-ts/core'
 import type { ZxcvbnResult } from '@zxcvbn-ts/core'
 import type { MockInstance } from 'vitest'
+import { forceAppUpdate } from 'src/app/appUpdate'
+import * as brokenBuild from 'src/app/brokenBuild'
+import * as passwordEstimator from 'src/utils/passwordEstimator'
 import { usePasswordStrength } from './usePasswordStrength'
 
 describe('usePasswordStrength', () => {
@@ -22,11 +25,14 @@ describe('usePasswordStrength', () => {
 
   it('returns default state initially', () => {
     const { result } = renderHook(() => usePasswordStrength(''))
-    expect(result.current as any).toEqual({
+    expect(result.current).toMatchObject({
       score: 0,
       error: '',
       feedback: { warning: '', suggestions: [] },
       scoredPassword: '',
+      accepted: false,
+      pending: false,
+      failure: null,
     })
   })
 
@@ -116,5 +122,99 @@ describe('usePasswordStrength', () => {
     // Both passwords were scored by the same estimator
     expect(check).toHaveBeenCalledTimes(4)
     expect(new Set(check.mock.contexts).size).toBe(1)
+  })
+
+  it('accepts a password only once that password has been scored', async () => {
+    const { result, rerender } = renderHook(({ pw }) => usePasswordStrength(pw), {
+      initialProps: { pw: 'passwordOne' },
+    })
+    expect(result.current).toMatchObject({ accepted: false, pending: true, failure: null, error: '' })
+    await waitFor(() => expect(result.current.accepted).toBe(true))
+    expect(result.current.pending).toBe(false)
+
+    rerender({ pw: 'passwordTwo' })
+    expect(result.current).toMatchObject({ accepted: false, pending: true })
+    await waitFor(() => expect(result.current.accepted).toBe(true))
+  })
+
+  describe('when the dictionaries cannot be loaded', () => {
+    let load: MockInstance<typeof passwordEstimator.getPasswordEstimator>
+    let recover: MockInstance<typeof brokenBuild.recoverFromChunkLoadError>
+    let onLine: MockInstance<() => boolean>
+
+    beforeEach(() => {
+      vi.spyOn(console, 'warn').mockImplementation(() => {})
+      onLine = vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(true)
+      load = vi.spyOn(passwordEstimator, 'getPasswordEstimator')
+        .mockRejectedValue(new TypeError('Failed to fetch dynamically imported module'))
+      recover = vi.spyOn(brokenBuild, 'recoverFromChunkLoadError').mockResolvedValue()
+    })
+
+    afterEach(() => {
+      vi.unstubAllGlobals()
+    })
+
+    async function renderFailed(password = 'passwordOne') {
+      const view = renderHook(({ pw }) => usePasswordStrength(pw), { initialProps: { pw: password } })
+      await waitFor(() => expect(view.result.current.failure).not.toBeNull())
+      return view
+    }
+
+    it('reports the failure and never accepts the password', async () => {
+      const { result, rerender } = await renderFailed()
+      expect(result.current).toMatchObject({ accepted: false, pending: false, failure: 'failed' })
+
+      rerender({ pw: 'passwordTwo' })
+      expect(result.current).toMatchObject({ accepted: false, failure: 'failed' })
+      expect(load).toHaveBeenCalledTimes(1)
+      expect(recover).not.toHaveBeenCalled()
+    })
+
+    it('scores the password after a retry that works', async () => {
+      const { result } = await renderFailed()
+      load.mockRestore()
+
+      await act(() => result.current.retry())
+      await waitFor(() => expect(result.current.accepted).toBe(true))
+      expect(result.current.failure).toBeNull()
+    })
+
+    it('asks for a reload after a retry that fails, and only reloads when told to', async () => {
+      const { result } = await renderFailed()
+      await act(() => result.current.retry())
+      expect(result.current).toMatchObject({ accepted: false, failure: 'needsReload' })
+      expect(recover).not.toHaveBeenCalled()
+
+      await act(() => result.current.reload())
+      expect(recover).toHaveBeenCalledExactlyOnceWith({ showWarning: expect.any(Function), applyUpdate: forceAppUpdate })
+    })
+
+    it('reloads anyway if the recovery only warns', async () => {
+      const reload = vi.fn()
+      vi.stubGlobal('location', { ...window.location, reload })
+      recover.mockImplementation(async ({ showWarning }) => showWarning('Out of date'))
+
+      const { result } = await renderFailed()
+      await act(() => result.current.reload())
+      expect(reload).toHaveBeenCalledTimes(1)
+    })
+
+    it('never asks for a reload, or does one, while offline', async () => {
+      onLine.mockReturnValue(false)
+      const { result } = await renderFailed()
+      expect(result.current.failure).toBe('offline')
+
+      await act(() => result.current.retry())
+      expect(result.current.failure).toBe('offline')
+
+      onLine.mockReturnValue(true)
+      await act(() => result.current.retry())
+      expect(result.current.failure).toBe('needsReload')
+
+      onLine.mockReturnValue(false)
+      await act(() => result.current.reload())
+      expect(result.current.failure).toBe('offline')
+      expect(recover).not.toHaveBeenCalled()
+    })
   })
 })
