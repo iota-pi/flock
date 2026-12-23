@@ -1,4 +1,6 @@
 /// <reference lib="webworker" />
+// Stops Zod trying `new Function`, which the CSP forbids
+import '../zodConfig'
 import env from '../../env'
 import { exposeSyncWorker } from '@vault/client/worker'
 import { FLOCK_STORAGE_NAMES } from './storageNames'

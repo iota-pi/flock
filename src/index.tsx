@@ -2,6 +2,8 @@
 // import { StrictMode } from 'react'
 // Registers the Trusted Types policy before any module reaches a sink
 import './app/trustedTypes'
+// Stops Zod trying `new Function`, which the CSP forbids
+import './app/zodConfig'
 // Configures the vault before any other module can use it
 import './app/vault/setup'
 import './fonts'
