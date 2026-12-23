@@ -1,6 +1,7 @@
 import { IDBFactory, IDBKeyRange as FakeIDBKeyRange } from 'fake-indexeddb'
 import type { StorageKey } from '@automerge/automerge-repo/slim'
 import { deleteDatabase } from '../utils/deleteDatabase'
+import { closeUnexpectedly, collectConnections, listDatabaseNames } from './__test__/closedDatabase'
 import { VaultIndexedDBStorageAdapter, type RecordCodec } from './VaultIndexedDBStorageAdapter'
 
 const delay = (ms = 5) => new Promise(resolve => setTimeout(resolve, ms))
@@ -173,5 +174,70 @@ describe('VaultIndexedDBStorageAdapter with fake-indexeddb', () => {
     const last = await adapter.loadPage(second[1].key, 2)
     expect(last.map(chunk => chunk.key)).toEqual([['e', 'snapshot']])
     expect(await adapter.loadPage(last[0].key, 2)).toEqual([])
+  })
+
+  describe('when the connection closes unexpectedly', () => {
+    const NAME = 'closed-db'
+    const KEY = ['doc', 'snapshot']
+    let adapter: VaultIndexedDBStorageAdapter
+    let connections: IDBDatabase[]
+
+    beforeEach(async () => {
+      connections = await collectConnections(async () => {
+        adapter = create(NAME, { version: 1, extraStores: ['meta'] })
+        await adapter.putMeta('dsk', 'wrapped')
+        await adapter.save(KEY, new Uint8Array([1]))
+      })
+    })
+
+    it('reopens a database that is still there', async () => {
+      closeUnexpectedly(connections)
+
+      expect(await adapter.load(KEY)).toEqual(new Uint8Array([1]))
+      await adapter.save(KEY, new Uint8Array([2]))
+      expect(await adapter.load(KEY)).toEqual(new Uint8Array([2]))
+      expect(await adapter.getMeta('dsk')).toBe('wrapped')
+    })
+
+    it.each([
+      ['its close event fired', () => closeUnexpectedly(connections)],
+      // An ordinary close fires no event, so the next transaction finds the connection closed
+      ['no close event fired', () => connections.forEach(connection => connection.close())],
+    ])('rejects for good if the database is gone after %s, leaving no new one', async (_, closeConnections) => {
+      closeConnections()
+      await deleteDatabase(NAME)
+
+      const results = await Promise.allSettled([adapter.save(KEY, new Uint8Array([2])), adapter.load(KEY)])
+      for (const result of results) {
+        expect(result).toMatchObject({
+          status: 'rejected',
+          reason: { name: 'Error', message: expect.stringContaining('deleted') },
+        })
+      }
+      await expect(adapter.has([])).rejects.toThrow('deleted')
+      expect(await listDatabaseNames()).not.toContain(NAME)
+
+      // The next session's new database isn't this one's to use
+      const next = create(NAME, { version: 1, extraStores: ['meta'] })
+      await next.save(KEY, new Uint8Array([3]))
+      await expect(adapter.load(KEY)).rejects.toThrow('deleted')
+      expect(await next.load(KEY)).toEqual(new Uint8Array([3]))
+    })
+
+    it('still closes for good for another tab after reopening', async () => {
+      closeUnexpectedly(connections)
+      await adapter.load(KEY)
+      await deleteDatabase(NAME)
+
+      await expect(adapter.load(KEY)).rejects.toThrow('another tab')
+      expect(await listDatabaseNames()).not.toContain(NAME)
+    })
+
+    it('stays closed if it was closed first', async () => {
+      await adapter.close()
+      closeUnexpectedly(connections)
+
+      await expect(adapter.load(KEY)).rejects.toThrow('Database is closed')
+    })
   })
 })

@@ -60,6 +60,7 @@ describe('createAccountStore', () => {
       expect(createdConfigs[0]).toEqual({
         name: 'test-vault-manual-recovery-acc-1',
         storeName: 'manual-recovery-items',
+        failIfDeleted: true,
       })
     })
 
@@ -80,10 +81,12 @@ describe('createAccountStore', () => {
       expect(createdConfigs[0]).toEqual({
         name: 'test-vault-manual-recovery-acc-1',
         storeName: 'manual-recovery-items',
+        failIfDeleted: true,
       })
       expect(createdConfigs[1]).toEqual({
         name: 'test-vault-manual-recovery-acc-1',
         storeName: 'other-store',
+        failIfDeleted: true,
       })
     })
 
@@ -99,6 +102,7 @@ describe('createAccountStore', () => {
 
   describe('clearAccountStore', () => {
     it('clears data in the account store', async () => {
+      mockLocalForage()
       const store = createAccountStore('manual-recovery-items', 'acc-1') as unknown as MockLocalforage
       await store.setItem('entry-1', { data: 'test' })
       expect(store.data.size).toBe(1)

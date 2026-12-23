@@ -4873,7 +4873,7 @@ __metadata:
     fast-check: "npm:^4.11.0"
     fast-deep-equal: "npm:^3.1.3"
     hash-wasm: "npm:^4.13.0"
-    localforage: "npm:^1.10.0"
+    localforage: "patch:localforage@npm%3A1.10.0#~/.yarn/patches/localforage-npm-1.10.0-cf9ea9a436.patch"
     lodash-es: "npm:^4.17.23"
     typescript: "npm:^6.0.3"
     vite: "npm:8.4.2"
@@ -7475,7 +7475,7 @@ __metadata:
     happy-dom: "npm:^21.0.4"
     js-file-download: "npm:^0.4.12"
     knip: "npm:^6.55.0"
-    localforage: "npm:^1.10.0"
+    localforage: "patch:localforage@npm%3A1.10.0#~/.yarn/patches/localforage-npm-1.10.0-cf9ea9a436.patch"
     lodash-es: "npm:^4.17.23"
     match-sorter: "npm:^8.3.2"
     mui2-file-dropzone: "npm:^7.1.1"
@@ -8936,12 +8936,21 @@ __metadata:
   languageName: node
   linkType: hard
 
-"localforage@npm:^1.10.0":
+"localforage@npm:1.10.0":
   version: 1.10.0
   resolution: "localforage@npm:1.10.0"
   dependencies:
     lie: "npm:3.1.1"
   checksum: 10c0/00f19f1f97002e6721587ed5017f502d58faf80dae567d5065d4d1ee0caf0762f40d2e2dba7f0ef7d3f14ee6203242daae9ecad97359bfc10ecff36df11d85a3
+  languageName: node
+  linkType: hard
+
+"localforage@patch:localforage@npm%3A1.10.0#~/.yarn/patches/localforage-npm-1.10.0-cf9ea9a436.patch":
+  version: 1.10.0
+  resolution: "localforage@patch:localforage@npm%3A1.10.0#~/.yarn/patches/localforage-npm-1.10.0-cf9ea9a436.patch::version=1.10.0&hash=466710"
+  dependencies:
+    lie: "npm:3.1.1"
+  checksum: 10c0/afda76c1584dc462fd5187ae39f461664470edfc475c5077c6cfbfd35ff5a4f1c79f4fba80bc5280cf6551d4cd7eb1989facd7dc874eda3efe276df4acf941d5
   languageName: node
   linkType: hard
 

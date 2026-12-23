@@ -1,7 +1,7 @@
 import { runStorageOperation } from '../utils/storageManager'
 import { KeyedAsyncMutex } from '../utils/AsyncMutex'
 import { type ItemId, MAX_ITEM_SIZE_KB } from '@vault/shared'
-import { createAccountStore } from './createAccountStore'
+import { clearAccountStore, createAccountStore } from './createAccountStore'
 
 const STORE_NAME = 'manual-recovery-items'
 
@@ -311,7 +311,5 @@ export async function removeManualRecoveryEntryByItemId(accountId: string, itemI
 }
 
 export async function clearManualRecoveryEntries(accountId: string): Promise<void> {
-  if (!accountId) return
-  const storage = getManualRecoveryStorage(accountId)
-  await runStorageOperation(() => storage.clear())
+  await clearAccountStore(STORE_NAME, accountId)
 }
