@@ -123,6 +123,8 @@ Nothing reports back how the item's own fetch went, so `replaceFromServer` works
 - **The item is in storage.** This alone proves little: the log may have restored the item though its snapshot failed to download, and an earlier try may have left a copy. A fetch that fails for one item doesn't fail the poll.
 - **The server's snapshot has merged, or the server has none.** Before the copy is removed, the item's base version is reset and it's marked as awaiting the server's snapshot. The mark goes only once a snapshot merges or the manifest these polls fetch lacks the item. In the latter case the log's rows are all the server has, and restoring them is a complete replacement.
 
+If any fails but the device has a readable copy all the same, such as one the log restored, the recovery entry's detail becomes `serverCopyUnavailable`, and Flock's recovery dialog then offers "Overwrite with local cache" too, after a warning that the copy may be incomplete. The offer rests on that code alone, never on the `localDecryption` kind. If the restored copy later fails to decrypt, the report puts `decryptionFailed` back, which withdraws the offer.
+
 Other items failing to sync changes none of these. The reset and the mark are stored, so if the snapshot couldn't be fetched, later manifest syncs try again, after a restart too. One that failed to decrypt waits for a newer version, as any quarantined item does. Otherwise the old base version would say the device has a snapshot whose changes went with the copy. `restoreMissing` does the same for the same reason.
 
 ### Poll result contract
