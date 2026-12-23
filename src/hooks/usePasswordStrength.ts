@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react'
 import type { ZxcvbnResult } from '@zxcvbn-ts/core'
+import { forceAppUpdate } from 'src/app/appUpdate'
 import { recoverFromChunkLoadError } from 'src/app/brokenBuild'
 import { createLogger } from 'src/utils/logger'
 import { getPasswordEstimator } from 'src/utils/passwordEstimator'
@@ -14,8 +15,8 @@ const MIN_PASSWORD_STRENGTH = 3
  * Why passwords can't be scored:
  * - `offline`: the dictionaries couldn't be fetched, and the device is offline
  * - `failed`: they couldn't be fetched, and trying again may work
- * - `needsReload`: trying again failed too. Chromium remembers a failed import until the page reloads,
- *   and a build that's no longer deployed needs the new version.
+ * - `needsReload`: trying again failed too. A build that's no longer deployed needs the new version, and
+ *   some browsers may remember a failed import until the page reloads (Chromium 156 fetches it again).
  */
 export type PasswordCheckFailure = 'offline' | 'failed' | 'needsReload'
 
@@ -116,7 +117,10 @@ export function usePasswordStrength(password: string): PasswordStrength {
     }
     // If it has already reloaded in the last few minutes, the recovery only warns, to avoid a reload
     // loop. The user asking again isn't a loop, so reload anyway.
-    await recoverFromChunkLoadError(() => window.location.reload())
+    await recoverFromChunkLoadError({
+      showWarning: () => window.location.reload(),
+      applyUpdate: forceAppUpdate,
+    })
   }, [])
 
   return {

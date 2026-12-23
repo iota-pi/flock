@@ -2,6 +2,7 @@ import { act, renderHook, waitFor } from '@testing-library/react'
 import { ZxcvbnFactory } from '@zxcvbn-ts/core'
 import type { ZxcvbnResult } from '@zxcvbn-ts/core'
 import type { MockInstance } from 'vitest'
+import { forceAppUpdate } from 'src/app/appUpdate'
 import * as brokenBuild from 'src/app/brokenBuild'
 import * as passwordEstimator from 'src/utils/passwordEstimator'
 import { usePasswordStrength } from './usePasswordStrength'
@@ -185,13 +186,13 @@ describe('usePasswordStrength', () => {
       expect(recover).not.toHaveBeenCalled()
 
       await act(() => result.current.reload())
-      expect(recover).toHaveBeenCalledTimes(1)
+      expect(recover).toHaveBeenCalledExactlyOnceWith({ showWarning: expect.any(Function), applyUpdate: forceAppUpdate })
     })
 
     it('reloads anyway if the recovery only warns', async () => {
       const reload = vi.fn()
       vi.stubGlobal('location', { ...window.location, reload })
-      recover.mockImplementation(async showWarning => showWarning('Out of date'))
+      recover.mockImplementation(async ({ showWarning }) => showWarning('Out of date'))
 
       const { result } = await renderFailed()
       await act(() => result.current.reload())
