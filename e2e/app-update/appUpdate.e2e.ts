@@ -3,8 +3,8 @@
  * worker, to check what src/app/appUpdate.ts decides. Its unit tests use fake service workers.
  *
  * This doesn't use Cypress, which shows the app in a frame inside its own page on the same origin. The
- * service worker counts both (and the spec's frame) as Flock windows, and the app only updates itself
- * when it's the only one.
+ * service worker counts Cypress's page and frames as Flock windows too, and since they never say they have
+ * nothing to lose (src/app/idleWindows.ts), the app would never update itself.
  */
 import { chromium, type Browser, type BrowserContext } from 'playwright-core'
 import { openInstalledApp, type AppWindow } from './appWindow'
