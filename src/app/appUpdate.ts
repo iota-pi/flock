@@ -2,6 +2,14 @@ import type { RegisterSWOptions } from 'vite-plugin-pwa/types'
 import { isAnyTabActive } from '@vault/client'
 import { useAppStore } from '../state/store'
 import { canQueryLocks, countIdleWindows, setWindowIdle } from './idleWindows'
+import {
+  handleInstallFailure,
+  handleInstallSuccess,
+  handlePrecacheFailureMessage,
+  handleRegistrationFailure,
+  reportTakeoverStalled,
+  resetUpdateFailures,
+} from './updateFailures'
 import { createLogger } from 'src/utils/logger'
 
 const log = createLogger('appUpdate')
@@ -46,6 +54,8 @@ export type AppUpdateOptions = {
  * waiting. So at startup, and when the vault locks, the page also looks for a new version itself and
  * waits (briefly) for it to install, and the login page holds its biometric prompt until then, so one
  * launch (or lock) is enough to update.
+ *
+ * Registrations, installs and takeovers that fail are reported to Sentry (updateFailures.ts).
  */
 
 export const UPDATE_CHECK_INTERVAL_MS = 30 * 60_000
@@ -189,7 +199,12 @@ function waitForTakeover(worker: ServiceWorker | null): void {
     if (worker.state === 'activated') lockThenReload()
   }, { signal: stopController.signal })
   clearTimeout(takeoverTimer)
-  takeoverTimer = setTimeout(() => handleTakeoverStalled(worker), TAKEOVER_TIMEOUT_MS)
+  const startedAt = Date.now()
+  takeoverTimer = setTimeout(() => {
+    // A timer that fires very late means the device slept or froze the page, not that the version is stuck
+    if (Date.now() - startedAt < TAKEOVER_TIMEOUT_MS * 2) reportTakeoverStalled(worker)
+    handleTakeoverStalled(worker)
+  }, TAKEOVER_TIMEOUT_MS)
 }
 
 /**
@@ -251,14 +266,20 @@ function reportNewVersion(worker: ServiceWorker | null | undefined): void {
   void applyWaitingUpdateIfUntouched().catch(error => log.error('Failed to apply the new version', error))
 }
 
-/** Reports every version that installs from now on, and any that is already installed or installing */
+/** Offers every version that installs from now on, and any that is already installed or installing */
 function watchRegistration(swRegistration: ServiceWorkerRegistration): void {
   const { signal } = stopController
   // The first version ever installed isn't an update
   const isUpdate = (worker: ServiceWorker) => Boolean(swRegistration.active) && swRegistration.active !== worker
   const watchInstall = (worker: ServiceWorker | null) => {
+    let wasInstalling = worker?.state === 'installing'
     worker?.addEventListener('statechange', () => {
-      if (worker.state === 'installed' && isUpdate(worker)) reportNewVersion(worker)
+      if (worker.state === 'installed') {
+        handleInstallSuccess()
+        if (isUpdate(worker)) reportNewVersion(worker)
+      }
+      if (worker.state === 'redundant' && wasInstalling) handleInstallFailure(worker, swRegistration)
+      wasInstalling = false
     }, { signal })
   }
   swRegistration.addEventListener('updatefound', () => watchInstall(swRegistration.installing), { signal })
@@ -413,7 +434,10 @@ export function registerAppUpdates(registerSW: RegisterSW, options: AppUpdateOpt
   lastUpdateCheck = Date.now()
   const startedIn = generation
   const container = getContainer()
-  if (container) watchController(container)
+  if (container) {
+    watchController(container)
+    container.addEventListener('message', handlePrecacheFailureMessage, { signal: stopController.signal })
+  }
   updateServiceWorker = registerSW({
     onNeedRefresh() {
       if (startedIn === generation) reportNewVersion(registration?.waiting)
@@ -429,6 +453,9 @@ export function registerAppUpdates(registerSW: RegisterSW, options: AppUpdateOpt
       if (startedIn !== generation) return
       registration = swRegistration
       if (swRegistration) watchRegistration(swRegistration)
+    },
+    onRegisterError(error) {
+      if (startedIn === generation) handleRegistrationFailure(error)
     },
   })
 
@@ -468,6 +495,7 @@ export function registerAppUpdates(registerSW: RegisterSW, options: AppUpdateOpt
     generation += 1
     stopController.abort()
     stopController = new AbortController()
+    resetUpdateFailures()
     clearTimeout(takeoverTimer)
     updateServiceWorker = null
     registration = undefined
