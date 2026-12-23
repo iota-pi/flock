@@ -31,6 +31,14 @@ import {
 
 const log = createLogger('WorkerLifecycleManager')
 
+/** The worker never ran, because its script (or one that imports) couldn't be loaded */
+class WorkerLoadError extends Error {
+  constructor() {
+    super("The sync worker's script could not be loaded")
+    this.name = 'WorkerLoadError'
+  }
+}
+
 /** A running sync worker with its Comlink API and the event and ping channels to it */
 class WorkerSession {
   readonly api: Comlink.Remote<SyncApi>
@@ -87,6 +95,8 @@ export interface WorkerLifecycleCallbacks {
   onStatusChange: (status: SyncStatus) => void
   onSyncWarning?: (message: string | null) => void
   onFatalError?: (message: string) => void
+  /** The worker's script keeps failing to load while online (see `SyncStateSink.onWorkerLoadFailed`) */
+  onWorkerLoadFailed?: () => void
   getAccountId?: () => string | null
 }
 
@@ -264,6 +274,9 @@ export class WorkerLifecycleManager {
         this.callbacks.onFatalError?.('Unable to start sync. Please refresh the page.')
         this.callbacks.onStatusChange('offline')
         break
+      case 'reportLoadFailed':
+        this.callbacks.onWorkerLoadFailed?.()
+        break
       case 'reportOffline':
         this.callbacks.onStatusChange('offline')
         break
@@ -301,7 +314,7 @@ export class WorkerLifecycleManager {
     } catch (error) {
       if (!isCurrent()) return
       log.error('Failed to initialize SyncBridge:', error)
-      this.dispatch({ type: 'runFailed', run: id })
+      this.dispatch({ type: 'runFailed', run: id, loadFailed: false })
       throw error
     }
 
@@ -329,7 +342,7 @@ export class WorkerLifecycleManager {
         return
       } catch (error) {
         if (!isCurrent()) {
-          log.warn('Initialization aborted due to account change or concurrent shutdown')
+          log.debug('Initialization aborted due to account change or concurrent shutdown')
           return
         }
         if (session) {
@@ -345,7 +358,11 @@ export class WorkerLifecycleManager {
           return
         }
         log.error('Failed to initialize SyncBridge:', error)
-        this.dispatch({ type: 'runFailed', run: id })
+        this.dispatch({
+          type: 'runFailed',
+          run: id,
+          loadFailed: error instanceof WorkerLoadError && getOnlineState(),
+        })
         throw error
       }
     }
@@ -505,8 +522,9 @@ export class WorkerLifecycleManager {
 }
 
 function toWorkerError(event: ErrorEvent): Error {
-  // A script that couldn't be loaded fires a plain event, with no error or message
-  return event.error || new Error(event.message || 'Sync Worker Error')
+  if (event.error) return event.error
+  // Only a script that couldn't be loaded fires a plain event. An uncaught error always has a message.
+  return event.message ? new Error(event.message) : new WorkerLoadError()
 }
 
 /**

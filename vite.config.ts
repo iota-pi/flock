@@ -66,6 +66,11 @@ const config: UserConfig = {
   ],
   resolve: {
     tsconfigPaths: true,
+    alias: [
+      // automerge-repo's codec tries `new Function` as it loads, which the CSP forbids, so every sync
+      // worker would log and report a violation. This is the same code without it.
+      { find: /^cbor-x$/, replacement: 'cbor-x/index-no-eval' },
+    ],
   },
   server: {
     port: 3000,
@@ -88,6 +93,10 @@ const config: UserConfig = {
       },
       output: {
         manualChunks(id) {
+          // Has to run before any chunk with schemas, so it goes with Zod
+          if (id.includes('/src/app/zodConfig')) {
+            return 'vendor-utils'
+          }
           if (id.includes('node_modules')) {
             if (id.match(/react\/|react-dom\//)) {
               return 'vendor-react'

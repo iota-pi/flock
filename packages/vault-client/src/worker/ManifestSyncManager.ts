@@ -472,7 +472,7 @@ export class ManifestSyncManager {
         doc: this.deps.docStore.readLoadedDoc(itemId),
         isPullConfirmed: confirmed.has(itemId),
       })))
-      log.info(`Skipped fetching ${covered.length} snapshots this device already has`)
+      log.debug(`Skipped fetching ${covered.length} snapshots this device already has`)
     }
 
     // The rest have no newer snapshot to record
