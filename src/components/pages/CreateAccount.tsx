@@ -25,6 +25,7 @@ import { createVaultAccount } from '@vault/client'
 import { isRateLimitedError } from '@vault/shared'
 import { createLogger } from 'src/utils/logger'
 import { usePasswordStrength } from 'src/hooks/usePasswordStrength'
+import PasswordCheckStatus from '../PasswordCheckStatus'
 import PasswordMeter from '../PasswordMeter'
 import AccountCreatedDialog from '../dialogs/AccountCreatedDialog'
 import { useAppStore } from 'src/state/store'
@@ -93,7 +94,8 @@ function CreateAccountPage() {
   })
 
   const password = useWatch({ control, name: 'password' }) || ''
-  const { score: passwordScore, error: passwordError } = usePasswordStrength(password)
+  const passwordStrength = usePasswordStrength(password)
+  const { score: passwordScore, error: passwordError, accepted: passwordAccepted } = passwordStrength
 
   const handleClickHome = useCallback(
     () => navigate(ROUTES.welcome.path),
@@ -107,6 +109,7 @@ function CreateAccountPage() {
 
   const handleClickCreate = useCallback(
     async () => {
+      if (!passwordAccepted) return
       setWaiting(true)
       try {
         const account = await createVaultAccount(password)
@@ -127,7 +130,7 @@ function CreateAccountPage() {
       }
       setWaiting(false)
     },
-    [password, updateAuth],
+    [password, passwordAccepted, updateAuth],
   )
 
   const handleCloseCreatedAccountDialog = useCallback(
@@ -147,8 +150,6 @@ function CreateAccountPage() {
     (event: MouseEvent<HTMLButtonElement>) => event.stopPropagation(),
     [],
   )
-
-  const validPassword = !!password && !passwordError
 
   return (
     <Root>
@@ -236,6 +237,7 @@ function CreateAccountPage() {
             />
 
             <PasswordMeter score={passwordScore} />
+            <PasswordCheckStatus strength={passwordStrength} />
 
             <Collapse in={!!passwordError}>
               <Typography color="error">
@@ -247,7 +249,7 @@ function CreateAccountPage() {
             <Button
               color="primary"
               data-cy="create-account"
-              disabled={!validPassword || waiting}
+              disabled={!passwordAccepted || waiting}
               fullWidth
               onClick={handleClickCreate}
               size="large"
