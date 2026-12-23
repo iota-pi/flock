@@ -7,6 +7,7 @@ import { getAutomergeDBName } from '../shared/localDatabaseNames'
 import { clearSyncLogStorage, getSyncLogDatabaseName, SYNC_LOG_STORES } from '../shared/syncLogStorage'
 import { clearSyncMetadataStorage } from '../shared/syncMetadataStorage'
 import { deleteDatabase } from '../utils/deleteDatabase'
+import { MAX_CONSECUTIVE_SNAPSHOT_FAILURES } from './SnapshotPusher'
 import { SyncLogDatabase } from './stores/SyncLogDatabase'
 import { FakeVaultServer } from './__test__/FakeVaultServer'
 import { toDocumentIdFromItemId } from './utils/automerge'
@@ -1222,6 +1223,43 @@ describe('sync log', () => {
       expect((await a.read(itemId))?.title).toBe('second')
       await a.restart()
       expect((await a.read(itemId))?.title).toBe('second')
+    })
+
+    it('gives up on uploading a copy that can\'t be decrypted, without holding up other items, until it\'s restored', async () => {
+      const a = await startDevice('device-a', { config: { localKeys: keys } })
+      const itemId = await a.create('item-1', { title: 'first' })
+      const other = await a.create('item-2', { title: 'other' })
+      await a.sync()
+      await a.edit(itemId, { title: 'second' })
+      await a.poll()
+      await a.stop()
+      await damageSealedChunks(itemId)
+      await a.start()
+      expect(await a.readDoc(itemId)).toBeUndefined()
+      const entries = async () => (await a.services.recoveryManager.listRecoveryItems())
+        .map(entry => [entry.itemId, entry.kind, entry.detail.code])
+      const unreadable = [[itemId, 'localDecryption', 'decryptionFailed']]
+      await vi.waitFor(async () => expect(await entries()).toEqual(unreadable))
+      await a.restart()
+      const { itemSyncState, snapshotSchedule } = a.services
+      expect(itemSyncState.isDirty(itemId)).toBe(true)
+
+      await a.edit(other, { title: 'edited' })
+      snapshotSchedule.requestNow()
+      for (let i = 1; i <= MAX_CONSECUTIVE_SNAPSHOT_FAILURES; i += 1) {
+        expect(itemSyncState.isDirty(itemId)).toBe(true)
+        expect(await a.poll()).toBe('success')
+        expect(server.items.get(other)!.version).toBe(2)
+      }
+      // Nothing is left to make every poll upload whatever is dirty
+      expect(itemSyncState.isDirty(itemId)).toBe(false)
+      expect(snapshotSchedule.isDue()).toBe(false)
+      expect(await entries()).toEqual(unreadable)
+
+      // Leaving the queue loses nothing: replacing the copy finds the edit the server's snapshot lacks (S2)
+      await a.replaceFromServer(itemId)
+      expect(await a.quarantined()).toEqual([])
+      expect((await readFromSnapshots(itemId))?.title).toBe('second')
     })
 
     it('stops reporting a restored copy as readable once it can\'t be decrypted either', async () => {

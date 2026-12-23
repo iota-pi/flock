@@ -151,8 +151,8 @@ describe('version-checked uploads', () => {
       await expect(editAndCheckBothSurvive(b, itemId)).resolves.toBeUndefined()
     })
 
-    it('keeps the change a damaged row holds, edited after the row is dropped', async () => {
-      const { b, itemId } = await damagedRow()
+    /** Tries the damaged row until it's dropped and its item quarantined */
+    async function dropDamagedRow(b: Device, itemId: ItemId): Promise<void> {
       const parked = () => b.services.syncLogDatabase.getAll(SYNC_LOG_STORES.parked)
       await b.poll()
       expect(await parked()).toHaveLength(1)
@@ -162,8 +162,30 @@ describe('version-checked uploads', () => {
       }
       expect(await parked()).toEqual([])
       expect(await b.quarantined()).toEqual([itemId])
+    }
 
-      await editAndCheckBothSurvive(b, itemId)
+    it('keeps the change a damaged row holds, edited after the row is dropped', async () => {
+      const { b, itemId } = await damagedRow()
+      await dropDamagedRow(b, itemId)
+
+      await expect(editAndCheckBothSurvive(b, itemId)).resolves.toBeUndefined()
+    })
+
+    it('uploads an edit to the quarantined item though it restarts before the snapshot goes up', async () => {
+      const { b, itemId } = await damagedRow()
+      await dropDamagedRow(b, itemId)
+      await b.edit(itemId, { mine: 'from B' })
+      await b.poll()
+      expect(await b.pending()).toEqual([])
+      await b.restart()
+      expect(await b.quarantined()).toEqual([itemId])
+
+      await b.uploadSnapshots()
+      await b.uploadSnapshots()
+
+      expect(await readFromServer(itemId)).toMatchObject({ theirs: 'from A', mine: 'from B' })
+      expect(await b.quarantined()).toEqual([])
+      expect(await readFromNewDevice(itemId)).toMatchObject({ theirs: 'from A', mine: 'from B' })
     })
   })
 
@@ -422,6 +444,23 @@ describe('version-checked uploads', () => {
       expect(await b.quarantined()).toEqual([])
     })
 
+    it('is replaced by an edit whose snapshot hadn\'t gone up before a restart', async () => {
+      const { b, itemId, version } = await itemWithDamagedSnapshot()
+      await b.manifestSync()
+      await b.edit(itemId, { mine: 'from B' })
+      await b.poll()
+      expect(await b.pending()).toEqual([])
+      await b.restart()
+      expect(await b.quarantined()).toEqual([itemId])
+      expect(versionOf(itemId)).toBe(version)
+
+      await b.uploadSnapshots()
+
+      expect(versionOf(itemId)).toBe(version + 1)
+      expect(await b.quarantined()).toEqual([])
+      expect(await readFromNewDevice(itemId)).toMatchObject({ title: 'first', mine: 'from B' })
+    })
+
     it('doesn\'t let an upload replace a newer one', async () => {
       const { a, b, itemId, version } = await itemWithDamagedSnapshot()
       await b.manifestSync()
@@ -464,6 +503,33 @@ describe('version-checked uploads', () => {
 
       await b.services.itemOperations.forceOverwriteRecoveryItem(itemId)
       await afterwards(b)
+      await b.uploadSnapshots()
+
+      expect(versionOf(itemId)).toBe(version + 1)
+      expect(await readFromServer(itemId)).not.toHaveProperty('theirs')
+      expect(await b.quarantined()).toEqual([])
+    })
+
+    it.each([
+      ['won\'t decrypt', async () => {
+        const { a, b, itemId } = await sharedItem()
+        await a.editInSnapshotOnly(itemId, { theirs: 'lost' })
+        const stored = server.items.get(itemId)!
+        stored.snapshot = damaged(stored.snapshot!)
+        await b.manifestSync()
+        return { b, itemId, version: stored.version }
+      }],
+      ['couldn\'t be fetched to replace this device\'s copy', heldItem],
+    ])('replaces a snapshot that %s, after a crash before the quarantine clears', async (_, quarantinedItem) => {
+      const { b, itemId, version } = await quarantinedItem()
+      expect(await b.quarantined()).toEqual([itemId])
+      vi.spyOn(b.services.recoveryManager, 'unquarantine').mockRejectedValue(new Error('crashed'))
+      await expect(b.services.itemOperations.forceOverwriteRecoveryItem(itemId)).rejects.toThrow('crashed')
+      await b.crash()
+      await b.start()
+      expect(await b.quarantined()).toEqual([itemId])
+      expect(versionOf(itemId)).toBe(version)
+
       await b.uploadSnapshots()
 
       expect(versionOf(itemId)).toBe(version + 1)

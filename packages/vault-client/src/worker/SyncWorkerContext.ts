@@ -373,26 +373,23 @@ export class SyncWorkerContext {
 
   /**
    * Loads what earlier sessions left for each item: its sync record and parked log rows. Then runs the
-   * startup audit, which re-queues the items left flagged, apart from quarantined ones. Server snapshots
-   * an earlier session found not to decrypt may still be replaced.
+   * startup audit, which re-queues every item left flagged. Quarantined ones too, as nothing else would
+   * upload what they owe. Server snapshots an earlier session found not to decrypt may still be replaced.
    */
   private async loadItemRecords(services: SyncWorkerServices): Promise<void> {
     const { itemSyncState, itemReconciler, recoveryManager, snapshotSchedule } = services
     const [flagged] = await Promise.all([itemSyncState.load(), itemReconciler.load()])
-    const quarantined = new Set<ItemId>()
     try {
       for (const { itemId, kind, serverVersion } of await recoveryManager.listRecoveryItems()) {
-        quarantined.add(itemId)
         if (kind === 'snapshotDecryption' && serverVersion !== undefined) {
           itemSyncState.allowReplacing(itemId, serverVersion)
         }
       }
     } catch (error) {
       if (isAbortError(error)) return
-      // A quarantine that can't be read quarantines nothing, so every flagged item goes up
       log.error('Failed to read manual recovery entries during startup audit', error)
     }
-    snapshotSchedule.queueRestored(flagged.filter(itemId => !quarantined.has(itemId)))
+    snapshotSchedule.queueRestored(flagged)
   }
 
   /** Marks items for a snapshot without debouncing, so their full state is delivered */
