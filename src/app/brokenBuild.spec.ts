@@ -1,4 +1,6 @@
-import { isChunkLoadError, purgePagesCachedAsFiles } from './brokenBuild'
+import { isChunkLoadError, purgePagesCachedAsFiles, recoverFromWorkerLoadFailure } from './brokenBuild'
+import * as clientOutdatedModule from './vault/clientOutdated'
+import { spyOnExports } from '../utils/testUtils'
 
 function fakeCache(entries: Record<string, Response>) {
   const store = new Map(Object.entries(entries))
@@ -55,5 +57,52 @@ describe('purgePagesCachedAsFiles', () => {
       'https://flock.example/index.html?__WB_REVISION__=abc',
     ])
     expect(lazy.store.size).toBe(0)
+  })
+})
+
+describe('recoverFromWorkerLoadFailure', () => {
+  const options = { showWarning: vi.fn(), applyUpdate: vi.fn() }
+  const fetchMock = vi.fn<typeof fetch>()
+  let cache: ReturnType<typeof fakeCache>
+
+  beforeEach(() => {
+    spyOnExports(clientOutdatedModule, {
+      handleClientOutdated: vi.fn().mockResolvedValue(undefined),
+    })
+    cache = fakeCache({ 'https://flock.example/assets/vault.worker-abc.js': respond('text/html') })
+    vi.stubGlobal('caches', { keys: vi.fn(async () => ['precache']), open: vi.fn(async () => cache) })
+    fetchMock.mockReset()
+    vi.stubGlobal('fetch', fetchMock)
+  })
+
+  afterEach(() => {
+    vi.unstubAllGlobals()
+  })
+
+  it.each([200, 404, 503])('purges broken copies and updates when the site answers with %i', async status => {
+    fetchMock.mockResolvedValue(new Response(null, { status }))
+
+    await recoverFromWorkerLoadFailure(options)
+
+    expect(cache.store.size).toBe(0)
+    expect(clientOutdatedModule.handleClientOutdated).toHaveBeenCalledExactlyOnceWith(options)
+  })
+
+  it('asks the server itself, rather than a cache', async () => {
+    fetchMock.mockResolvedValue(new Response(null))
+
+    await recoverFromWorkerLoadFailure(options)
+
+    // The service worker answers GETs for / from its precache
+    expect(fetchMock).toHaveBeenCalledWith('/', expect.objectContaining({ method: 'HEAD', cache: 'no-store' }))
+  })
+
+  it('changes nothing when the site cannot be reached', async () => {
+    fetchMock.mockRejectedValue(new TypeError('Failed to fetch'))
+
+    await recoverFromWorkerLoadFailure(options)
+
+    expect(cache.store.size).toBe(1)
+    expect(clientOutdatedModule.handleClientOutdated).not.toHaveBeenCalled()
   })
 })

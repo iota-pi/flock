@@ -429,6 +429,11 @@ Inside the worker, components call each other through plain callbacks that `Sync
 
 The monitor only watches a worker that is ready. While one is starting, an `error` or `messageerror` from it (usually because its script couldn't be loaded) fails that start, as any other failure does: `WorkerLifecycleManager` terminates it and tries again after each of `INIT_RETRY_DELAYS`, then asks the user to refresh. Starting has no time limit, because a healthy start can take as long as a large account's first download, or another tab's hold on the local data lock.
 
+**A script that keeps failing to load needs a new build, not a retry.** After a deploy the running build's files are gone from the server, so every retry asks for the same missing one. Applying an update reloads the page and locks the vault, though, so it takes more than one bad request:
+
+- **The client reports it** (`SyncStateSink.onWorkerLoadFailed`) once `LOAD_FAILURES_BEFORE_REPORT` (2) starts in a row have failed to load, and after each later one. A failed load while the device is offline doesn't count and starts the count again, as does any other kind of failure, since then the script did load. Retrying carries on meanwhile.
+- **Flock and the migration app recover as they do for a lazy chunk** (`recoverFromWorkerLoadFailure` in `src/app/brokenBuild.ts`), if the site answers a request. If it doesn't, the browser is wrong about being online, and the next failed retry asks again. `handleClientOutdated` limits how often this reloads the page, and asks the user to after that.
+
 ## Moving onto the log
 
 The log started empty at the cut. Nothing was copied from the table it replaced: snapshots carry the data across, and each device uploads what they lack. A device that synced before the log has server heads that can name changes only the old table held, so it resets its sync state once (`resetSyncState`, level 4 in [vault-extraction.md](vault-extraction.md)). Only the migration app runs the reset, and the main app's device gate sends any device below level 4 there first.
