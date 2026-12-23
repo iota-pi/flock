@@ -8,6 +8,17 @@ import { getNotificationTarget } from './utils/notificationTarget'
 
 declare const self: ServiceWorkerGlobalScope
 
+/**
+ * Tells open pages which file stopped this version installing, for them to report
+ * (src/app/updateFailures.ts). There's no status if the connection failed.
+ */
+async function announcePrecacheFailure(request: Request, status?: number): Promise<void> {
+  const windows = await self.clients.matchAll({ type: 'window', includeUncontrolled: true })
+  for (const client of windows) {
+    client.postMessage({ type: 'PRECACHE_FAILED', file: new URL(request.url).pathname, status })
+  }
+}
+
 // A file missing from the server (say, mid-deploy) is answered with the app shell and status 200,
 // which Workbox would precache as the file, breaking this version for good. Refusing it fails the
 // install, and the browser tries again at its next update check.
@@ -17,9 +28,14 @@ addPlugins([{
   requestWillFetch: async ({ request, event }) => (
     event?.type === 'install' && request.mode !== 'navigate' ? new Request(request, { cache: 'reload' }) : request
   ),
-  cacheWillUpdate: async ({ request, response }) => (
-    response.status < 400 && !isPageInPlaceOfFile(request.url, response) ? response : null
-  ),
+  cacheWillUpdate: async ({ request, response, event }) => {
+    if (response.status < 400 && !isPageInPlaceOfFile(request.url, response)) return response
+    if (event?.type === 'install') await announcePrecacheFailure(request, response.status)
+    return null
+  },
+  fetchDidFail: async ({ request, event }) => {
+    if (event.type === 'install') await announcePrecacheFailure(request)
+  },
 }])
 
 precacheAndRoute(self.__WB_MANIFEST)

@@ -1,5 +1,6 @@
 import type { Mock } from 'vitest'
 import type { RegisterSWOptions } from 'vite-plugin-pwa/types'
+import * as Sentry from '@sentry/react'
 import * as appUpdate from './appUpdate'
 import { IDLE_WINDOW_LOCK } from './idleWindows'
 import { FLOCK_STORAGE_NAMES } from './vault/storageNames'
@@ -730,6 +731,60 @@ describe('app updates', () => {
         await vi.advanceTimersByTimeAsync(0)
         expect(lockBeforeReload).toHaveBeenCalledTimes(1)
         expect(reload).toHaveBeenCalledTimes(1)
+      })
+    })
+
+    describe('reporting failures', () => {
+      let captureMessage: Mock<typeof Sentry.captureMessage>
+
+      beforeEach(() => {
+        captureMessage = vi.spyOn(Sentry, 'captureMessage').mockReturnValue('')
+        vi.stubGlobal('fetch', vi.fn(async () => new Response('', { headers: { 'Content-Type': 'text/javascript' } })))
+      })
+
+      function failInstalling(worker: Worker, file: string) {
+        container.dispatchEvent(new MessageEvent('message', { data: { type: 'PRECACHE_FAILED', file, status: 404 } }))
+        worker.state = 'redundant'
+        swRegistration.installing = null
+        worker.dispatchEvent(new Event('statechange'))
+      }
+
+      it('reports a version that fails to install', async () => {
+        await registerUsedPage()
+        failInstalling(startInstalling(), '/assets/main-abc.js')
+        await vi.waitFor(() => expect(captureMessage).toHaveBeenCalledTimes(1))
+      })
+
+      it('does not report an installed version that a newer one replaces', async () => {
+        await registerUsedPage()
+        const worker = startInstalling()
+        finishInstalling(worker)
+        worker.state = 'redundant'
+        worker.dispatchEvent(new Event('statechange'))
+        await new Promise(resolve => setTimeout(resolve, 10))
+        expect(captureMessage).not.toHaveBeenCalled()
+      })
+
+      it('reports a registration that fails', async () => {
+        await registerUsedPage()
+        options.onRegisterError?.(new TypeError('ServiceWorker script evaluation failed'))
+        await vi.waitFor(() => expect(captureMessage).toHaveBeenCalledTimes(1))
+      })
+
+      it('reports a version that does not take over, but not when the device slept through the wait', async () => {
+        vi.useFakeTimers()
+        register()
+        await vi.advanceTimersByTimeAsync(100)
+        expect(appUpdate.isApplyingAppUpdate()).toBe(true)
+        vi.setSystemTime(Date.now() + 60 * 60_000)
+        await vi.advanceTimersByTimeAsync(appUpdate.TAKEOVER_TIMEOUT_MS)
+        expect(appUpdate.isApplyingAppUpdate()).toBe(false)
+        expect(captureMessage).not.toHaveBeenCalled()
+
+        options.onNeedRefresh?.()
+        appUpdate.requestAppUpdate()
+        await vi.advanceTimersByTimeAsync(appUpdate.TAKEOVER_TIMEOUT_MS)
+        expect(captureMessage).toHaveBeenCalledTimes(1)
       })
     })
 
