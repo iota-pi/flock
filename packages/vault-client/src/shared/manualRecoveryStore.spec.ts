@@ -1,10 +1,7 @@
 import localforage from 'localforage'
 import * as storageManagerModule from '../utils/storageManager'
 import { spyOnExports } from '../../test/moduleMocks'
-
-// Records the instances that manualRecoveryStore creates
-const createdInstances: any[] = []
-const createInstance = localforage.createInstance.bind(localforage)
+import { createAccountStore } from './createAccountStore'
 
 const mockReportQuotaExceeded = vi.fn()
 let clearAccountStoreInstancesCacheForTesting: any
@@ -17,11 +14,6 @@ let removeManualRecoveryEntryIfMatches: any
 let isServerCopyQuarantine: any
 
 beforeEach(() => {
-  vi.spyOn(localforage, 'createInstance').mockImplementation(options => {
-    const instance = createInstance(options)
-    createdInstances.push(instance)
-    return instance
-  })
   spyOnExports(storageManagerModule, {
     runStorageOperation: vi.fn(async (op: any) => {
       try {
@@ -49,7 +41,6 @@ describe('manualRecoveryStore', () => {
     isServerCopyQuarantine = mod.isServerCopyQuarantine
   })
   beforeEach(async () => {
-    createdInstances.length = 0
     clearAccountStoreInstancesCacheForTesting()
     await clearManualRecoveryEntries(accountId)
   })
@@ -375,7 +366,9 @@ describe('manualRecoveryStore', () => {
 
   it('handles quota errors in upsertManualRecoveryEntry', async () => {
     const quotaError = new DOMException('quota exceeded', 'QuotaExceededError')
-    const storage = createdInstances.find(i => i.config?.().name === 'test-vault-manual-recovery-test-account-id' && i.config?.().storeName === 'manual-recovery-items' && i.config?.().failIfDeleted)
+    const storage = createAccountStore('manual-recovery-items', accountId)
+    // localforage replaces its methods once it's ready
+    await storage.ready()
     const setItemSpy = vi.spyOn(storage, 'setItem').mockRejectedValueOnce(quotaError)
 
     await expect(
@@ -409,7 +402,7 @@ describe('manualRecoveryStore', () => {
     { code: 'keyVersionMissing' },
     { code: 'changesNeverArrived' },
   ])('still lists an older entry with the retired code $code, as unspecified', async detail => {
-    const storage = createdInstances.find(i => i.config?.().name === 'test-vault-manual-recovery-test-account-id' && i.config?.().storeName === 'manual-recovery-items' && i.config?.().failIfDeleted)
+    const storage = createAccountStore('manual-recovery-items', accountId)
     await storage.setItem('item-1', { id: 'item-1', itemId: 'item-1', kind: 'snapshotFailure', detail, createdAt: 1 })
 
     expect(await readManualRecoveryEntries(accountId)).toEqual([expect.objectContaining({
