@@ -45,7 +45,8 @@ export class ItemRecoveryService {
    * Replaces an item whose local copy can't be decrypted with the server's copy: its snapshot, and the
    * log's rows, which may hold changes no snapshot has yet. Changes this device hadn't pushed are lost,
    * so the app asks first. Throws, leaving the item quarantined, unless the device ends up with all the
-   * server has of it (`hasServerCopy`).
+   * server has of it (`hasServerCopy`). If it ends up with a readable copy all the same, the entry says
+   * so, and the app then offers to overwrite the server's with it.
    */
   async replaceFromServer(itemId: ItemId): Promise<void> {
     const {
@@ -79,9 +80,22 @@ export class ItemRecoveryService {
     })
 
     if (!await this.pollToEndOfLog() || !await this.hasServerCopy(itemId)) {
+      if (this.hasUsableCopy(itemId)) {
+        // A copy that fails to decrypt later is reported as `decryptionFailed` again, which replaces this
+        await recoveryManager.quarantine(itemId, 'localDecryption', { code: 'serverCopyUnavailable' })
+      }
       throw new Error(`The server's copy of ${itemId} could not be downloaded. Try again once sync has finished.`)
     }
     await recoveryManager.unquarantine(itemId)
+  }
+
+  /** Whether the item's local copy has loaded and is one `forceOverwriteRecoveryItem` accepts */
+  private hasUsableCopy(itemId: ItemId): boolean {
+    const { docStore } = this.deps
+    const loaded = docStore.readLoadedDoc(itemId)
+    if (!loaded || Object.keys(loaded).length === 0) return false
+    const item = docStore.decodeSnapshot(itemId, loaded)
+    return item !== null && !docStore.codec.isCorrupt(item)
   }
 
   /** Polls until there are no more pages of the log to read, returning false as soon as a poll fails or can't run */

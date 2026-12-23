@@ -16,7 +16,7 @@ import { useQuarantinedItems } from '../../state/selectors'
 import { deleteItems } from '../../features/items/mutations/itemMutations'
 import ConfirmationDialog from './ConfirmationDialog'
 import type { ItemId } from '@vault/shared'
-import type { ManualRecoveryKind } from '@vault/client'
+import type { ManualRecoveryEntry } from '@vault/client'
 import { createLogger } from 'src/utils/logger'
 
 const log = createLogger('DataRecoveryDialog')
@@ -26,8 +26,13 @@ interface Props {
   open: boolean
 }
 
-function getRecoveryTitle(kind: ManualRecoveryKind): string {
-  switch (kind) {
+/** Whether an item whose local copy couldn't be read has a readable one again, though not all the server has */
+function hasRestoredCopy(item: ManualRecoveryEntry): boolean {
+  return item.kind === 'localDecryption' && item.detail.code === 'serverCopyUnavailable'
+}
+
+function getRecoveryTitle(item: ManualRecoveryEntry): string {
+  switch (item.kind) {
     case 'oversized':
       return 'Item edit history too large to sync'
     case 'pullDecryption':
@@ -38,7 +43,9 @@ function getRecoveryTitle(kind: ManualRecoveryKind): string {
     case 'pushRefused':
       return 'Changes refused by the server'
     case 'localDecryption':
-      return "This device's copy can't be read"
+      return hasRestoredCopy(item)
+        ? "The server's copy couldn't be downloaded"
+        : "This device's copy can't be read"
     case 'missingChanges':
       return 'Waiting for changes from another device'
     default:
@@ -102,7 +109,10 @@ function DataRecoveryDialog({ onClose, open }: Props) {
     handleRecreateItem,
     handleReplaceFromServer,
   } = useDataRecovery()
-  const [itemToReplace, setItemToReplace] = useState<ItemId | null>(null)
+  // Kept once its confirmation closes, so the text doesn't change while that fades out
+  const [itemToReplace, setItemToReplace] = useState<ManualRecoveryEntry | null>(null)
+  const [isConfirmingReplace, setIsConfirmingReplace] = useState(false)
+  const [itemToOverwrite, setItemToOverwrite] = useState<ItemId | null>(null)
 
   const quarantinedItems = useQuarantinedItems()
   const [quarantinedItemToDelete, setQuarantinedItemToDelete] = useState<ItemId | null>(null)
@@ -139,7 +149,7 @@ function DataRecoveryDialog({ onClose, open }: Props) {
             <Stack spacing={2}>
               {recoveryItems.map(item => {
                 const isOversized = item.kind === 'oversized'
-                const isLocallyUnreadable = item.kind === 'localDecryption'
+                const isLocalCopyLost = item.kind === 'localDecryption'
                 const busy = isRetrying !== null
                 const spinner = isRetrying === item.itemId ? <CircularProgress size={14} color="inherit" /> : undefined
                 const dismiss = (
@@ -160,11 +170,11 @@ function DataRecoveryDialog({ onClose, open }: Props) {
                 return (
                   <RecoveryCard
                     key={item.id}
-                    title={getRecoveryTitle(item.kind)}
+                    title={getRecoveryTitle(item)}
                     itemId={item.itemId}
                     description={item.reason || 'Auto-recovery exhausted all options.'}
                   >
-                    {isLocallyUnreadable ? (
+                    {isLocalCopyLost ? (
                       <>
                         <Button
                           variant="contained"
@@ -172,10 +182,24 @@ function DataRecoveryDialog({ onClose, open }: Props) {
                           size="small"
                           disabled={busy}
                           startIcon={spinner}
-                          onClick={() => setItemToReplace(item.itemId)}
+                          onClick={() => {
+                            setItemToReplace(item)
+                            setIsConfirmingReplace(true)
+                          }}
                         >
                           Replace from server
                         </Button>
+                        {hasRestoredCopy(item) && (
+                          <Button
+                            variant="outlined"
+                            color="warning"
+                            size="small"
+                            disabled={busy}
+                            onClick={() => setItemToOverwrite(item.itemId)}
+                          >
+                            Overwrite with local cache
+                          </Button>
+                        )}
                         {dismiss}
                       </>
                     ) : isOversized ? (
@@ -288,17 +312,37 @@ function DataRecoveryDialog({ onClose, open }: Props) {
       <ConfirmationDialog
         confirm="Replace from server"
         confirmColour="warning"
-        open={itemToReplace !== null}
-        onCancel={() => setItemToReplace(null)}
+        open={isConfirmingReplace}
+        onCancel={() => setIsConfirmingReplace(false)}
         onConfirm={() => {
-          if (itemToReplace) void handleReplaceFromServer(itemToReplace)
-          setItemToReplace(null)
+          if (itemToReplace) void handleReplaceFromServer(itemToReplace.itemId)
+          setIsConfirmingReplace(false)
         }}
         title="Replace this device's copy?"
       >
         <Typography>
-          This device&apos;s copy of the item can&apos;t be decrypted. It will be replaced with the copy on the
-          server, and any changes made on this device that haven&apos;t synced yet will be lost.
+          {itemToReplace && hasRestoredCopy(itemToReplace)
+            ? "Flock will try again to download the server's copy and combine it with the copy on this device."
+            : "This device's copy of the item can't be decrypted. It will be replaced with the copy on the "
+              + "server, and any changes made on this device that haven't synced yet will be lost."}
+        </Typography>
+      </ConfirmationDialog>
+
+      <ConfirmationDialog
+        confirm="Overwrite server copy"
+        confirmColour="warning"
+        open={itemToOverwrite !== null}
+        onCancel={() => setItemToOverwrite(null)}
+        onConfirm={() => {
+          if (itemToOverwrite) void handleForceOverwriteCorruptedItem(itemToOverwrite)
+          setItemToOverwrite(null)
+        }}
+        title="Overwrite the server's copy?"
+      >
+        <Typography>
+          This device&apos;s copy may be missing changes that only the server&apos;s copy has, and overwriting could
+          lose them for good. If the download might work later, such as when you&apos;re back online, try
+          &quot;Replace from server&quot; again first.
         </Typography>
       </ConfirmationDialog>
     </>

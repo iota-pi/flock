@@ -28,8 +28,11 @@ describe('ItemRecoveryService', () => {
     mockDocStore = {
       hasDataInStorage: vi.fn().mockResolvedValue(true),
       readLoadedDoc: vi.fn().mockReturnValue(undefined),
+      decodeSnapshot: vi.fn((_: ItemId, doc: unknown) => doc),
+      codec: { isCorrupt: vi.fn().mockReturnValue(false) },
     }
     mockRecoveryManager = {
+      quarantine: vi.fn().mockResolvedValue(undefined),
       unquarantine: vi.fn().mockResolvedValue(undefined),
     }
     mockSnapshotSchedule = {
@@ -159,6 +162,33 @@ describe('ItemRecoveryService', () => {
       await expect(service.replaceFromServer('item-1' as ItemId)).rejects.toThrow(/could not be downloaded/)
 
       expect(mockRecoveryManager.unquarantine).not.toHaveBeenCalled()
+    })
+
+    it('records that the copy is readable when the log restored it but the replace failed', async () => {
+      mockItemSyncState.isAwaitingSnapshot.mockReturnValue(true)
+      mockOrchestrator.pollNow.mockImplementation(async () => {
+        mockDocStore.readLoadedDoc.mockReturnValue({ title: 'restored' })
+        return true
+      })
+
+      await expect(service.replaceFromServer('item-1' as ItemId)).rejects.toThrow(/could not be downloaded/)
+
+      expect(mockRecoveryManager.quarantine)
+        .toHaveBeenCalledWith('item-1', 'localDecryption', { code: 'serverCopyUnavailable' })
+    })
+
+    it.each([
+      { copy: 'missing', loaded: undefined, isCorrupt: false },
+      { copy: 'empty', loaded: {}, isCorrupt: false },
+      { copy: 'corrupt', loaded: { title: 'half an item' }, isCorrupt: true },
+    ])('doesn\'t record a $copy copy as readable when the replace fails', async ({ loaded, isCorrupt }) => {
+      mockDocStore.readLoadedDoc.mockReturnValue(loaded)
+      mockDocStore.codec.isCorrupt.mockReturnValue(isCorrupt)
+      mockOrchestrator.pollNow.mockResolvedValue(false)
+
+      await expect(service.replaceFromServer('item-1' as ItemId)).rejects.toThrow(/could not be downloaded/)
+
+      expect(mockRecoveryManager.quarantine).not.toHaveBeenCalled()
     })
 
     it('reads every page of the log before it looks for the item', async () => {

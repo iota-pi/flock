@@ -1224,6 +1224,30 @@ describe('sync log', () => {
       expect((await a.read(itemId))?.title).toBe('second')
     })
 
+    it('stops reporting a restored copy as readable once it can\'t be decrypted either', async () => {
+      const a = await startDevice('device-a', { config: { localKeys: keys } })
+      const itemId = await a.create('item-1', { title: 'first' })
+      await a.sync()
+      await a.stop()
+      await damageSealedChunks(itemId)
+      await a.start()
+      expect(await a.readDoc(itemId)).toBeUndefined()
+      const detail = async () => (await a.services.recoveryManager.listRecoveryItems())[0]?.detail
+      await vi.waitFor(async () => expect(await detail()).toEqual({ code: 'decryptionFailed' }))
+      vi.spyOn(server, 'fetchSnapshotsByIds').mockImplementation(() => {
+        throw Object.assign(new Error('BAD_REQUEST'), { data: { code: 'BAD_REQUEST', httpStatus: 400 } })
+      })
+      await expect(a.replaceFromServer(itemId)).rejects.toThrow(/could not be downloaded/)
+      expect(await detail()).toEqual({ code: 'serverCopyUnavailable' })
+
+      await a.stop()
+      await damageSealedChunks(itemId)
+      await a.start()
+      expect(await a.readDoc(itemId)).toBeUndefined()
+
+      await vi.waitFor(async () => expect(await detail()).toEqual({ code: 'decryptionFailed' }))
+    })
+
     it('keeps the edit when the rows before it have expired', async () => {
       const { a, itemId } = await editedSinceSnapshot()
       server.expireLog(server.head - 1)
@@ -1253,6 +1277,7 @@ describe('sync log', () => {
       a.setOnline(false)
       await expect(a.replaceFromServer(itemId)).rejects.toThrow(/could not be downloaded/)
       expect(await a.read(itemId)).toBeNull()
+      expect(await a.services.recoveryManager.listRecoveryItems()).toEqual([])
       await a.crash()
       await a.start()
 
@@ -1329,6 +1354,8 @@ describe('sync log', () => {
       expect(await a.read(itemId)).toMatchObject({ title: 'second' })
       expect((await a.read(itemId))?.blob).toBeUndefined()
       expect(await a.quarantined()).toEqual([itemId])
+      expect((await a.services.recoveryManager.listRecoveryItems())[0])
+        .toMatchObject({ kind: 'localDecryption', detail: { code: 'serverCopyUnavailable' } })
 
       await a.crash()
       fetchSnapshots.mockRestore()
