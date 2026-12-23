@@ -260,13 +260,13 @@ describe('SyncWorkerContext', () => {
       mockReadRecords.mockReset()
     })
 
-    it('queues the flagged items that are not quarantined, before polling starts', async () => {
+    it('queues every flagged item, quarantined ones too, before polling starts', async () => {
       mockRecoveryEntries.set('item-quarantined', { itemId: 'item-quarantined', kind: 'pullDecryption' })
       const ctx = createContext()
       await ctx.initialize()
 
       const { queueRestored } = ctx.services.snapshotSchedule
-      expect(queueRestored).toHaveBeenCalledExactlyOnceWith(['item-flagged'])
+      expect(queueRestored).toHaveBeenCalledExactlyOnceWith(['item-flagged', 'item-quarantined'])
       expect(queueRestored).toHaveBeenCalledBefore(vi.mocked(ctx.services.orchestrator.start))
     })
 
