@@ -1,6 +1,11 @@
 import type { Mock } from 'vitest'
 import type { RegisterSWOptions } from 'vite-plugin-pwa/types'
 import * as appUpdate from './appUpdate'
+import { IDLE_WINDOW_LOCK } from './idleWindows'
+import { FLOCK_STORAGE_NAMES } from './vault/storageNames'
+import { configureVaultStorageNames } from '@vault/client/storageNames'
+import { installFakeWindowLocks, type FakeWindowLocks } from '../utils/fakeWindowLocks'
+import { isAppUpdateAvailable } from '../state/slices/uiSlice'
 import { useAppStore } from '../state/store'
 
 describe('app updates', () => {
@@ -724,6 +729,171 @@ describe('app updates', () => {
         takeOver()
         await vi.advanceTimersByTimeAsync(0)
         expect(lockBeforeReload).toHaveBeenCalledTimes(1)
+        expect(reload).toHaveBeenCalledTimes(1)
+      })
+    })
+
+    describe('with other windows open', () => {
+      const ACTIVE_LOCK = `${FLOCK_STORAGE_NAMES.accountPrefixes.leaderLock}account-1`
+      let locks: FakeWindowLocks
+
+      beforeEach(() => {
+        configureVaultStorageNames(FLOCK_STORAGE_NAMES)
+        locks = installFakeWindowLocks()
+        windows = 2
+      })
+
+      afterEach(() => {
+        stopAppUpdates()
+        locks.restore()
+        useAppStore.setState({ displaced: false })
+      })
+
+      async function isIdle() {
+        // A lock is let go of asynchronously
+        await new Promise(resolve => setTimeout(resolve, 0))
+        const { held = [] } = await locks.manager.query()
+        return held.some(lock => lock.name === IDLE_WINDOW_LOCK)
+      }
+
+      it('applies it while every other window has nothing to lose', async () => {
+        locks.hold(IDLE_WINDOW_LOCK, 'other')
+        register()
+        await appUpdate.whenUpdateCheckSettled()
+        expect(skipWaitingSent()).toBe(true)
+      })
+
+      it('leaves it alone while any window has not said it is idle', async () => {
+        windows = 3
+        locks.hold(IDLE_WINDOW_LOCK, 'other')
+        register()
+        await appUpdate.whenUpdateCheckSettled()
+        expect(skipWaitingSent()).toBe(false)
+      })
+
+      it('says this window is idle until something could be lost', async () => {
+        swRegistration.waiting = null
+        register()
+        expect(await isIdle()).toBe(true)
+
+        window.dispatchEvent(new KeyboardEvent('keydown', { key: 'a' }))
+        expect(await isIdle()).toBe(false)
+
+        appUpdate.setLoginPageIdle(true)
+        expect(await isIdle()).toBe(true)
+        await appUpdate.whileLoggingIn(async () => {
+          expect(await isIdle()).toBe(false)
+        })
+        expect(await isIdle()).toBe(true)
+        appUpdate.setLoginPageIdle(false)
+        expect(await isIdle()).toBe(false)
+      })
+
+      it('says a displaced window is idle, but not an active one', async () => {
+        swRegistration.waiting = null
+        register()
+        useAppStore.setState({ loggedIn: true })
+        expect(await isIdle()).toBe(false)
+        useAppStore.setState({ displaced: true })
+        expect(await isIdle()).toBe(true)
+        useAppStore.setState({ displaced: false })
+        expect(await isIdle()).toBe(false)
+      })
+
+      const isOffered = () => isAppUpdateAvailable(useAppStore.getState())
+
+      it.each([
+        ['locked', { loggedIn: false }],
+        ['displaced', { loggedIn: true, displaced: true }],
+      ])('offers it from a %s window only once no other window is active', async (_kind, state) => {
+        vi.useFakeTimers()
+        const releaseActive = locks.hold(ACTIVE_LOCK, 'other')
+        await registerUsedPage()
+        useAppStore.setState(state)
+        finishInstalling(startInstalling())
+        expect(isOffered()).toBe(false)
+        await vi.advanceTimersByTimeAsync(appUpdate.HELD_UPDATE_CHECK_MS)
+        expect(isOffered()).toBe(false)
+
+        releaseActive()
+        await vi.advanceTimersByTimeAsync(appUpdate.HELD_UPDATE_CHECK_MS)
+        expect(isOffered()).toBe(true)
+        appUpdate.requestAppUpdate()
+        await vi.advanceTimersByTimeAsync(0)
+        expect(updateSW).toHaveBeenCalledTimes(1)
+      })
+
+      it('does not apply it if another window became active since it was offered', async () => {
+        await registerUsedPage()
+        finishInstalling(startInstalling())
+        await vi.waitFor(() => expect(isOffered()).toBe(true))
+
+        locks.hold(ACTIVE_LOCK, 'other')
+        appUpdate.requestAppUpdate()
+        await vi.waitFor(() => expect(isOffered()).toBe(false))
+        expect(updateSW).not.toHaveBeenCalled()
+      })
+
+      it('offers it in the active window', async () => {
+        locks.hold(ACTIVE_LOCK, 'this-window')
+        await registerUsedPage()
+        useAppStore.setState({ loggedIn: true })
+        finishInstalling(startInstalling())
+        expect(isOffered()).toBe(true)
+        appUpdate.requestAppUpdate()
+        expect(updateSW).toHaveBeenCalledTimes(1)
+      })
+
+      it('still offers it when the browser can not say whether a window is active', async () => {
+        vi.spyOn(locks.manager, 'query').mockRejectedValue(new Error('Not allowed'))
+        await registerUsedPage()
+        finishInstalling(startInstalling())
+        await vi.waitFor(() => expect(isOffered()).toBe(true))
+      })
+
+      it('applies it by itself once the active window has gone', async () => {
+        vi.useFakeTimers()
+        const releaseActive = locks.hold(ACTIVE_LOCK, 'other')
+        register()
+        await vi.advanceTimersByTimeAsync(0)
+        options.onNeedRefresh?.()
+        await vi.advanceTimersByTimeAsync(appUpdate.HELD_UPDATE_CHECK_MS)
+        expect(skipWaitingSent()).toBe(false)
+
+        releaseActive()
+        windows = 1
+        await vi.advanceTimersByTimeAsync(appUpdate.HELD_UPDATE_CHECK_MS)
+        expect(skipWaitingSent()).toBe(true)
+      })
+    })
+
+    describe('reloading without a new version', () => {
+      it('locks first, having saved the field being typed in', async () => {
+        const events: string[] = []
+        const input = document.body.appendChild(document.createElement('input'))
+        input.addEventListener('blur', () => events.push('saved'))
+        input.focus()
+        reload.mockImplementation(() => events.push('reloaded'))
+        register({ lockBeforeReload: async () => { events.push('locked') } })
+        useAppStore.setState({ loggedIn: true })
+
+        appUpdate.lockThenReload()
+        await vi.waitFor(() => expect(events).toEqual(['saved', 'locked', 'reloaded']))
+        input.remove()
+      })
+
+      it('reloads anyway if locking hangs', async () => {
+        vi.useFakeTimers()
+        register({ lockBeforeReload: () => new Promise<void>(() => {}) })
+        useAppStore.setState({ loggedIn: true })
+        appUpdate.lockThenReload()
+        await vi.advanceTimersByTimeAsync(5_100)
+        expect(reload).toHaveBeenCalledTimes(1)
+      })
+
+      it('reloads at once while locked', () => {
+        register()
+        appUpdate.lockThenReload()
         expect(reload).toHaveBeenCalledTimes(1)
       })
     })

@@ -3,6 +3,7 @@ import Button from '@mui/material/Button'
 import Snackbar from '@mui/material/Snackbar'
 
 import { requestAppUpdate } from '../app/appUpdate'
+import { isAppUpdatePromptOpen } from '../state/slices/uiSlice'
 import { useAppStore } from '../state/store'
 
 /** What updating costs: the reload forgets the vault keys (see appUpdate.ts) */
@@ -13,7 +14,7 @@ export function describeAppUpdate(loggedIn: boolean): string {
 }
 
 export default function AppUpdateSnackbar() {
-  const open = useAppStore(state => state.appUpdateReady && !state.appUpdateDismissed)
+  const open = useAppStore(isAppUpdatePromptOpen)
   const loggedIn = useAppStore(state => state.loggedIn)
   const dismissAppUpdate = useAppStore(state => state.dismissAppUpdate)
 

@@ -1,5 +1,6 @@
 import { act, render, screen, fireEvent } from '@testing-library/react'
 import AppUpdateSnackbar from './AppUpdateSnackbar'
+import { isAppUpdateAvailable, isAppUpdatePromptOpen } from '../state/slices/uiSlice'
 import { useAppStore } from '../state/store'
 import * as appUpdate from '../app/appUpdate'
 import { spyOnExports } from '../utils/testUtils'
@@ -56,6 +57,17 @@ describe('AppUpdateSnackbar', () => {
     showUpdate(true)
     fireEvent.click(screen.getByRole('button', { name: /^update$/i }))
     expect(appUpdate.requestAppUpdate).toHaveBeenCalledTimes(1)
+  })
+
+  it('stays hidden while another window is active, and shows once it is not', () => {
+    showUpdate()
+    act(() => useAppStore.getState().setAppUpdateHeld(true))
+    expect(isAppUpdateAvailable(useAppStore.getState())).toBe(false)
+    expect(isAppUpdatePromptOpen(useAppStore.getState())).toBe(false)
+
+    act(() => useAppStore.getState().setAppUpdateHeld(false))
+    expect(isAppUpdateAvailable(useAppStore.getState())).toBe(true)
+    expect(screen.getByRole('button', { name: /^update$/i })).toBeDefined()
   })
 
   it('hides until the next version once put off', () => {

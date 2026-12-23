@@ -7,7 +7,7 @@ import { FLOCK_STORAGE_NAMES } from './storageNames'
 import { handleClientOutdated } from './clientOutdated'
 import { MIGRATION_CHANNEL } from '../../migrate/detection'
 import { handleMigrationMessage } from './migrationTakeover'
-import { forceAppUpdate } from '../appUpdate'
+import { forceAppUpdate, lockThenReload } from '../appUpdate'
 import { handleVaultLockedElsewhere, handleVaultRemovedElsewhere } from './session'
 import { isCypress } from './cypress'
 
@@ -25,6 +25,7 @@ configureVaultHost({
     void handleClientOutdated({
       showWarning: message => useAppStore.getState().setSyncWarning(message),
       applyUpdate: forceAppUpdate,
+      reload: lockThenReload,
     })
   },
   onVaultLockedElsewhere: account => {

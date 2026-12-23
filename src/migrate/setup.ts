@@ -26,6 +26,7 @@ configureVaultHost({
     void handleClientOutdated({
       showWarning: setClientOutdatedWarning,
       applyUpdate: () => window.location.reload(),
+      reload: () => window.location.reload(),
     })
   },
   createKdfWorker: typeof Worker === 'undefined'
