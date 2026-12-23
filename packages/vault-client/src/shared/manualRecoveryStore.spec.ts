@@ -279,6 +279,14 @@ describe('manualRecoveryStore', () => {
       const entries = await readManualRecoveryEntries(accountId)
       expect(entries[0].detail).toEqual({ code: 'changesWontApply' })
     })
+
+    it('follows whether a local copy is readable', async () => {
+      for (const code of ['decryptionFailed', 'serverCopyUnavailable', 'decryptionFailed'] as const) {
+        await upsertManualRecoveryEntry(accountId, { itemId: 'item-1', detail: { code }, kind: 'localDecryption' })
+
+        expect((await readManualRecoveryEntries(accountId))[0].detail).toEqual({ code })
+      }
+    })
   })
 
   describe('removeManualRecoveryEntryIfMatches', () => {

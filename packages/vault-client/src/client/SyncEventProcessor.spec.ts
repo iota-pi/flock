@@ -201,17 +201,19 @@ describe('SyncEventProcessor', () => {
     expect(progressListener).toHaveBeenCalledTimes(1)
   })
 
-  it('logs mutationFailed events with [SyncEventProcessor] tag', () => {
+  it('logs mutationFailed events, and tells the sink without the error text', () => {
     const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
     processor.handleSyncEvent({
       type: 'mutationFailed',
-      mutationType: 'updateItem',
+      mutationType: 'edit',
+      reason: 'deleted',
       error: 'Network timeout',
     })
 
     expect(errorSpy).toHaveBeenCalledWith(
-      '[SyncEventProcessor] Mutation updateItem failed: Network timeout'
+      '[SyncEventProcessor] Mutation edit failed: Network timeout'
     )
+    expect(sink.onMutationFailed).toHaveBeenCalledExactlyOnceWith({ mutationType: 'edit', reason: 'deleted' })
     errorSpy.mockRestore()
   })
 

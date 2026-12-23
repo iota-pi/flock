@@ -872,6 +872,29 @@ describe('SyncBridge', () => {
       await expect(SyncBridge.fullResync()).rejects.toThrow('SyncBridge not initialized')
     })
 
+    it.each([
+      ['mutateItem', 'edit', () => SyncBridge.mutateItem('item-1' as ItemId, {})],
+      ['createItem', 'create', () => SyncBridge.createItem({ id: 'item-1' as ItemId })],
+      ['storeItems', 'store', () => SyncBridge.storeItems([])],
+      ['mutateMetadata', 'metadata', () => SyncBridge.mutateMetadata({})],
+    ] as const)('tells the sink once when %s rejects, and still rejects', async (name, mutationType, call) => {
+      await SyncBridge.initialize('test-account')
+      sink.onMutationFailed.mockClear()
+      mockSyncApi[name].mockRejectedValueOnce(new Error('worker failed'))
+
+      await expect(call()).rejects.toThrow('worker failed')
+
+      expect(sink.onMutationFailed).toHaveBeenCalledExactlyOnceWith({ mutationType })
+    })
+
+    it('tells the sink about a change made while there is no worker', async () => {
+      sink.onMutationFailed.mockClear()
+
+      await expect(SyncBridge.mutateItem('item-1' as ItemId, {})).rejects.toThrow('SyncBridge not initialized')
+
+      expect(sink.onMutationFailed).toHaveBeenCalledExactlyOnceWith({ mutationType: 'edit' })
+    })
+
     it('forwards proxied method calls with arguments to syncApi when initialized', async () => {
       await SyncBridge.initialize('test-account')
 

@@ -25,6 +25,8 @@ export type ManualRecoveryStage = 'build' | 'upload'
  */
 export type ManualRecoveryDetail =
   | { code: 'decryptionFailed' }
+  /** Of a `localDecryption` entry: this device has a readable copy again, but couldn't get all of the server's */
+  | { code: 'serverCopyUnavailable' }
   | { code: 'hydrationFailed' }
   | { code: 'oversized'; sizeKb: number }
   | { code: 'snapshotFailed'; stage: ManualRecoveryStage }
@@ -94,6 +96,7 @@ export function sanitizeManualRecoveryDetail(value: unknown): ManualRecoveryDeta
   const detail = value as Record<string, unknown>
   switch (detail.code) {
     case 'decryptionFailed':
+    case 'serverCopyUnavailable':
     case 'hydrationFailed':
     case 'pushRefused':
     case 'waitingForChanges':
@@ -113,6 +116,9 @@ export function describeManualRecoveryDetail(detail: ManualRecoveryDetail): stri
   switch (detail.code) {
     case 'decryptionFailed':
       return 'Automated recovery is unavailable for this revision'
+    case 'serverCopyUnavailable':
+      return 'This device has a readable copy again, but the server\'s copy could not be fully downloaded. '
+        + 'This device\'s copy may be missing changes.'
     case 'hydrationFailed':
       return 'The item\'s snapshot from the server repeatedly failed to load'
     case 'oversized':

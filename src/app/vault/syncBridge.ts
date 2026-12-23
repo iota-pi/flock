@@ -1,11 +1,34 @@
 import * as Sentry from '@sentry/react'
 import { createSyncBridge } from '@vault/client'
-import type { SyncStateSink, SyncTelemetry } from '@vault/client'
+import type { MutationFailure, MutationType, SyncStateSink, SyncTelemetry } from '@vault/client'
 import { useAppStore } from '../../state/store'
 import type { Item } from '../../state/items'
 import type { AccountMetadata } from '../../state/metadata'
 import { goToMigration } from '../../migrate/detection'
 import { lockVault } from './session'
+
+// They say "may", because a change can be applied but fail before the device has recorded it
+const MUTATION_FAILED_MESSAGES: Record<MutationType, string> = {
+  edit: 'Your change may not have been saved. Please check it and try again.',
+  create: 'Your new item may not have been saved. Please check it and try again.',
+  store: 'Some of your changes may not have been saved. Please check them and try again.',
+  metadata: 'Your settings may not have been saved. Please check them and try again.',
+}
+
+/** There is one message at a time, and showing the one already on screen again changes nothing, so repeats don't pile up */
+function showMutationFailure({ mutationType, reason }: MutationFailure): void {
+  const { isQuotaExceeded, setMessage } = useAppStore.getState()
+  if (reason === 'deleted') {
+    setMessage({
+      severity: 'error',
+      message: "The item you were editing has been deleted, so your change wasn't saved.",
+    })
+    return
+  }
+  // QuotaWarningSnackbar already says that changes can't be saved, and stays until they can
+  if (isQuotaExceeded) return
+  setMessage({ severity: 'error', message: MUTATION_FAILED_MESSAGES[mutationType] })
+}
 
 export const storeSink: SyncStateSink<Item, AccountMetadata> = {
   updateItems: updates => useAppStore.getState().updateItemsFromServer(updates),
@@ -29,6 +52,7 @@ export const storeSink: SyncStateSink<Item, AccountMetadata> = {
   onDataRestored: () => useAppStore.getState().incrementGeneration(),
   onLocalDataUnavailable: details => useAppStore.getState().setLocalDataUnavailable(details),
   onDisplaced: () => useAppStore.getState().setDisplaced(true),
+  onMutationFailed: showMutationFailure,
   onMigrationRequired: () => {
     const { account } = useAppStore.getState()
     void (async () => {

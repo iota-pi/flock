@@ -106,7 +106,7 @@ function SubscriptionDialog({
       setSaving(true)
       try {
         if (autoSnooze !== autoSnoozePref) {
-          void setAutoSnoozePref(autoSnooze)
+          void setAutoSnoozePref(autoSnooze).catch(log.error)
         }
         if (enabled) {
           await onSave([hour])

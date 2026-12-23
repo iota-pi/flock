@@ -1,5 +1,5 @@
 import type { ItemId } from '@vault/shared'
-import type { MigrationRequiredReason, SyncProgress, SyncStatus, VaultDoc, VaultMetadata } from '../shared/types'
+import type { MigrationRequiredReason, MutationFailure, SyncProgress, SyncStatus, VaultDoc, VaultMetadata } from '../shared/types'
 
 /**
  * Where the main-thread sync client writes the state it receives from the sync worker.
@@ -55,6 +55,12 @@ export interface SyncStateSink<TDoc extends VaultDoc = VaultDoc, TMeta extends V
    * See "One active tab" in docs/sync-design.md.
    */
   onDisplaced?(): void
+  /**
+   * Called when a change by the user may not have been stored, whether the worker reported it or the
+   * call to the worker rejected. The app should tell the user, who may think it was saved. It's called
+   * for every failed change, so the app should combine repeats.
+   */
+  onMutationFailed?(failure: MutationFailure): void
 }
 
 /** Error reporting and diagnostics, for example backed by Sentry */

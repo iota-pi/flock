@@ -195,4 +195,39 @@ describe('DataRecoveryDialog', () => {
 
     expect(handleReplaceFromServer).toHaveBeenCalledWith('item-unreadable')
   })
+
+  it('offers to overwrite the server with a local copy that a failed replace left readable, after confirming', async () => {
+    const handleForceOverwriteCorruptedItem = vi.fn()
+    vi.spyOn(dataRecoveryHook, 'useDataRecovery').mockReturnValue({
+      recoveryItems: [
+        {
+          id: 'item-restored',
+          itemId: 'item-restored' as ItemId,
+          reason: 'The server copy could not be downloaded',
+          detail: { code: 'serverCopyUnavailable' },
+          kind: 'localDecryption',
+          createdAt: Date.now(),
+        },
+      ],
+      isRetrying: null,
+      handleDismissRecoveryItem: vi.fn(),
+      handleRetryCorruptedItem: vi.fn(),
+      handleForceOverwriteCorruptedItem,
+      handleForceDeleteCorruptedItem: vi.fn(),
+      handleRecreateItem: vi.fn(),
+      handleReplaceFromServer: vi.fn(),
+      handleCompactItem: vi.fn(),
+    })
+
+    render(<DataRecoveryDialog open={true} onClose={onClose} />)
+
+    expect(screen.queryByText("This device's copy can't be read")).toBeNull()
+    expect(screen.getByRole('button', { name: /replace from server/i })).toBeDefined()
+    fireEvent.click(screen.getByRole('button', { name: /overwrite with local cache/i }))
+    expect(handleForceOverwriteCorruptedItem).not.toHaveBeenCalled()
+
+    fireEvent.click(await screen.findByRole('button', { name: /^overwrite server copy$/i }))
+
+    expect(handleForceOverwriteCorruptedItem).toHaveBeenCalledWith('item-restored')
+  })
 })

@@ -1,4 +1,4 @@
-import type { VaultDoc } from '../shared/types'
+import type { MutationFailure, VaultDoc } from '../shared/types'
 import type { SyncDomainHooks } from './domain'
 import type { ClientEventHub } from './SyncEventHub'
 import type { AutomergeDocStore, AutomergeIndexManager } from './docStore'
@@ -100,11 +100,11 @@ export class ItemOperations {
 
   private async handleMutationFailure(
     id: ItemId,
-    mutationType: 'edit' | 'create',
+    failure: MutationFailure,
     error: string,
     syncTrueState = true,
   ): Promise<void> {
-    this.deps.eventHub.emit({ type: 'mutationFailed', mutationType, error })
+    this.deps.eventHub.emit({ type: 'mutationFailed', ...failure, error })
     if (syncTrueState) {
       await this.emitTrueState(id)
     }
@@ -123,12 +123,12 @@ export class ItemOperations {
           await this.deps.indexManager.removeItemIds([id])
         }
       } else if (result === 'refusedDeleted') {
-        await this.handleMutationFailure(id, 'edit', `Cannot edit deleted item ${id}`)
+        await this.handleMutationFailure(id, { mutationType: 'edit', reason: 'deleted' }, `Cannot edit deleted item ${id}`)
       } else {
-        await this.handleMutationFailure(id, 'edit', `Failed to update document ${id}`)
+        await this.handleMutationFailure(id, { mutationType: 'edit' }, `Failed to update document ${id}`)
       }
     } catch (err) {
-      await this.handleMutationFailure(id, 'edit', errorMessage(err))
+      await this.handleMutationFailure(id, { mutationType: 'edit' }, errorMessage(err))
     }
   }
 
@@ -156,11 +156,27 @@ export class ItemOperations {
       await this.createDocumentOrThrow(item)
     } catch (err) {
       const refused = err instanceof DocumentCreateRefusedError
-      await this.handleMutationFailure(item.id, 'create', errorMessage(err), refused)
+      await this.handleMutationFailure(item.id, { mutationType: 'create' }, errorMessage(err), refused)
     }
   }
 
-  async storeItems(items: VaultDoc[], options: StoreItemsOptions = {}): Promise<void> {
+  /**
+   * Stores items the user changed. Resolves with whether all of them were stored, having told the app
+   * once if any weren't. Sync stores what it receives with `storeItems`, whose failures aren't the user's.
+   */
+  async saveItems(items: VaultDoc[]): Promise<boolean> {
+    const failedCount = await this.storeItems(items)
+    if (failedCount === 0) return true
+    this.deps.eventHub.emit({
+      type: 'mutationFailed',
+      mutationType: 'store',
+      error: `Failed to store ${failedCount} of ${items.length} items`,
+    })
+    return false
+  }
+
+  /** Resolves with how many of the items couldn't be stored */
+  async storeItems(items: VaultDoc[], options: StoreItemsOptions = {}): Promise<number> {
     const { markDirty = true } = options
     const failedItems: VaultDoc[] = []
     const succeededActiveIds: ItemId[] = []
@@ -214,6 +230,7 @@ export class ItemOperations {
     for (const item of failedItems) {
       await this.emitTrueState(item.id)
     }
+    return failedItems.length
   }
 
   /** The settings document has a fixed ID, so deleting or recreating it would lose it for good */

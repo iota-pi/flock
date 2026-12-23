@@ -1,5 +1,5 @@
 import type { ClientEvent } from '../worker/SyncEventHub'
-import type { VaultDoc, VaultMetadata } from '../shared/types'
+import type { MutationFailure, VaultDoc, VaultMetadata } from '../shared/types'
 import { noopTelemetry, type SyncStateSink, type SyncTelemetry } from './host'
 import type { ManualRecoveryEntry } from '../shared/manualRecoveryStore'
 import { SYNC_BATCH_SIZES } from '../shared/syncConfig'
@@ -41,6 +41,11 @@ export class SyncEventProcessor<TDoc extends VaultDoc = VaultDoc, TMeta extends 
   private setSyncWarning(message: string, fromQuota = false): void {
     this.sink.setSyncWarning(message)
     this.quotaWarning = fromQuota ? message : null
+  }
+
+  /** Tells the app that a change by the user may not have been stored */
+  reportMutationFailure({ mutationType, reason }: MutationFailure): void {
+    this.sink.onMutationFailed?.({ mutationType, ...(reason && { reason }) })
   }
 
   setRecoveryEntries(entries: ManualRecoveryEntry[]): void {
@@ -114,6 +119,7 @@ export class SyncEventProcessor<TDoc extends VaultDoc = VaultDoc, TMeta extends 
         break
       case 'mutationFailed':
         log.error(`Mutation ${event.mutationType} failed: ${event.error}`)
+        this.reportMutationFailure(event)
         break
       case 'startRequest':
         this.sink.startRequest()
