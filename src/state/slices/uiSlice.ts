@@ -2,6 +2,7 @@ import type { StateCreator } from 'zustand'
 import { DEFAULT_FILTER_CRITERIA, type FilterCriterion } from '../../utils/customFilter'
 import { getOnlineState } from '@vault/client'
 import type { AppStore } from '../store'
+import type { UpdateNotice } from '../../app/updateNotice'
 
 export interface UIState {
   activeRequests: number
@@ -13,6 +14,10 @@ export interface UIState {
    * one is active, which taking the update would interrupt (see src/app/appUpdate.ts)
    */
   appUpdateHeld: boolean
+  /** The page is about to reload into a new version, and may be locking first */
+  appUpdateApplying: boolean
+  /** What to say about the update this page has just come back from, until that's been shown */
+  appUpdateNotice: UpdateNotice | null
   darkMode: boolean | null
   /**
    * Whether the delete account dialog is open. It lives in the store, and the dialog in App, because
@@ -50,6 +55,8 @@ const initialUiState: UIState = {
   appUpdateReady: false,
   appUpdateDismissed: false,
   appUpdateHeld: false,
+  appUpdateApplying: false,
+  appUpdateNotice: null,
   darkMode: null,
   deleteAccountOpen: false,
   filters: DEFAULT_FILTER_CRITERIA,

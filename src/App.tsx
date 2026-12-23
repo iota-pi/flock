@@ -25,6 +25,7 @@ import LocalDataUnavailableDialog from './components/dialogs/LocalDataUnavailabl
 import DisplacedDialog from './components/dialogs/DisplacedDialog'
 import DeleteAccountDialog from './components/dialogs/DeleteAccountDialog'
 import AppUpdateSnackbar from './components/AppUpdateSnackbar'
+import AppUpdatedSnackbar from './components/AppUpdatedSnackbar'
 import BackupReminderSnackbar from './components/BackupReminderSnackbar'
 import StoragePersistenceNotice from './components/StoragePersistenceNotice'
 
@@ -124,6 +125,7 @@ function RootLayout() {
 
       <QuotaWarningSnackbar onOpenDetails={() => setIsQuotaDialogOpen(true)} />
       <AppUpdateSnackbar />
+      <AppUpdatedSnackbar />
       {loggedIn && <BackupReminderSnackbar />}
       <QuotaExceededDialog
         open={isQuotaDialogOpen}

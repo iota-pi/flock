@@ -2,10 +2,13 @@ import type { Mock } from 'vitest'
 import type { RegisterSWOptions } from 'vite-plugin-pwa/types'
 import * as Sentry from '@sentry/react'
 import * as appUpdate from './appUpdate'
+import * as appVersion from './appVersion'
 import { IDLE_WINDOW_LOCK } from './idleWindows'
+import { takeUpdateNotice } from './updateNotice'
 import { FLOCK_STORAGE_NAMES } from './vault/storageNames'
 import { configureVaultStorageNames } from '@vault/client/storageNames'
 import { installFakeWindowLocks, type FakeWindowLocks } from '../utils/fakeWindowLocks'
+import { spyOnExports } from '../utils/testUtils'
 import { isAppUpdateAvailable } from '../state/slices/uiSlice'
 import { useAppStore } from '../state/store'
 
@@ -731,6 +734,84 @@ describe('app updates', () => {
         await vi.advanceTimersByTimeAsync(0)
         expect(lockBeforeReload).toHaveBeenCalledTimes(1)
         expect(reload).toHaveBeenCalledTimes(1)
+      })
+    })
+
+    describe('telling the user', () => {
+      let release: string
+
+      beforeEach(() => {
+        sessionStorage.clear()
+        release = 'old'
+        spyOnExports(appVersion, { getAppRelease: () => release })
+      })
+
+      afterEach(() => {
+        sessionStorage.clear()
+      })
+
+      /** Loads the page that follows, running the new version */
+      function loadNextPage() {
+        stopAppUpdates()
+        release = 'new'
+        register()
+        return useAppStore.getState().appUpdateNotice
+      }
+
+      it('says so while a version is applied, until it stalls', async () => {
+        vi.useFakeTimers()
+        register()
+        expect(useAppStore.getState().appUpdateApplying).toBe(false)
+        await vi.advanceTimersByTimeAsync(100)
+        expect(useAppStore.getState().appUpdateApplying).toBe(true)
+        await vi.advanceTimersByTimeAsync(appUpdate.TAKEOVER_TIMEOUT_MS)
+        expect(useAppStore.getState().appUpdateApplying).toBe(false)
+        expect(loadNextPage()).toBeNull()
+      })
+
+      it('says so while a logged-in page locks', async () => {
+        await registerUsedPage()
+        stopAppUpdates()
+        register({ lockBeforeReload: () => new Promise<void>(() => {}) })
+        useAppStore.setState({ loggedIn: true })
+        options.onNeedRefresh?.()
+        appUpdate.forceAppUpdate()
+        expect(useAppStore.getState().appUpdateApplying).toBe(true)
+      })
+
+      it('tells the next page about a version applied by itself', async () => {
+        register()
+        await vi.waitFor(() => expect(skipWaitingSent()).toBe(true))
+        takeOver()
+        expect(loadNextPage()).toBe('updated')
+        // An ordinary reload
+        expect(loadNextPage()).toBeNull()
+      })
+
+      it('tells the next page that a forced update locked the app', async () => {
+        await registerUsedPage()
+        stopAppUpdates()
+        register({ lockBeforeReload: async () => { useAppStore.setState({ loggedIn: false }) } })
+        useAppStore.setState({ loggedIn: true })
+        options.onNeedRefresh?.()
+        appUpdate.forceAppUpdate()
+        await vi.waitFor(() => expect(updateSW).toHaveBeenCalledTimes(1))
+        takeOver()
+        expect(reload).toHaveBeenCalledTimes(1)
+        expect(loadNextPage()).toBe('forcedLock')
+      })
+
+      it('says nothing about a version that another window applied', async () => {
+        await registerUsedPage()
+        takeOver()
+        expect(reload).toHaveBeenCalledTimes(1)
+        expect(takeUpdateNotice()).toBeNull()
+      })
+
+      it('tells the next page why a build that could not carry on reloaded', async () => {
+        await registerUsedPage()
+        appUpdate.lockThenReload()
+        expect(loadNextPage()).toBe('forced')
       })
     })
 
