@@ -25,7 +25,9 @@
     "vitest.config.ts",
     "vitest.setup.ts",
     "vitest.dynamodb.ts",
-    "scripts"
+    "vitest.appUpdate.config.ts",
+    "scripts",
+    "e2e"
   ],
   "exclude": [
     "node_modules",
