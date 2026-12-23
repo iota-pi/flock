@@ -30,6 +30,8 @@ export interface LifecycleState {
   phase: LifecyclePhase
   /** Failed starts in a row, which picks the retry delay. Only a success or a new `initialize` resets it. */
   initFailures: number
+  /** Starts in a row that failed because the worker's script couldn't be loaded, reset as `initFailures` is */
+  loadFailures: number
   /** The latest run's number, so a run can tell that a newer one or a shutdown superseded it */
   lastRun: number
 }
@@ -37,7 +39,11 @@ export interface LifecycleState {
 export type LifecycleEvent =
   | { type: 'initialize'; accountId: string }
   | { type: 'runSucceeded'; run: number }
-  | { type: 'runFailed'; run: number }
+  /**
+   * `loadFailed` means the worker's script couldn't be loaded though the device was online. Offline,
+   * a failed load says nothing about whether the script still exists.
+   */
+  | { type: 'runFailed'; run: number; loadFailed: boolean }
   /** The retry or restart timer fired */
   | { type: 'timerFired' }
   /** The ready worker crashed. `willRestart` is false once it has crashed too often. */
@@ -59,6 +65,8 @@ export type LifecycleEffect =
   | { type: 'reportRetry'; delayMs: number }
   /** Starting failed too often, so sync is offline until something initializes again */
   | { type: 'reportFatal' }
+  /** The worker's script keeps failing to load, so retrying may never help and the app should recover */
+  | { type: 'reportLoadFailed' }
   | { type: 'reportOffline' }
   /** Close the worker without resetting what the app shows, then tell the app it was displaced */
   | { type: 'closeDisplaced'; accountId: string }
@@ -71,10 +79,14 @@ export interface LifecycleTransition {
 /** Failed starts retried before giving up, each after the next of `INIT_RETRY_DELAYS` */
 export const MAX_INIT_RETRIES = 5
 export const INIT_RETRY_DELAYS: readonly number[] = [2000, 5000, 10000, 30000, 60000]
+/** Failed loads in a row before the app is told. One can be a passing network fault, which the first retry gets past. */
+export const LOAD_FAILURES_BEFORE_REPORT = 2
+
+const NO_FAILURES = { initFailures: 0, loadFailures: 0 }
 
 export const INITIAL_LIFECYCLE_STATE: LifecycleState = {
   phase: { kind: 'idle' },
-  initFailures: 0,
+  ...NO_FAILURES,
   lastRun: 0,
 }
 
@@ -134,21 +146,25 @@ export function transitionLifecycle(state: LifecycleState, event: LifecycleEvent
     case 'initialize':
       // A worker for the account that is running or on its way serves this
       if (isActiveFor(phase, event.accountId)) return unchanged(state)
-      return startRun({ ...state, initFailures: 0 }, event.accountId, leave(phase))
+      return startRun({ ...state, ...NO_FAILURES }, event.accountId, leave(phase))
 
     case 'runSucceeded':
       if (!isCurrentRun(state, event.run) || phase.kind !== 'starting') return unchanged(state)
       return {
-        state: { ...state, phase: { kind: 'ready', accountId: phase.accountId }, initFailures: 0 },
+        state: { ...state, phase: { kind: 'ready', accountId: phase.accountId }, ...NO_FAILURES },
         effects: [{ type: 'ready' }],
       }
 
     case 'runFailed': {
       if (!isCurrentRun(state, event.run) || phase.kind !== 'starting') return unchanged(state)
+      const loadFailures = event.loadFailed ? state.loadFailures + 1 : 0
+      const loadReport: LifecycleEffect[] = loadFailures >= LOAD_FAILURES_BEFORE_REPORT
+        ? [{ type: 'reportLoadFailed' }]
+        : []
       if (state.initFailures >= MAX_INIT_RETRIES) {
         return {
-          state: { ...state, phase: { kind: 'idle' }, initFailures: 0 },
-          effects: [{ type: 'reportFatal' }],
+          state: { ...state, phase: { kind: 'idle' }, ...NO_FAILURES },
+          effects: [{ type: 'reportFatal' }, ...loadReport],
         }
       }
       const delayMs = initRetryDelay(state.initFailures)
@@ -157,8 +173,9 @@ export function transitionLifecycle(state: LifecycleState, event: LifecycleEvent
           ...state,
           phase: { kind: 'retryWaiting', accountId: phase.accountId },
           initFailures: state.initFailures + 1,
+          loadFailures,
         },
-        effects: [{ type: 'armTimer', delayMs }, { type: 'reportRetry', delayMs }],
+        effects: [{ type: 'armTimer', delayMs }, { type: 'reportRetry', delayMs }, ...loadReport],
       }
     }
 
@@ -178,7 +195,7 @@ export function transitionLifecycle(state: LifecycleState, event: LifecycleEvent
 
     case 'shutdown':
       if (phase.kind === 'shuttingDown') return unchanged(state)
-      return { state: { ...state, phase: { kind: 'shuttingDown' }, initFailures: 0 }, effects: leave(phase) }
+      return { state: { ...state, phase: { kind: 'shuttingDown' }, ...NO_FAILURES }, effects: leave(phase) }
 
     case 'shutdownFinished':
       // An initialize during the shutdown took over, and reports its own status
@@ -188,7 +205,7 @@ export function transitionLifecycle(state: LifecycleState, event: LifecycleEvent
     case 'displaced':
       if (phase.kind !== 'ready' && phase.kind !== 'starting') return unchanged(state)
       return {
-        state: { ...state, phase: { kind: 'displaced', accountId: phase.accountId }, initFailures: 0 },
+        state: { ...state, phase: { kind: 'displaced', accountId: phase.accountId }, ...NO_FAILURES },
         effects: [...leave(phase), { type: 'closeDisplaced', accountId: phase.accountId }],
       }
   }

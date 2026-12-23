@@ -13,7 +13,7 @@ import { styled } from '@mui/material/styles'
 import { ROUTES } from './routes'
 import { resolveRedirectRoute, type RedirectRouteState } from './redirectUtils'
 import { useAppStore } from 'src/state/store'
-import { checkForAppUpdate, isApplyingAppUpdate, whenUpdateCheckSettled, whileLoggingIn } from 'src/app/appUpdate'
+import { checkForAppUpdate, forceAppUpdate, isApplyingAppUpdate, whenUpdateCheckSettled, whileLoggingIn } from 'src/app/appUpdate'
 import { isChunkLoadError, recoverFromChunkLoadError } from 'src/app/brokenBuild'
 import {
   FingerprintIcon,
@@ -283,7 +283,7 @@ function LoginPage() {
         if (isChunkLoadError(error)) {
           log.warn('Part of the app failed to load; updating', error)
           failLogin(APP_RELOADING)
-          void recoverFromChunkLoadError(failLogin)
+          void recoverFromChunkLoadError({ showWarning: failLogin, applyUpdate: forceAppUpdate })
           return
         }
         log.error('Error during vault initialization:', error)
@@ -312,7 +312,7 @@ function LoginPage() {
         setShowPasswordForm(true)
         if (isChunkLoadError(err)) {
           setError(APP_RELOADING)
-          void recoverFromChunkLoadError(setError)
+          void recoverFromChunkLoadError({ showWarning: setError, applyUpdate: forceAppUpdate })
         } else if (err instanceof StaleBiometricKeyError) {
           setError(
             `Your password or account security changed on another device, so ${biometricLabel} unlock was turned off. `

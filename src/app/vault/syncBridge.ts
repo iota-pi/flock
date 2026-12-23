@@ -5,6 +5,8 @@ import { useAppStore } from '../../state/store'
 import type { Item } from '../../state/items'
 import type { AccountMetadata } from '../../state/metadata'
 import { goToMigration } from '../../migrate/detection'
+import { forceAppUpdate } from '../appUpdate'
+import { recoverFromWorkerLoadFailure } from '../brokenBuild'
 import { lockVault } from './session'
 
 // They say "may", because a change can be applied but fail before the device has recorded it
@@ -52,6 +54,12 @@ export const storeSink: SyncStateSink<Item, AccountMetadata> = {
   onDataRestored: () => useAppStore.getState().incrementGeneration(),
   onLocalDataUnavailable: details => useAppStore.getState().setLocalDataUnavailable(details),
   onDisplaced: () => useAppStore.getState().setDisplaced(true),
+  onWorkerLoadFailed: () => {
+    void recoverFromWorkerLoadFailure({
+      showWarning: message => useAppStore.getState().setSyncWarning(message),
+      applyUpdate: forceAppUpdate,
+    })
+  },
   onMutationFailed: showMutationFailure,
   onMigrationRequired: () => {
     const { account } = useAppStore.getState()

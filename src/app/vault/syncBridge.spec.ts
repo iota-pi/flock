@@ -3,6 +3,8 @@ import { lockVault } from './session'
 import { goToMigration } from '../../migrate/detection'
 import { useAppStore } from '../../state/store'
 import * as sessionModule from './session'
+import * as brokenBuildModule from '../brokenBuild'
+import { forceAppUpdate } from '../appUpdate'
 import * as detectionModule from '../../migrate/detection'
 import { spyOnExports } from '../../utils/testUtils'
 
@@ -47,6 +49,17 @@ describe('storeSink', () => {
 
       expect(useAppStore.getState().message).toBeNull()
     })
+  })
+
+  it("recovers from a worker that can't be loaded as from a broken build", () => {
+    const recover = vi.spyOn(brokenBuildModule, 'recoverFromWorkerLoadFailure').mockResolvedValue()
+
+    storeSink.onWorkerLoadFailed?.()
+
+    expect(recover).toHaveBeenCalledExactlyOnceWith({ showWarning: expect.any(Function), applyUpdate: forceAppUpdate })
+    recover.mock.calls[0][0].showWarning('Out of date')
+    expect(useAppStore.getState().syncWarning).toBe('Out of date')
+    useAppStore.getState().clearSyncWarning()
   })
 
   it('locks the vault and sends the account to the migration app when migration is required', async () => {
