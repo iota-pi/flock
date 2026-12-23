@@ -50,6 +50,8 @@ export type { SyncStateSink, SyncTelemetry } from './client/host'
 export type {
   DataVersionStatus,
   MigrationRequiredReason,
+  MutationFailure,
+  MutationType,
   ReencryptCallOptions,
   ReencryptResult,
   SyncDiagnostics,

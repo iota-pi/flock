@@ -49,6 +49,7 @@ export function createFakeSink() {
     onLocalDataUnavailable: vi.fn(),
     beforeRetiringLegacyStores: vi.fn(),
     onDisplaced: vi.fn(),
+    onMutationFailed: vi.fn(),
   } satisfies SyncStateSink & { state: FakeSyncState }
   return sink
 }

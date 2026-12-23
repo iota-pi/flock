@@ -100,7 +100,7 @@ describe('AccountSettings', () => {
     const settings = createSettings()
     await settings.load()
 
-    await settings.mutate({ prayerGoal: 5, sortCriteria: [{ type: 'name', reverse: true }] })
+    expect(await settings.mutate({ prayerGoal: 5, sortCriteria: [{ type: 'name', reverse: true }] })).toBe(true)
 
     expect(await readDoc()).toEqual({ prayerGoal: 5 })
     expect(indexManager.metadata).toEqual({ sortCriteria: [{ type: 'name', reverse: true }] })
@@ -166,7 +166,7 @@ describe('AccountSettings', () => {
     await settings.load()
     indexManager.updateMetadata.mockRejectedValueOnce(new Error('Storage failure'))
 
-    await settings.mutate({ sortCriteria: [{ type: 'name', reverse: false }] })
+    expect(await settings.mutate({ sortCriteria: [{ type: 'name', reverse: false }] })).toBe(false)
 
     expect(emit).toHaveBeenCalledWith({ type: 'mutationFailed', mutationType: 'metadata', error: 'Storage failure' })
     expect(lastEmittedMetadata()).toEqual({ sortCriteria: [] })

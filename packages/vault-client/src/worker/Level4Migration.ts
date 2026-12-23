@@ -15,7 +15,7 @@ export interface Level4MigrationDeps {
   docStore: Pick<AutomergeDocStore, 'getAutomergeItem'>
   itemSyncState: Pick<ItemSyncState, 'isDirty'>
   snapshotSchedule: Pick<SnapshotSchedule, 'markItemsDirtyNow'>
-  storeItems: (items: VaultDoc[]) => Promise<void>
+  storeItems: (items: VaultDoc[]) => Promise<unknown>
 }
 
 /**

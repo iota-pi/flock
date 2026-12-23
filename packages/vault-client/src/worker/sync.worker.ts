@@ -334,7 +334,7 @@ export class SyncWorker implements SyncApi {
     this.withContext(ctx => ctx.services.itemOperations.createItem(item))
 
   storeItems = (items: VaultDoc[]) =>
-    this.withContext(ctx => ctx.services.itemOperations.storeItems(items))
+    this.withContext(ctx => ctx.services.itemOperations.saveItems(items))
 
   mutateMetadata = (changes: Partial<VaultMetadata>) =>
     this.withContext(ctx => ctx.services.accountSettings.mutate(changes))

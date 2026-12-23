@@ -41,9 +41,9 @@ beforeEach(() => {
   spyOnExports(syncBridgeModule, {
     SyncBridge: {
       mutateItem: vi.fn(async () => {}),
-      storeItems: vi.fn(async () => {}),
+      storeItems: vi.fn(async () => true),
       createItem: vi.fn(async () => {}),
-      mutateMetadata: vi.fn(async () => {}),
+      mutateMetadata: vi.fn(async () => true),
       clearAutomergeDocStore: vi.fn(async () => {}),
       shutdown: vi.fn(async () => {}),
     }
@@ -73,6 +73,7 @@ describe('local-first mutations', () => {
 
     vi.mocked(SyncBridge.mutateMetadata).mockImplementation(async (changes: Partial<AccountMetadata>) => {
       Object.assign(metadataState, changes)
+      return true
     })
 
     useAppStore.setState({ items: {}, metadata: metadataState as AccountMetadata })
@@ -259,6 +260,32 @@ describe('local-first mutations', () => {
 
     expect(metadataState.prayerGoal).toBe(25)
     expect(metadataState.sortCriteria).toEqual([{ type: 'name', reverse: false }])
+  })
+
+  describe('changes the worker could not store', () => {
+    it('rejects storeItems without rolling back, since the worker sends the true state', async () => {
+      vi.mocked(SyncBridge.storeItems).mockResolvedValueOnce(false)
+
+      await expect(storeItems(getBlankPerson('p1' as ItemId, false))).rejects.toThrow('could not be saved')
+
+      expect(mockStoreState.updateItemsFromServer).not.toHaveBeenCalled()
+    })
+
+    it('rejects setMetadata without rolling back', async () => {
+      vi.mocked(SyncBridge.mutateMetadata).mockResolvedValueOnce(false)
+
+      await expect(setMetadata({ prayerGoal: 7 })).rejects.toThrow('could not be saved')
+
+      expect(mockStoreState.updateMetadata).toHaveBeenCalledTimes(1)
+    })
+
+    it('drops an edit that arrives after the item was deleted here', async () => {
+      useAppStore.setState({ items: { p1: { ...getBlankPerson('p1' as ItemId, false), deleted: true } } })
+
+      await mutateItem('p1' as ItemId, { name: 'Late commit' })
+
+      expect(SyncBridge.mutateItem).not.toHaveBeenCalled()
+    })
   })
 
   describe('optimistic update rollbacks on worker failure', () => {

@@ -18,6 +18,9 @@ import {
 } from '../../utils/customSort'
 import { RemoveIcon } from '../Icons'
 import { useSortCriteria } from '../../state/selectors'
+import { createLogger } from 'src/utils/logger'
+
+const log = createLogger('SortDialog')
 
 
 interface Props {
@@ -165,7 +168,7 @@ function SortDialog({
   )
   const handleDone = useCallback(
     () => {
-      setSortCriteria(localCriteria)
+      setSortCriteria(localCriteria).catch(log.error)
       onClose()
     },
     [localCriteria, onClose, setSortCriteria],

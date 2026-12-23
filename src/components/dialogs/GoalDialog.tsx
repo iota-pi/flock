@@ -10,7 +10,10 @@ import TextField from '@mui/material/TextField'
 import Typography from '@mui/material/Typography'
 
 import { useMetadata } from '../../state/selectors'
+import { createLogger } from 'src/utils/logger'
 import { ResetIcon, SaveIcon, WarningIcon } from '../Icons'
+
+const log = createLogger('GoalDialog')
 
 
 interface Props {
@@ -50,7 +53,7 @@ function GoalDialog({
   const handleDone = useCallback(
     () => {
       if (!error && parseInt(newGoal) !== goal) {
-        setGoal(parseInt(newGoal))
+        setGoal(parseInt(newGoal)).catch(log.error)
       }
       onClose()
     },

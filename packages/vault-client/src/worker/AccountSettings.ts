@@ -118,7 +118,8 @@ export class AccountSettings {
     this.emit()
   }
 
-  async mutate(changes: Partial<VaultMetadata>): Promise<void> {
+  /** Resolves with whether the changes were stored, having told the app if they weren't */
+  async mutate(changes: Partial<VaultMetadata>): Promise<boolean> {
     try {
       const synced: VaultMetadata = {}
       const local: VaultMetadata = {}
@@ -136,9 +137,11 @@ export class AccountSettings {
       if (Object.keys(local).length > 0) {
         await this.deps.indexManager.updateMetadata(local)
       }
+      return true
     } catch (err) {
       this.deps.eventHub.emit({ type: 'mutationFailed', mutationType: 'metadata', error: errorMessage(err) })
       this.emit()
+      return false
     }
   }
 

@@ -15,6 +15,18 @@ import { createLogger } from 'src/utils/logger'
 
 const log = createLogger('itemMutations')
 
+/**
+ * Thrown when the worker couldn't store some of a change, so that callers don't report success. The
+ * worker sends the true state itself, so what was changed optimistically isn't rolled back, and the
+ * user has already been told (see `onMutationFailed` in syncBridge.ts).
+ */
+class NotSavedError extends Error {
+  constructor() {
+    super('Some changes could not be saved')
+    this.name = 'NotSavedError'
+  }
+}
+
 function formatIssues(error: z.ZodError): string {
   return error.issues
     .map(issue => `${issue.path.join('.') || '<root>'}: ${issue.message}`)
@@ -181,6 +193,11 @@ export function mutateItem(
   if (!item) {
     throw new Error(`Item not found: ${itemId}`)
   }
+  // A debounced field can commit after its item was deleted here. The worker would refuse the edit, and
+  // the user would be told about a change they threw away.
+  if (item.deleted && !changes.deleted) {
+    return Promise.resolve()
+  }
   if (item.isNew) {
     changes = { ...changes, isNew: undefined }
   }
@@ -205,13 +222,15 @@ export async function storeItems(
     applyOptimisticItemUpdate(item.id, { ...item, isNew: undefined })
   )
 
+  let saved: boolean
   try {
-    await SyncBridge.storeItems(current)
+    saved = await SyncBridge.storeItems(current)
   } catch (error) {
     log.error('storeItems SyncBridge error:', error)
     rollbacks.forEach(rollback => rollback())
     throw error
   }
+  if (!saved) throw new NotSavedError()
 
   return current
 }
@@ -292,13 +311,15 @@ export async function setMetadata(
 
   const rollback = applyOptimisticMetadataUpdate(nextMetadata)
 
+  let saved: boolean
   try {
-    await SyncBridge.mutateMetadata(nextMetadata)
+    saved = await SyncBridge.mutateMetadata(nextMetadata)
   } catch (error) {
     log.error('setMetadata SyncBridge error:', error)
     rollback()
     throw error
   }
+  if (!saved) throw new NotSavedError()
 
   return nextMetadata
 }

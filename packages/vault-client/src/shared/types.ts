@@ -13,6 +13,16 @@ export type VaultDoc = {
 /** Account-level settings stored with the local item index */
 export type VaultMetadata = Record<string, unknown>
 
+/** What the user was doing when a change failed: `store` saves several documents at once */
+export type MutationType = 'edit' | 'create' | 'store' | 'metadata'
+
+/** A change by the user that may not have been stored. It never carries the change's content. */
+export interface MutationFailure {
+  mutationType: MutationType
+  /** `deleted`: refused because the document has been deleted, which is final. Trying again won't help. */
+  reason?: 'deleted'
+}
+
 export type SyncStatus = 'idle' | 'connecting' | 'syncing' | 'offline' | 'degraded' | 'dead'
 
 /** Local changes on this device that the server doesn't have yet, which clearing local data would lose */

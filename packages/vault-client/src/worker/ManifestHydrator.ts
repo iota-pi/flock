@@ -77,7 +77,7 @@ export interface ManifestHydratorDeps {
   itemSyncState: Pick<ItemSyncState, 'recordMerged'>
   snapshotSchedule: Pick<SnapshotSchedule, 'markItemDirty'>
   keys: KeyProvider
-  storeItems: (items: VaultDoc[], options?: StoreItemsOptions) => Promise<void>
+  storeItems: (items: VaultDoc[], options?: StoreItemsOptions) => Promise<unknown>
   /**
    * Records an item whose snapshot didn't decrypt, with the version that failed. Awaited once the rest
    * of the batch is stored; a failure fails the fetch, so the poll fails and the item is fetched again.

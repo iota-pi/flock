@@ -3,7 +3,7 @@ import type * as Comlink from 'comlink'
 import { hasVaultKey, reloadKeyringFromStorage, syncKeyringFromServer } from '../keys/vault'
 import { handleSessionExpired, getVaultSession, onLateSession } from '../keys/session'
 import type { ManualRecoveryEntry } from '../shared/manualRecoveryStore'
-import type { ReencryptCallOptions, ReencryptResult, ReencryptScope, SyncDiagnostics, VaultDoc, VaultMetadata } from '../shared/types'
+import type { MutationType, ReencryptCallOptions, ReencryptResult, ReencryptScope, SyncDiagnostics, VaultDoc, VaultMetadata } from '../shared/types'
 import type { SyncApi } from '../worker/syncProtocol'
 import { WorkerLifecycleManager, type WorkerShutdownOptions } from './WorkerLifecycleManager'
 import { SyncEventProcessor } from './SyncEventProcessor'
@@ -370,10 +370,30 @@ export class SyncBridgeService<TDoc extends VaultDoc = VaultDoc, TMeta extends V
     return call as SyncApi<TDoc, TMeta>[K]
   }
 
-  readonly mutateItem = this.forward('mutateItem')
-  readonly createItem = this.forward('createItem')
-  readonly storeItems = this.forward('storeItems')
-  readonly mutateMetadata = this.forward('mutateMetadata')
+  /**
+   * Forwards a change by the user, telling the app if the call rejects (such as when the worker isn't
+   * running). The worker reports the failures it handles itself with `mutationFailed` events.
+   */
+  private forwardMutation<K extends 'mutateItem' | 'createItem' | 'storeItems' | 'mutateMetadata'>(
+    name: K,
+    mutationType: MutationType,
+  ): SyncApi<TDoc, TMeta>[K] {
+    const forwarded = this.forward(name) as (...args: unknown[]) => Promise<unknown>
+    const call = async (...args: unknown[]) => {
+      try {
+        return await forwarded(...args)
+      } catch (error) {
+        this.eventProcessor.reportMutationFailure({ mutationType })
+        throw error
+      }
+    }
+    return call as SyncApi<TDoc, TMeta>[K]
+  }
+
+  readonly mutateItem = this.forwardMutation('mutateItem', 'edit')
+  readonly createItem = this.forwardMutation('createItem', 'create')
+  readonly storeItems = this.forwardMutation('storeItems', 'store')
+  readonly mutateMetadata = this.forwardMutation('mutateMetadata', 'metadata')
   readonly exportAllBinaries = this.forward('exportAllBinaries')
   readonly flushSync = this.forward('flushSync')
   readonly fullResync = this.forward('fullResync')
