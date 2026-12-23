@@ -4,12 +4,14 @@ import { VitePWA } from 'vite-plugin-pwa'
 import wasm from 'vite-plugin-wasm'
 
 import { visualizer } from 'rollup-plugin-visualizer'
+import { appVersionPlugin } from './src/site/appVersionPlugin'
 
 const config: UserConfig = {
   base: '/',
   plugins: [
     wasm(),
     react(),
+    appVersionPlugin(),
     VitePWA({
       strategies: 'injectManifest',
       srcDir: 'src',
