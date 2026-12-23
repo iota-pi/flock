@@ -7480,6 +7480,7 @@ __metadata:
     match-sorter: "npm:^8.3.2"
     mui2-file-dropzone: "npm:^7.1.1"
     nanoid: "npm:^6.0.2"
+    playwright-core: "npm:^1.66.0"
     react: "npm:^19.3.1"
     react-dom: "npm:^19.3.1"
     react-hook-form: "npm:^7.93.0"
@@ -9965,6 +9966,15 @@ __metadata:
   bin:
     pino: bin.js
   checksum: 10c0/ae1c57f2baac85dd5d63a3500746d5ea1cfc4bfcbf356eaec94d42a782eeb80caa4d4614de43a036cf48e2aed46d855a7ff21b126f55a63811def52a894ef937
+  languageName: node
+  linkType: hard
+
+"playwright-core@npm:^1.66.0":
+  version: 1.66.0
+  resolution: "playwright-core@npm:1.66.0"
+  bin:
+    playwright-core: cli.js
+  checksum: 10c0/10db7b6261ce140aed0be988c7d461e7c07b3d280f3a1c8b2c08c9fc8adb95ac3b4a211c6a43be1b84f2f373c9fff6a7d43c7df90dd08ae60dc2bdef99a1af5d
   languageName: node
   linkType: hard
 

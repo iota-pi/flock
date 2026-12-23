@@ -285,6 +285,12 @@ export default defineConfig([
     },
   },
   {
+    files: ['e2e/**/*.e2e.ts'],
+    rules: {
+      'vitest/expect-expect': ['error', { assertFunctionNames: ['expect', 'expect*'] }],
+    },
+  },
+  {
     // Setup files mock each package that specs spy on once, with a mutable copy that every file shares
     files: ['packages/*/test/setup.ts'],
     rules: {

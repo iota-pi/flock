@@ -16,14 +16,15 @@
     "dev": "vite",
     "dev:vault": "tsx watch src/vault/api/runServer.ts",
     "initdb": "tsx src/vault/initdb.ts",
-    "lint": "eslint src/ packages/",
+    "lint": "eslint src/ packages/ e2e/",
     "typecheck": "tsc --noEmit && yarn workspaces foreach -A --exclude flock run typecheck",
     "start": "docker compose up -d && concurrently -n \"APP,API\" -c \"cyan,magenta\" \"yarn dev\" \"yarn dev:vault\"",
     "preview": "vite preview",
     "test": "vitest",
     "test:sync-model": "vitest run packages/vault-client/src/worker/syncModel.integration.spec.ts",
     "coverage": "vitest run --coverage",
-    "e2e": "cypress run --browser chrome"
+    "e2e": "cypress run --browser chrome",
+    "e2e:app-update": "vite build && vitest run --config vitest.appUpdate.config.ts"
   },
   "dependencies": {
     "@emotion/react": "^11.11.1",
@@ -103,6 +104,7 @@
     "eslint-plugin-react-hooks": "^7.0.1",
     "happy-dom": "^21.0.4",
     "knip": "^6.55.0",
+    "playwright-core": "^1.66.0",
     "rollup-plugin-visualizer": "^7.3.0",
     "source-map-explorer": "^2.5.2",
     "sst": "^4.17.2",

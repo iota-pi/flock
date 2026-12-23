@@ -68,3 +68,15 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/setup
       - run: yarn lint
+
+  app-update:
+    name: App Update
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/setup
+
+      # Uses the runner's own Chrome, as the Cypress job does
+      - name: Update the App in a Browser
+        run: yarn e2e:app-update
