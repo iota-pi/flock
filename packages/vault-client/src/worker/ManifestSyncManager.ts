@@ -310,7 +310,7 @@ export class ManifestSyncManager {
     }
 
     // Holds the uploads of the items whose snapshot this device still hasn't merged. It comes after the
-    // merge, so that one the user chose to replace is still merged if it can be.
+    // merge, which settles most of them.
     for (const { itemId, version, isDeleted } of manifest) {
       if (!isDeleted) this.deps.itemSyncState.noteServerVersion(itemId, version)
     }
