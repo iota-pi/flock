@@ -25,10 +25,14 @@ export interface SyncApi<TDoc extends VaultDoc = VaultDoc, TMeta extends VaultMe
   ) => Promise<void>
   setOnlineState: (isOnline: boolean) => Promise<void>
   bootstrapItems: () => Promise<void>
+  // A change that can't be stored is reported with a `mutationFailed` event. The call still resolves,
+  // because the worker also sends the true state, which a caller's rollback could overwrite.
   mutateItem: (id: ItemId, changes: Partial<TDoc>) => Promise<void>
   createItem: (item: TDoc) => Promise<void>
-  storeItems: (items: TDoc[]) => Promise<void>
-  mutateMetadata: (changes: Partial<TMeta>) => Promise<void>
+  /** Resolves with whether every item was stored */
+  storeItems: (items: TDoc[]) => Promise<boolean>
+  /** Resolves with whether the changes were stored */
+  mutateMetadata: (changes: Partial<TMeta>) => Promise<boolean>
   exportAllBinaries: () => Promise<{ documents: Partial<Record<string, string>>; skipped: string[] }>
   restoreFromBinaries: (documents: Partial<Record<string, string>>) => Promise<string[]>
   flushSync: () => Promise<void>

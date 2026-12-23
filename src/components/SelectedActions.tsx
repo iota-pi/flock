@@ -80,7 +80,7 @@ function SelectedActions() {
       }
 
       const newItems: Item[] = selectedStandardItems.map(item => ({ ...item, archived }))
-      void storeItems(newItems)
+      void storeItems(newItems).catch(log.error)
     },
     [selectedStandardItems],
   )

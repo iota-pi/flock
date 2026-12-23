@@ -277,7 +277,7 @@ describe('ItemOperations', () => {
       expect(addItemIdsMock).not.toHaveBeenCalled()
       expect(removeItemIdsMock).not.toHaveBeenCalled()
       expect(emitMock.mock.calls.map(([event]: any[]) => event)).toEqual([
-        { type: 'mutationFailed', mutationType: 'edit', error: `Cannot edit deleted item ${itemId}` },
+        { type: 'mutationFailed', mutationType: 'edit', reason: 'deleted', error: `Cannot edit deleted item ${itemId}` },
         { type: 'itemUpdated', id: itemId, item: null },
       ])
     })
@@ -315,6 +315,44 @@ describe('ItemOperations', () => {
       expect(docs[itemId]).toEqual({ id: itemId, text: 'old', deleted: true })
       expect(removeItemIdsMock).toHaveBeenCalledWith([itemId])
       expect(markDocumentDirtyMock).toHaveBeenCalledWith(itemId)
+    })
+  })
+
+  describe('saveItems', () => {
+    const items = ['item-1', 'item-2', 'item-3'].map(id => ({ id, text: 'private' }) as unknown as VaultDoc)
+    const failures = () => emitMock.mock.calls.map(([event]: any[]) => event)
+      .filter((event: any) => event.type === 'mutationFailed')
+
+    it('reports nothing when every item is stored', async () => {
+      changeDocumentMock.mockResolvedValue(true)
+
+      expect(await operations.saveItems(items)).toBe(true)
+      expect(failures()).toEqual([])
+    })
+
+    it('reports several failed items once, without their content', async () => {
+      changeDocumentMock.mockImplementation(async (id: ItemId) => id === 'item-1')
+
+      expect(await operations.saveItems(items)).toBe(false)
+      expect(failures()).toEqual([
+        { type: 'mutationFailed', mutationType: 'store', error: 'Failed to store 2 of 3 items' },
+      ])
+    })
+
+    it('reports docs that could not be written to storage', async () => {
+      changeDocumentMock.mockResolvedValue(true)
+      flushToStorageMock.mockRejectedValue(new Error('disk full'))
+
+      expect(await operations.saveItems(items)).toBe(false)
+      expect(failures()).toHaveLength(1)
+    })
+
+    it('leaves failures to store what sync received unreported', async () => {
+      changeDocumentMock.mockResolvedValue(false)
+
+      await operations.storeItems(items, { markDirty: false })
+
+      expect(failures()).toEqual([])
     })
   })
 

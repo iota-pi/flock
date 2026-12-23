@@ -16,6 +16,39 @@ beforeEach(() => {
 })
 
 describe('storeSink', () => {
+  describe('onMutationFailed', () => {
+    beforeEach(() => {
+      useAppStore.setState({ message: null, isQuotaExceeded: false })
+    })
+
+    it.each([
+      ['edit', /^Your change may not have been saved/],
+      ['create', /^Your new item may not have been saved/],
+      ['store', /^Some of your changes may not have been saved/],
+      ['metadata', /^Your settings may not have been saved/],
+    ] as const)('shows an error when a change of type %s fails', (mutationType, message) => {
+      storeSink.onMutationFailed?.({ mutationType })
+
+      expect(useAppStore.getState().message).toEqual({ severity: 'error', message: expect.stringMatching(message) })
+    })
+
+    it('says so when the item had been deleted, even while storage is full', () => {
+      useAppStore.setState({ isQuotaExceeded: true })
+
+      storeSink.onMutationFailed?.({ mutationType: 'edit', reason: 'deleted' })
+
+      expect(useAppStore.getState().message?.message).toMatch(/has been deleted/)
+    })
+
+    it('leaves it to the storage full warning while that is showing', () => {
+      useAppStore.setState({ isQuotaExceeded: true })
+
+      storeSink.onMutationFailed?.({ mutationType: 'edit' })
+
+      expect(useAppStore.getState().message).toBeNull()
+    })
+  })
+
   it('locks the vault and sends the account to the migration app when migration is required', async () => {
     useAppStore.setState({ account: 'acct-1' })
 

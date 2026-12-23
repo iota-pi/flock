@@ -1,4 +1,4 @@
-import type { MigrationRequiredReason, SyncProgress, SyncStatus, VaultDoc, VaultMetadata } from '../shared/types'
+import type { MigrationRequiredReason, MutationFailure, SyncProgress, SyncStatus, VaultDoc, VaultMetadata } from '../shared/types'
 import type { ItemId } from '@vault/shared'
 import type { ManualRecoveryEntry } from '../shared/manualRecoveryStore'
 import { createLogger } from '../utils/logger'
@@ -10,7 +10,8 @@ export type ClientEvent =
   | { type: 'itemUpdated'; id: string; item: VaultDoc | null }
   | { type: 'indexUpdated'; itemIds: ItemId[] }
   | { type: 'metadataUpdated'; metadata: VaultMetadata }
-  | { type: 'mutationFailed'; mutationType: string; error: string }
+  /** A change by the user may not have been stored, though the call making it resolves. `error` is only for logs. */
+  | ({ type: 'mutationFailed'; error: string } & MutationFailure)
   | { type: 'startRequest' }
   | { type: 'finishRequest' }
   | { type: 'authFailure'; message: string }

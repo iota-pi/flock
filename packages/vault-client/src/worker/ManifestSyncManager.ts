@@ -47,7 +47,7 @@ export interface ManifestSyncManagerDeps {
   apiClient: SyncApiClient
   /** Fetches the snapshots the manifest shows this device lacks, and merges them in */
   hydrator: Pick<ManifestHydrator, 'fetchAndHydrateRemoteItems'>
-  storeItems: (items: VaultDoc[], options?: StoreItemsOptions) => Promise<void>
+  storeItems: (items: VaultDoc[], options?: StoreItemsOptions) => Promise<unknown>
   /** Called once a sync has fetched the manifest and merged what it could */
   onManifestSynced?: (outcome: ManifestSyncOutcome) => void
   /** The items' base versions, which are dirty, and their unconfirmed pulls for snapshot coverage's S2 */
