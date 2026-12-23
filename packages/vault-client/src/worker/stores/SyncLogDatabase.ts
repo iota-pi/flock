@@ -6,10 +6,13 @@ import {
 } from '../../shared/syncLogStorage'
 import type { ItemSyncRecord } from './itemSyncRecords'
 import { runStorageOperation } from '../../utils/storageManager'
+import { isAbortError } from '../../utils/abort'
 import { createLogger } from '../../utils/logger'
 import { YIELDED_DATABASE_MESSAGE } from '../utils/yieldedDatabase'
 
 const log = createLogger('SyncLogDatabase')
+
+const DELETED_DATABASE_MESSAGE = 'The sync log database was deleted while this session was using it'
 
 /** 2 added the `items` store, and 3 removed `snapshot-rechecks` */
 const DB_VERSION = 3
@@ -37,10 +40,12 @@ const KEY_PATHS: Record<SyncLogStoreName, string> = {
 export class SyncLogDatabase {
   private dbPromise: Promise<IDBDatabase> | null = null
   /**
-   * Why every request rejects, once `close` or a `versionchange` event has closed this for good.
-   * Opening again would recreate a database that a data clear, here or in another tab, has deleted.
+   * Why every request rejects, once `close` or a `versionchange` event has closed this for good, or
+   * a reopen found the database gone. Opening again would recreate a database that a data clear, here
+   * or in another tab, has deleted.
    */
   private closedReason: string | null = null
+  private hasOpened = false
 
   constructor(private readonly accountId: string) {}
 
@@ -55,13 +60,48 @@ export class SyncLogDatabase {
     }
   }
 
+  /** The open connection, opening one if there's none or the browser closed the last one */
   private open(): Promise<IDBDatabase> {
     if (this.closedReason !== null) {
       return Promise.reject(new Error(this.closedReason))
     }
-    this.dbPromise ??= new Promise<IDBDatabase>((resolve, reject) => {
+    if (!this.dbPromise) {
+      const opening = this.connect()
+      this.dbPromise = opening
+      opening.then(
+        db => {
+          // Fires only when the browser closes the connection, such as after a storage fault
+          db.onclose = () => {
+            log.warn('The browser closed the sync log database')
+            this.forget(opening)
+          }
+        },
+        () => this.forget(opening),
+      )
+    }
+    return this.dbPromise
+  }
+
+  /** Has the next request open a new connection, unless one has already replaced this one */
+  private forget(connection: Promise<IDBDatabase>): void {
+    if (this.dbPromise === connection) this.dbPromise = null
+  }
+
+  private connect(): Promise<IDBDatabase> {
+    return new Promise<IDBDatabase>((resolve, reject) => {
       const request = indexedDB.open(getSyncLogDatabaseName(this.accountId), DB_VERSION)
-      request.onupgradeneeded = () => {
+      let isDeleted = false
+      request.onupgradeneeded = event => {
+        // This session loaded its records at start and saves only what it changes, so in an empty
+        // database the next start would take a few records for the whole set
+        if (this.hasOpened && event.oldVersion === 0) {
+          log.error('The sync log database was deleted while in use')
+          isDeleted = true
+          this.closedReason ??= DELETED_DATABASE_MESSAGE
+          // Which leaves no database behind
+          request.transaction?.abort()
+          return
+        }
         const db = request.result
         for (const name of REMOVED_STORES) {
           if (db.objectStoreNames.contains(name)) {
@@ -74,12 +114,10 @@ export class SyncLogDatabase {
           }
         }
       }
-      request.onerror = () => {
-        this.dbPromise = null
-        reject(request.error)
-      }
+      request.onerror = () => reject(isDeleted ? new Error(DELETED_DATABASE_MESSAGE) : request.error)
       request.onsuccess = () => {
         const db = request.result
+        this.hasOpened = true
         // Another tab is deleting the database, which an open connection would block, or its newer
         // build is upgrading it, after which this build can't open it
         db.onversionchange = () => {
@@ -91,7 +129,38 @@ export class SyncLogDatabase {
         resolve(db)
       }
     })
-    return this.dbPromise
+  }
+
+  /** Runs `task` in one transaction, and resolves once it commits */
+  private async runTransaction(
+    stores: string | string[],
+    mode: IDBTransactionMode,
+    task: (transaction: IDBTransaction) => void,
+  ): Promise<void> {
+    const opening = this.open()
+    const db = await opening
+    let transaction: IDBTransaction
+    try {
+      transaction = db.transaction(stores, mode)
+    } catch (error) {
+      if (!(error instanceof DOMException && error.name === 'InvalidStateError')) throw error
+      // The connection has closed, but its `close` event hasn't fired yet, or never will
+      this.forget(opening)
+      transaction = (await this.open()).transaction(stores, mode)
+    }
+    await new Promise<void>((resolve, reject) => {
+      // A failed request aborts its transaction, which then has the request's error
+      transaction.onabort = () => {
+        const { error } = transaction
+        // The browser aborts what's in flight when it closes the connection. An AbortError would look
+        // like a cancelled poll rather than a failed one (rule 4).
+        reject(error && !isAbortError(error)
+          ? error
+          : new Error('A sync log database transaction was aborted', { cause: error }))
+      }
+      transaction.oncomplete = () => resolve()
+      task(transaction)
+    })
   }
 
   /** Runs `task` in one transaction and resolves with its request's result once the transaction commits */
@@ -101,20 +170,16 @@ export class SyncLogDatabase {
     task: (objectStore: IDBObjectStore) => IDBRequest<T> | void,
   ): Promise<T | undefined> {
     return runStorageOperation(async () => {
-      const db = await this.open()
-      return new Promise<T | undefined>((resolve, reject) => {
-        const transaction = db.transaction(store, mode)
-        let result: T | undefined
+      let result: T | undefined
+      await this.runTransaction(store, mode, transaction => {
         const request = task(transaction.objectStore(store))
         if (request) {
           request.addEventListener('success', () => {
             result = request.result
           })
         }
-        transaction.oncomplete = () => resolve(result)
-        transaction.onerror = () => reject(transaction.error)
-        transaction.onabort = () => reject(transaction.error)
       })
+      return result
     })
   }
 
@@ -178,12 +243,8 @@ export class SyncLogDatabase {
     return runStorageOperation(async () => {
       const db = await this.open()
       if (!db.objectStoreNames.contains(reserved)) return false
-      await new Promise<void>((resolve, reject) => {
-        const transaction = db.transaction([reserved, store], 'readwrite')
+      await this.runTransaction([reserved, store], 'readwrite', transaction => {
         task(transaction.objectStore(reserved), transaction.objectStore(store))
-        transaction.oncomplete = () => resolve()
-        transaction.onerror = () => reject(transaction.error)
-        transaction.onabort = () => reject(transaction.error)
       })
       return true
     })
