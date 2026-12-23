@@ -342,7 +342,7 @@ export class WorkerLifecycleManager {
         return
       } catch (error) {
         if (!isCurrent()) {
-          log.warn('Initialization aborted due to account change or concurrent shutdown')
+          log.debug('Initialization aborted due to account change or concurrent shutdown')
           return
         }
         if (session) {
