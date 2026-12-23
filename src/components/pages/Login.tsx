@@ -16,8 +16,8 @@ import { useAppStore } from 'src/state/store'
 import {
   checkForAppUpdate,
   forceAppUpdate,
-  isApplyingAppUpdate,
   setLoginPageIdle,
+  whenNotApplyingAppUpdate,
   whenUpdateCheckSettled,
   whileLoggingIn,
 } from 'src/app/appUpdate'
@@ -183,6 +183,11 @@ function LoginPage() {
   const [wasManuallyLocked] = useState(isManualLock)
   const hasAutoPromptedRef = useRef(false)
   const mountedRef = useRef(true)
+  // Whether the user has begun logging in themselves, so an automatic prompt would interrupt them
+  const loginStartedRef = useRef(false)
+  useEffect(() => {
+    loginStartedRef.current = loading || showPasswordForm
+  }, [loading, showPasswordForm])
   useEffect(() => {
     mountedRef.current = true
     return () => { mountedRef.current = false }
@@ -350,11 +355,6 @@ function LoginPage() {
     if (!hasBiometricData() || !accountInput || justCreatedAccount || hasAutoPromptedRef.current) {
       return
     }
-    // The app locked to reload into a new version, which will prompt once it has loaded
-    if (isApplyingAppUpdate()) {
-      hasAutoPromptedRef.current = true
-      return
-    }
     if (wasManuallyLocked) {
       hasAutoPromptedRef.current = true
       return
@@ -363,9 +363,11 @@ function LoginPage() {
     const prompt = () => {
       hasAutoPromptedRef.current = true
       // A new version found at launch (or as the app locks) reloads the page before the user
-      // unlocks, instead of waiting for the next launch (see appUpdate.ts)
-      void whenUpdateCheckSettled().then(() => {
-        if (!mountedRef.current || isApplyingAppUpdate()) return
+      // unlocks, instead of waiting for the next launch (see appUpdate.ts). The same goes for an app
+      // that locked to reload, and either way the next page prompts. If the new version doesn't take
+      // over, this one prompts after all, unless the user has started logging in by then.
+      void whenUpdateCheckSettled().then(whenNotApplyingAppUpdate).then(() => {
+        if (!mountedRef.current || loginStartedRef.current) return
         void handleClickBiometricUnlock()
       })
     }
