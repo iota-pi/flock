@@ -7,6 +7,8 @@ const initialState: UIState = {
   appUpdateReady: false,
   appUpdateDismissed: false,
   appUpdateHeld: false,
+  appUpdateApplying: false,
+  appUpdateNotice: null,
   darkMode: null,
   deleteAccountOpen: false,
   filters: useAppStore.getState().filters,

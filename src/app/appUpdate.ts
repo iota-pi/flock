@@ -10,6 +10,7 @@ import {
   reportTakeoverStalled,
   resetUpdateFailures,
 } from './updateFailures'
+import { recordUpdate, takeUpdateNotice, type UpdateNotice } from './updateNotice'
 import { createLogger } from 'src/utils/logger'
 
 const log = createLogger('appUpdate')
@@ -55,6 +56,9 @@ export type AppUpdateOptions = {
  * waits (briefly) for it to install, and the login page holds its biometric prompt until then, so one
  * launch (or lock) is enough to update.
  *
+ * While an update is applied the page says so (AppUpdatingDialog), and the page that replaces it says
+ * that Flock was updated (updateNotice.ts), if this page applied it.
+ *
  * Registrations, installs and takeovers that fail are reported to Sentry (updateFailures.ts).
  */
 
@@ -79,6 +83,8 @@ let applying = false
 let applyingSettled = Promise.withResolvers<void>()
 let takeoverTimer: ReturnType<typeof setTimeout> | undefined
 let reloading = false
+// What the next page should say about the update this page is applying, if it is
+let pendingNotice: UpdateNotice | null = null
 // The version last reported, as both the plugin and our own watching can report the same one
 let reportedWorker: ServiceWorker | null = null
 // The version that last failed to take over, which is only tried again if the user asks
@@ -169,8 +175,20 @@ async function lockThen(action: () => void | Promise<void>): Promise<void> {
   await action()
 }
 
+/** Read before locking, as only a session that was open needs to be told why it was locked */
+function getNotice(forced: boolean): UpdateNotice {
+  if (!forced) return 'updated'
+  return useAppStore.getState().loggedIn ? 'forcedLock' : 'forced'
+}
+
+function setApplying(value: boolean): void {
+  applying = value
+  useAppStore.getState().setUi({ appUpdateApplying: value })
+}
+
 function startApplying(): void {
-  applying = true
+  setApplying(true)
+  pendingNotice = getNotice(forceUpdate)
   updatePending = false
   updateRequested = false
   useAppStore.getState().setAppUpdateReady(false)
@@ -180,7 +198,7 @@ function startApplying(): void {
 function handleTakeoverStalled(worker: ServiceWorker | null): void {
   log.warn('The new version did not take over in time')
   stalledWorker = worker
-  applying = false
+  setApplying(false)
   // Otherwise the next chance to apply the update would take it without being asked
   forceUpdate = false
   offerUpdate()
@@ -189,14 +207,14 @@ function handleTakeoverStalled(worker: ServiceWorker | null): void {
 }
 
 /**
- * Waits for `worker` to take over, once it has been told to. The reload itself is `lockThenReload`, which
+ * Waits for `worker` to take over, once it has been told to. The reload itself is `reloadIntoNewVersion`, which
  * also runs if the worker takes over after this has given up.
  */
 function waitForTakeover(worker: ServiceWorker | null): void {
   if (reloading) return
   // A page that no service worker controls (after a hard reload) gets no controllerchange event
   worker?.addEventListener('statechange', () => {
-    if (worker.state === 'activated') lockThenReload()
+    if (worker.state === 'activated') reloadIntoNewVersion()
   }, { signal: stopController.signal })
   clearTimeout(takeoverTimer)
   const startedAt = Date.now()
@@ -209,15 +227,27 @@ function waitForTakeover(worker: ServiceWorker | null): void {
 
 /**
  * Reloads the page once, locking first if it's logged in. It's how a page moves to a version that has
- * just taken over, whichever window applied it, and to one it can only get from the server.
+ * just taken over, whichever window applied it.
  */
-export function lockThenReload(): void {
+function reloadIntoNewVersion(): void {
   if (reloading) return
   reloading = true
   // The login page mustn't prompt for biometrics, nor the lock below look for updates
-  applying = true
+  setApplying(true)
   clearTimeout(takeoverTimer)
-  void lockThen(() => window.location.reload())
+  void lockThen(() => {
+    if (pendingNotice) recordUpdate(pendingNotice)
+    window.location.reload()
+  })
+}
+
+/**
+ * Locks and reloads because this build can't carry on, when no new version is waiting to take over but
+ * the server may have one.
+ */
+export function lockThenReload(): void {
+  if (!applying) pendingNotice = getNotice(true)
+  reloadIntoNewVersion()
 }
 
 /** Applies the update the user asked for, unless another window became active since it was offered */
@@ -292,7 +322,7 @@ function watchController(container: ServiceWorkerContainer): void {
   let wasControlled = Boolean(container.controller)
   container.addEventListener('controllerchange', () => {
     // A page's first service worker replaces nothing
-    if (wasControlled && container.controller) lockThenReload()
+    if (wasControlled && container.controller) reloadIntoNewVersion()
     wasControlled = Boolean(container.controller)
   }, { signal: stopController.signal })
 }
@@ -432,6 +462,7 @@ export function registerAppUpdates(registerSW: RegisterSW, options: AppUpdateOpt
   lockBeforeReload = options.lockBeforeReload
   // The browser checks when the page loads, so a long-lived session is the one that needs checking
   lastUpdateCheck = Date.now()
+  useAppStore.getState().setUi({ appUpdateNotice: takeUpdateNotice() })
   const startedIn = generation
   const container = getContainer()
   if (container) {
@@ -444,7 +475,7 @@ export function registerAppUpdates(registerSW: RegisterSW, options: AppUpdateOpt
     },
     // The plugin would otherwise reload as well
     onNeedReload() {
-      if (startedIn === generation) lockThenReload()
+      if (startedIn === generation) reloadIntoNewVersion()
     },
     onOfflineReady() {
       log.info('App is ready to work offline.')
@@ -503,8 +534,9 @@ export function registerAppUpdates(registerSW: RegisterSW, options: AppUpdateOpt
     updatePending = false
     updateRequested = false
     forceUpdate = false
-    applying = false
+    setApplying(false)
     reloading = false
+    pendingNotice = null
     reportedWorker = null
     stalledWorker = null
     applyingSettled.resolve()
