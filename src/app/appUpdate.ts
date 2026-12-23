@@ -16,9 +16,11 @@ export type AppUpdateOptions = {
  * service worker only takes over when the user chooses to reload (the update snackbar), when this
  * build can no longer work (forceAppUpdate), or while the page is untouched and is the only Flock
  * window, so the reload costs nothing. A page is untouched when it has just loaded, and again when the
- * vault locks (by hand, or automatically), until the user does something on the lock screen. Until
- * then a session keeps running the build it started with, whose lazily loaded chunks are still in the
- * old service worker's precache.
+ * vault locks (by hand, or automatically), until the user does something. The login page also counts as
+ * untouched whenever its password field is empty, however the account ID was filled in: browsers and
+ * password managers fire key events as they autofill, and a tap or a cancelled biometric prompt leaves
+ * nothing to lose. Until then a session keeps running the build it started with, whose lazily loaded
+ * chunks are still in the old service worker's precache.
  *
  * The new service worker takes over every tab at once, and each tab reloads (and locks) when it does.
  * The browser itself never swaps service workers on a reload while a page it controls stays open.
@@ -47,6 +49,8 @@ let lastUpdateCheck = 0
 // Whether the user has done anything on this page since it loaded or locked, after which a reload
 // would lose their work
 let pageTouched = false
+// Whether the login page is showing with nothing on it that a reload would lose
+let loginPageIdle = false
 let updateCheckSettled: Promise<void> = Promise.resolve()
 // Bumped when updates stop being watched, so async work started before then gives up
 let generation = 0
@@ -112,7 +116,7 @@ function waitForInstall(worker: ServiceWorker | null, ms: number): Promise<void>
 
 /**
  * Applies the waiting version straight away while this page is untouched and the only Flock window.
- * The page has only just loaded, so it's locked and nothing is lost by reloading it.
+ * The page is locked with nothing entered, so nothing is lost by reloading it.
  */
 async function applyWaitingUpdateIfUntouched(): Promise<void> {
   const container = typeof navigator !== 'undefined' ? navigator.serviceWorker : undefined
@@ -120,7 +124,11 @@ async function applyWaitingUpdateIfUntouched(): Promise<void> {
   if (!container?.controller) return
   const startedIn = generation
   const isUntouched = () => (
-    startedIn === generation && !pageTouched && !applying && !useAppStore.getState().loggedIn && loginsInProgress === 0
+    startedIn === generation
+    && (!pageTouched || loginPageIdle)
+    && !applying
+    && !useAppStore.getState().loggedIn
+    && loginsInProgress === 0
   )
   if (!isUntouched()) return
 
@@ -266,10 +274,22 @@ export function isApplyingAppUpdate(): boolean {
   return applying
 }
 
-/** Asks the browser to look for a new service worker, such as when the lock or login screen shows. */
+/**
+ * Tells updates whether the login page is showing with nothing on it that a reload would lose, in which
+ * case a new version can be applied even though the user has touched the page.
+ */
+export function setLoginPageIdle(idle: boolean): void {
+  loginPageIdle = idle
+}
+
+/**
+ * Asks the browser to look for a new service worker, such as when the lock or login screen shows. Also
+ * applies one that was already waiting, which the browser doesn't announce again, if the page is untouched.
+ */
 export async function checkForAppUpdate(): Promise<void> {
   lastUpdateCheck = Date.now()
   await registration?.update().catch(() => undefined)
+  await applyWaitingUpdateIfUntouched().catch(error => log.error('Failed to apply the new version', error))
 }
 
 /** Holds back updates while a login is under way, so a reload can't interrupt it. */

@@ -13,7 +13,13 @@ import { styled } from '@mui/material/styles'
 import { ROUTES } from './routes'
 import { resolveRedirectRoute, type RedirectRouteState } from './redirectUtils'
 import { useAppStore } from 'src/state/store'
-import { checkForAppUpdate, isApplyingAppUpdate, whenUpdateCheckSettled, whileLoggingIn } from 'src/app/appUpdate'
+import {
+  checkForAppUpdate,
+  isApplyingAppUpdate,
+  setLoginPageIdle,
+  whenUpdateCheckSettled,
+  whileLoggingIn,
+} from 'src/app/appUpdate'
 import { isChunkLoadError, recoverFromChunkLoadError } from 'src/app/brokenBuild'
 import {
   FingerprintIcon,
@@ -180,6 +186,15 @@ function LoginPage() {
     mountedRef.current = true
     return () => { mountedRef.current = false }
   }, [])
+
+  // Without a password entered, reloading into a new version loses nothing, as the account ID is filled
+  // in again. The exception is a new account's ID, which the user is being asked to record. This must
+  // come before the effect that checks for a new version.
+  const isIdle = !password && !justCreatedAccount
+  useEffect(() => {
+    setLoginPageIdle(isIdle)
+    return () => setLoginPageIdle(false)
+  }, [isIdle])
 
   // Pick up a new version of the app before signing in: applying it reloads the page, which would
   // lock a signed-in session (see appUpdate.ts)
