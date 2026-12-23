@@ -423,6 +423,39 @@ describe('LoginPage', () => {
     expect(useAppStore.getState().loggedIn).toBe(false)
   })
 
+  describe('while a new version is being applied', () => {
+    let giveUp: () => void
+    let unlock: MockInstance<typeof vault.unlockWithBiometrics>
+
+    beforeEach(() => {
+      vi.spyOn(vault, 'hasBiometricData').mockReturnValue(true)
+      vi.spyOn(vault, 'readBiometricData').mockReturnValue({
+        account: 'abcd1234',
+        credentialId: 'cred',
+        prfSalt: 'salt',
+        encryptedMasterKey: { iv: '', cipher: '' },
+      })
+      unlock = vi.spyOn(vault, 'unlockWithBiometrics').mockRejectedValue(new Error('Cancelled'))
+      vi.spyOn(appUpdate, 'whenNotApplyingAppUpdate').mockReturnValue(new Promise(resolve => { giveUp = resolve }))
+    })
+
+    it('holds the biometric prompt until the new version fails to take over', async () => {
+      renderLoginPage()
+      await act(async () => {})
+      expect(unlock).not.toHaveBeenCalled()
+
+      await act(async () => giveUp())
+      expect(unlock).toHaveBeenCalledTimes(1)
+    })
+
+    it('does not prompt then if the user has chosen to enter a password', async () => {
+      renderLoginPage()
+      fireEvent.click(screen.getByRole('button', { name: /Login with password instead/i }))
+      await act(async () => giveUp())
+      expect(unlock).not.toHaveBeenCalled()
+    })
+  })
+
   describe('migration', () => {
     async function logIn() {
       renderLoginPage()

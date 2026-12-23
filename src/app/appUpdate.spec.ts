@@ -7,7 +7,7 @@ describe('app updates', () => {
   let options: RegisterSWOptions
   let updateSW: Mock<(reloadPage?: boolean) => Promise<void>>
   let stopAppUpdates: () => void
-  const registration = { update: vi.fn(async () => undefined) }
+  const registration = Object.assign(new EventTarget(), { update: vi.fn(async () => undefined) })
 
   function register(updateOptions?: appUpdate.AppUpdateOptions) {
     stopAppUpdates = appUpdate.registerAppUpdates(registerOptions => {
@@ -227,7 +227,9 @@ describe('app updates', () => {
       postMessage: Mock<(message: { type: string }, transfer?: MessagePort[]) => void>
     }
     let windows: number | undefined
-    let swRegistration: {
+    let reload: Mock<() => void>
+    let swRegistration: EventTarget & {
+      active: Worker | null
       waiting: Worker | null
       installing: Worker | null
       update: Mock<() => Promise<void>>
@@ -257,7 +259,14 @@ describe('app updates', () => {
 
     beforeEach(() => {
       windows = 1
-      swRegistration = { waiting: createWorker('installed'), installing: null, update: vi.fn(async () => undefined) }
+      reload = vi.fn()
+      vi.stubGlobal('location', { ...window.location, reload })
+      swRegistration = Object.assign(new EventTarget(), {
+        active: createWorker('activated'),
+        waiting: createWorker('installed'),
+        installing: null,
+        update: vi.fn(async () => undefined),
+      })
       container = Object.assign(new EventTarget(), {
         controller: {},
         getRegistration: async () => swRegistration,
@@ -268,6 +277,8 @@ describe('app updates', () => {
 
     afterEach(() => {
       vi.useRealTimers()
+      stopAppUpdates()
+      vi.unstubAllGlobals()
       delete (navigator as { serviceWorker?: unknown }).serviceWorker
     })
 
@@ -507,6 +518,214 @@ describe('app updates', () => {
       await appUpdate.whenUpdateCheckSettled()
       expect(swRegistration.waiting?.postMessage).not.toHaveBeenCalled()
       expect(swRegistration.update).not.toHaveBeenCalled()
+    })
+
+    /** Registers with the real registration, as the plugin does, on a page the user has used */
+    async function registerUsedPage() {
+      swRegistration.waiting = null
+      register()
+      await appUpdate.whenUpdateCheckSettled()
+      options.onRegisteredSW?.('/service-worker.js', swRegistration as unknown as ServiceWorkerRegistration)
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'a' }))
+    }
+
+    function startInstalling(): Worker {
+      const worker = createWorker('installing')
+      swRegistration.installing = worker
+      swRegistration.dispatchEvent(new Event('updatefound'))
+      return worker
+    }
+
+    function takeOver() {
+      container.controller = {}
+      container.dispatchEvent(new Event('controllerchange'))
+    }
+
+    describe('watching for versions the plugin misses', () => {
+      it('offers every version that installs, even after "Not now"', async () => {
+        await registerUsedPage()
+        for (let version = 0; version < 3; version += 1) {
+          finishInstalling(startInstalling())
+          expect(useAppStore.getState().appUpdateReady).toBe(true)
+          expect(useAppStore.getState().appUpdateDismissed).toBe(false)
+          useAppStore.getState().dismissAppUpdate()
+        }
+      })
+
+      it('offers a version that installs after an earlier one failed to', async () => {
+        await registerUsedPage()
+        const failed = startInstalling()
+        failed.state = 'redundant'
+        failed.dispatchEvent(new Event('statechange'))
+        expect(useAppStore.getState().appUpdateReady).toBe(false)
+
+        finishInstalling(startInstalling())
+        expect(useAppStore.getState().appUpdateReady).toBe(true)
+      })
+
+      it('offers a version that was already installing when the page registered', async () => {
+        const installing = createWorker('installing')
+        swRegistration.waiting = null
+        register()
+        window.dispatchEvent(new KeyboardEvent('keydown', { key: 'a' }))
+        swRegistration.installing = installing
+        options.onRegisteredSW?.('/service-worker.js', swRegistration as unknown as ServiceWorkerRegistration)
+        finishInstalling(installing)
+        expect(useAppStore.getState().appUpdateReady).toBe(true)
+      })
+
+      it('keeps "Not now" when the plugin reports the same version again', async () => {
+        await registerUsedPage()
+        finishInstalling(startInstalling())
+        useAppStore.getState().dismissAppUpdate()
+
+        options.onNeedRefresh?.()
+        expect(useAppStore.getState().appUpdateDismissed).toBe(true)
+      })
+
+      it('does not offer the first version a browser installs', async () => {
+        swRegistration.active = null
+        await registerUsedPage()
+        const first = startInstalling()
+        finishInstalling(first)
+        expect(useAppStore.getState().appUpdateReady).toBe(false)
+      })
+
+      it('stops watching once stopped', async () => {
+        await registerUsedPage()
+        const installing = startInstalling()
+        stopAppUpdates()
+        finishInstalling(installing)
+        finishInstalling(startInstalling())
+        takeOver()
+        expect(useAppStore.getState().appUpdateReady).toBe(false)
+        expect(reload).not.toHaveBeenCalled()
+      })
+    })
+
+    describe('reloading when the new version takes over', () => {
+      it('reloads once, though the plugin asks for a reload too', async () => {
+        await registerUsedPage()
+        finishInstalling(startInstalling())
+        appUpdate.requestAppUpdate()
+        expect(updateSW).toHaveBeenCalledTimes(1)
+        expect(reload).not.toHaveBeenCalled()
+
+        takeOver()
+        options.onNeedReload?.()
+        takeOver()
+        expect(reload).toHaveBeenCalledTimes(1)
+      })
+
+      it('reloads once after applying a version by itself', async () => {
+        register()
+        await vi.waitFor(() => expect(skipWaitingSent()).toBe(true))
+        takeOver()
+        expect(reload).toHaveBeenCalledTimes(1)
+      })
+
+      it('locks first when another window applied it', async () => {
+        const lockBeforeReload = vi.fn(async () => {
+          expect(reload).not.toHaveBeenCalled()
+          useAppStore.setState({ loggedIn: false })
+        })
+        register({ lockBeforeReload })
+        useAppStore.setState({ loggedIn: true })
+        takeOver()
+        await vi.waitFor(() => expect(reload).toHaveBeenCalledTimes(1))
+        expect(lockBeforeReload).toHaveBeenCalledTimes(1)
+      })
+
+      it('reloads a page no service worker controls once the new version is active', async () => {
+        container.controller = null
+        await registerUsedPage()
+        const worker = startInstalling()
+        finishInstalling(worker)
+        appUpdate.requestAppUpdate()
+        worker.state = 'activated'
+        worker.dispatchEvent(new Event('statechange'))
+        expect(reload).toHaveBeenCalledTimes(1)
+      })
+
+      it('does not reload when a page gets its first service worker', async () => {
+        container.controller = null
+        await registerUsedPage()
+        takeOver()
+        expect(reload).not.toHaveBeenCalled()
+      })
+    })
+
+    describe('when the new version does not take over', () => {
+      beforeEach(() => {
+        vi.useFakeTimers()
+      })
+
+      it('offers it again, without retrying by itself', async () => {
+        const waiting = swRegistration.waiting!
+        register()
+        options.onRegisteredSW?.('/service-worker.js', swRegistration as unknown as ServiceWorkerRegistration)
+        await vi.advanceTimersByTimeAsync(100)
+        expect(appUpdate.isApplyingAppUpdate()).toBe(true)
+        expect(useAppStore.getState().appUpdateReady).toBe(false)
+        let settled = false
+        void appUpdate.whenNotApplyingAppUpdate().then(() => { settled = true })
+
+        await vi.advanceTimersByTimeAsync(appUpdate.TAKEOVER_TIMEOUT_MS)
+        expect(settled).toBe(true)
+        expect(appUpdate.isApplyingAppUpdate()).toBe(false)
+        expect(useAppStore.getState().appUpdateReady).toBe(true)
+
+        waiting.postMessage.mockClear()
+        await appUpdate.checkForAppUpdate()
+        await vi.advanceTimersByTimeAsync(appUpdate.TAKEOVER_TIMEOUT_MS * 2)
+        expect(skipWaitingSent(waiting)).toBe(false)
+
+        appUpdate.requestAppUpdate()
+        expect(updateSW).toHaveBeenCalledTimes(1)
+      })
+
+      it('still applies a later version by itself', async () => {
+        register()
+        await vi.advanceTimersByTimeAsync(appUpdate.TAKEOVER_TIMEOUT_MS + 100)
+        options.onRegisteredSW?.('/service-worker.js', swRegistration as unknown as ServiceWorkerRegistration)
+        const next = startInstalling()
+        finishInstalling(next)
+        await vi.advanceTimersByTimeAsync(100)
+        expect(skipWaitingSent(next)).toBe(true)
+      })
+
+      it.each([
+        ['requested', () => appUpdate.requestAppUpdate()],
+        ['forced', () => appUpdate.forceAppUpdate()],
+      ])('offers a %s update again, without retrying by itself', async (_kind, apply) => {
+        swRegistration.waiting = null
+        register()
+        await vi.advanceTimersByTimeAsync(100)
+        window.dispatchEvent(new KeyboardEvent('keydown', { key: 'a' }))
+        options.onNeedRefresh?.()
+        apply()
+        expect(appUpdate.isApplyingAppUpdate()).toBe(true)
+        await vi.advanceTimersByTimeAsync(appUpdate.TAKEOVER_TIMEOUT_MS)
+        expect(appUpdate.isApplyingAppUpdate()).toBe(false)
+        expect(useAppStore.getState().appUpdateReady).toBe(true)
+
+        await expect(appUpdate.whileLoggingIn(() => Promise.reject(new Error('Cancelled')))).rejects.toThrow()
+        await vi.advanceTimersByTimeAsync(appUpdate.TAKEOVER_TIMEOUT_MS)
+        expect(updateSW).toHaveBeenCalledTimes(1)
+      })
+
+      it('locks and reloads if it takes over late, after the user has logged in', async () => {
+        const lockBeforeReload = vi.fn(async () => {
+          useAppStore.setState({ loggedIn: false })
+        })
+        register({ lockBeforeReload })
+        await vi.advanceTimersByTimeAsync(appUpdate.TAKEOVER_TIMEOUT_MS + 100)
+        useAppStore.setState({ loggedIn: true })
+        takeOver()
+        await vi.advanceTimersByTimeAsync(0)
+        expect(lockBeforeReload).toHaveBeenCalledTimes(1)
+        expect(reload).toHaveBeenCalledTimes(1)
+      })
     })
   })
 })
