@@ -342,6 +342,49 @@ describe('app updates', () => {
       expect(useAppStore.getState().appUpdateReady).toBe(true)
     })
 
+    describe('on the login page', () => {
+      beforeEach(async () => {
+        swRegistration.waiting = null
+        register()
+        await appUpdate.whenUpdateCheckSettled()
+        window.dispatchEvent(new KeyboardEvent('keydown'))
+        swRegistration.waiting = createWorker('installed')
+      })
+
+      afterEach(() => {
+        appUpdate.setLoginPageIdle(false)
+      })
+
+      it('applies a version found after the page was touched, while nothing would be lost', async () => {
+        appUpdate.setLoginPageIdle(true)
+        options.onNeedRefresh?.()
+        await vi.waitFor(() => expect(skipWaitingSent()).toBe(true))
+      })
+
+      it('applies a version that was already waiting when it checks for one', async () => {
+        options.onNeedRefresh?.()
+        await new Promise(resolve => setTimeout(resolve, 10))
+        expect(skipWaitingSent()).toBe(false)
+
+        appUpdate.setLoginPageIdle(true)
+        await appUpdate.checkForAppUpdate()
+        expect(skipWaitingSent()).toBe(true)
+      })
+
+      it('leaves it to the prompt once there is something to lose', async () => {
+        appUpdate.setLoginPageIdle(true)
+        appUpdate.setLoginPageIdle(false)
+        await appUpdate.checkForAppUpdate()
+        expect(skipWaitingSent()).toBe(false)
+      })
+
+      it('does not interrupt a login', async () => {
+        appUpdate.setLoginPageIdle(true)
+        await appUpdate.whileLoggingIn(() => appUpdate.checkForAppUpdate())
+        expect(skipWaitingSent()).toBe(false)
+      })
+    })
+
     it('leaves it to the prompt while logged in', async () => {
       useAppStore.setState({ loggedIn: true })
       register()

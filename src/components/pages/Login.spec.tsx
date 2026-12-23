@@ -1,3 +1,4 @@
+import type { MockInstance } from 'vitest'
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { ThemeProvider } from '@mui/material/styles'
 import { createMemoryRouter, RouterProvider } from 'react-router'
@@ -9,6 +10,7 @@ import { goToMigration } from 'src/migrate/detection'
 import * as detectionModule from 'src/migrate/detection'
 import { spyOnExports } from '../../utils/testUtils'
 import * as brokenBuild from 'src/app/brokenBuild'
+import * as appUpdate from 'src/app/appUpdate'
 
 const lightTheme = getTheme(false)
 const NOT_UPGRADED = { keyDerivationUpgraded: false, biometricsCleared: false }
@@ -193,6 +195,38 @@ describe('LoginPage', () => {
     renderLoginPage()
 
     expect(screen.getByDisplayValue('abcd-1234')).toBeDefined()
+  })
+
+  describe('letting a new version reload the page', () => {
+    let setIdle: MockInstance<typeof appUpdate.setLoginPageIdle>
+
+    beforeEach(() => {
+      setIdle = vi.spyOn(appUpdate, 'setLoginPageIdle')
+    })
+
+    it('allows it with an account ID filled in, until a password is entered', () => {
+      localStorage.setItem('FlockVaultMeta', JSON.stringify({ account: 'abcd1234', salt: 'cached-salt' }))
+      const { unmount } = renderLoginPage()
+      expect(setIdle).toHaveBeenLastCalledWith(true)
+
+      fireEvent.change(screen.getByLabelText(/Account ID/i), { target: { value: 'abcd-2345' } })
+      expect(setIdle).toHaveBeenLastCalledWith(true)
+
+      fireEvent.change(screen.getByLabelText(/Password/i), { target: { value: 's' } })
+      expect(setIdle).toHaveBeenLastCalledWith(false)
+
+      fireEvent.change(screen.getByLabelText(/Password/i), { target: { value: '' } })
+      expect(setIdle).toHaveBeenLastCalledWith(true)
+
+      unmount()
+      expect(setIdle).toHaveBeenLastCalledWith(false)
+    })
+
+    it("does not allow it while showing a new account's ID", () => {
+      useAppStore.setState({ account: 'abcd1234', justCreatedAccount: true })
+      renderLoginPage()
+      expect(setIdle).not.toHaveBeenCalledWith(true)
+    })
   })
 
   it('says the account was not found only when the server says so', async () => {
