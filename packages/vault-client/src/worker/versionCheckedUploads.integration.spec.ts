@@ -74,6 +74,30 @@ describe('version-checked uploads', () => {
     return { a, b, itemId }
   }
 
+  /** A's change, whose row is damaged. Only it and the server's snapshot hold the change. */
+  async function damagedRow() {
+    const { a, b, itemId } = await sharedItem()
+    await a.edit(itemId, { theirs: 'from A' })
+    await a.sync()
+    await a.stop()
+    const row = server.rows.at(-1)!
+    row.encryptedMessage = damaged(row.encryptedMessage)
+    return { b, itemId }
+  }
+
+  /** Polls until the device gives up on the item's damaged row, which quarantines the item */
+  async function dropDamagedRow(device: Device, itemId: ItemId): Promise<void> {
+    const parked = () => device.services.syncLogDatabase.getAll(SYNC_LOG_STORES.parked)
+    await device.poll()
+    expect(await parked()).toHaveLength(1)
+    for (let i = 0; i < MAX_PULL_RETRIES; i += 1) {
+      device.services.itemReconciler.reconcile(itemId, { fetch: false })
+      await device.poll()
+    }
+    expect(await parked()).toEqual([])
+    expect(await device.quarantined()).toEqual([itemId])
+  }
+
   /** The base versions sent for the item, in order, with `undefined` for an upload that carried none */
   function sentBaseVersions(spy: { mock: { calls: Parameters<FakeVaultServer['putSnapshots']>[] } }, itemId: ItemId) {
     return spy.mock.calls.flatMap(([{ snapshots }]) => snapshots)
@@ -125,17 +149,6 @@ describe('version-checked uploads', () => {
       expect(await readFromNewDevice(itemId)).toMatchObject({ theirs: 'from A', mine: 'from B' })
     })
 
-    /** A's change, whose row is damaged. Only it and the server's snapshot hold the change. */
-    async function damagedRow() {
-      const { a, b, itemId } = await sharedItem()
-      await a.edit(itemId, { theirs: 'from A' })
-      await a.sync()
-      await a.stop()
-      const row = server.rows.at(-1)!
-      row.encryptedMessage = damaged(row.encryptedMessage)
-      return { b, itemId }
-    }
-
     async function editAndCheckBothSurvive(b: Device, itemId: ItemId): Promise<void> {
       await b.edit(itemId, { mine: 'from B' })
       await b.sync()
@@ -150,19 +163,6 @@ describe('version-checked uploads', () => {
       const { b, itemId } = await damagedRow()
       await expect(editAndCheckBothSurvive(b, itemId)).resolves.toBeUndefined()
     })
-
-    /** Tries the damaged row until it's dropped and its item quarantined */
-    async function dropDamagedRow(b: Device, itemId: ItemId): Promise<void> {
-      const parked = () => b.services.syncLogDatabase.getAll(SYNC_LOG_STORES.parked)
-      await b.poll()
-      expect(await parked()).toHaveLength(1)
-      for (let i = 0; i < MAX_PULL_RETRIES; i += 1) {
-        b.services.itemReconciler.reconcile(itemId, { fetch: false })
-        await b.poll()
-      }
-      expect(await parked()).toEqual([])
-      expect(await b.quarantined()).toEqual([itemId])
-    }
 
     it('keeps the change a damaged row holds, edited after the row is dropped', async () => {
       const { b, itemId } = await damagedRow()
@@ -537,33 +537,81 @@ describe('version-checked uploads', () => {
       expect(await b.quarantined()).toEqual([])
     })
 
-    it('replaces it though this session hasn\'t learnt its version', async () => {
+    it('merges a readable snapshot this device didn\'t know of, when only the log row was damaged', async () => {
+      const { b, itemId } = await damagedRow()
+      await b.edit(itemId, { mine: 'from B' })
+      await dropDamagedRow(b, itemId)
+      const version = versionOf(itemId)
+
+      await b.services.itemOperations.forceOverwriteRecoveryItem(itemId)
+      await b.uploadSnapshots()
+      expect(versionOf(itemId)).toBe(version)
+      await b.poll()
+
+      expect(versionOf(itemId)).toBe(version + 1)
+      expect(await readFromServer(itemId)).toMatchObject({ theirs: 'from A', mine: 'from B' })
+      expect(await b.quarantined()).toEqual([])
+      expect(await readFromNewDevice(itemId)).toMatchObject({ theirs: 'from A', mine: 'from B' })
+    })
+
+    it('holds the item instead when this session hasn\'t learnt the version, until that has merged', async () => {
       const { b, itemId, version } = await heldItem()
       await b.restart()
 
       await b.services.itemOperations.forceOverwriteRecoveryItem(itemId)
       await b.uploadSnapshots()
 
-      expect(versionOf(itemId)).toBe(version + 1)
-      expect(b.services.itemSyncState.isDirty(itemId)).toBe(false)
-      // Only that once: later uploads are checked again
-      const put = vi.spyOn(server, 'putSnapshots')
-      await b.edit(itemId, { mine: 'later' })
+      expect(versionOf(itemId)).toBe(version)
+      expect(b.services.itemSyncState.isHeld(itemId)).toBe(true)
+      expect(b.services.itemSyncState.isDirty(itemId)).toBe(true)
+
+      server.unfetchable = null
+      await b.edit(itemId, { mine: 'from B' })
+      await b.manifestSync()
       await b.uploadSnapshots()
-      expect(sentBaseVersions(put, itemId)).toEqual([version + 1])
+      expect(await readFromServer(itemId)).toMatchObject({ theirs: 'only in the snapshot', mine: 'from B' })
     })
 
-    it('replaces a newer snapshot this device didn\'t know of, for an item that wasn\'t held', async () => {
+    /** Damages the server's snapshot of the item, so that no device can read it */
+    function damageSnapshot(itemId: ItemId): void {
+      const stored = server.items.get(itemId)!
+      stored.snapshot = damaged(stored.snapshot!)
+    }
+
+    it('replaces a snapshot this device didn\'t know of once it turns out not to decrypt', async () => {
       const { a, b, itemId } = await sharedItem()
-      await b.services.recoveryManager.quarantine(itemId, 'localDecryption', { code: 'decryptionFailed' })
+      await b.services.recoveryManager.quarantine(itemId, 'pullDecryption', { code: 'decryptionFailed' })
       await a.editInSnapshotOnly(itemId, { theirs: 'only in the snapshot' })
+      damageSnapshot(itemId)
       const version = versionOf(itemId)
 
       await b.services.itemOperations.forceOverwriteRecoveryItem(itemId)
       await b.uploadSnapshots()
+      expect(versionOf(itemId)).toBe(version)
+      await b.poll()
 
       expect(versionOf(itemId)).toBe(version + 1)
-      expect(await readFromServer(itemId)).not.toHaveProperty('theirs')
+      expect(await readFromServer(itemId)).toMatchObject({ title: 'first' })
+      await vi.waitFor(async () => expect(await b.quarantined()).toEqual([]))
+    })
+
+    it('asks again before replacing one that won\'t decrypt, if this device gave up its own copy', async () => {
+      const { b, itemId, version } = await heldItem()
+      await b.restart()
+      server.unfetchable = null
+      damageSnapshot(itemId)
+
+      await b.services.itemOperations.forceOverwriteRecoveryItem(itemId)
+      await b.uploadSnapshots()
+      await b.poll()
+      expect(versionOf(itemId)).toBe(version)
+      expect(await b.services.recoveryManager.listRecoveryItems())
+        .toMatchObject([{ itemId, kind: 'snapshotDecryption', serverVersion: version }])
+
+      await b.services.itemOperations.forceOverwriteRecoveryItem(itemId)
+      await b.uploadSnapshots()
+      expect(versionOf(itemId)).toBe(version + 1)
+      expect(await b.quarantined()).toEqual([])
     })
 
     it('keeps a newer snapshot than the one the user gave up on', async () => {

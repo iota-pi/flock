@@ -87,8 +87,6 @@ export class ItemSyncState {
   private readonly serverVersions = new Map<ItemId, number>()
   /** The newest version of each item's snapshot found not to decrypt, which an upload may replace */
   private readonly undecryptableVersions = new Map<ItemId, number>()
-  /** Items whose server snapshot the user chose to replace while its version wasn't known */
-  private readonly replacingUnknown = new Set<ItemId>()
   /** Items this session knows had their base version reset, so it may save a newer one over the reset */
   private readonly knownResets = new Set<ItemId>()
   private stopped = false
@@ -240,16 +238,11 @@ export class ItemSyncState {
 
   /**
    * Records the version of the server's snapshot, so that the item's uploads are held if this device
-   * hasn't merged it (`isHeld`). Returns whether they are. They aren't if the user chose to replace the
-   * server's snapshot before its version was known: this is that version.
+   * hasn't merged it (`isHeld`). Returns whether they are.
    */
   noteServerVersion(itemId: ItemId, version: number): boolean {
     if (this.stopped) return false
-    if (this.replacingUnknown.has(itemId)) {
-      this.raiseBaseVersion(itemId, version)
-    } else {
-      this.serverVersions.set(itemId, Math.max(version, this.serverVersions.get(itemId) ?? 0))
-    }
+    this.serverVersions.set(itemId, Math.max(version, this.serverVersions.get(itemId) ?? 0))
     return this.isHeld(itemId)
   }
 
@@ -266,7 +259,6 @@ export class ItemSyncState {
   raiseBaseVersion(itemId: ItemId, version: number): void {
     if (this.stopped || version <= this.getBaseVersion(itemId)) return
     this.entry(itemId).baseVersion = version
-    this.replacingUnknown.delete(itemId)
     this.markUnsaved(itemId, 'baseVersion')
   }
 
@@ -305,7 +297,6 @@ export class ItemSyncState {
       if (this.stopped) return
       this.entry(itemId).baseVersion = 0
       this.knownResets.add(itemId)
-      this.replacingUnknown.delete(itemId)
     })
   }
 
@@ -316,13 +307,12 @@ export class ItemSyncState {
    * writes both, so a crash can't leave a version merged with no upload owed, or an upload the server
    * would refuse. Throws if it can't be stored, and the item is then held as before.
    *
-   * If no version newer than the one merged is known, the first this session learns of counts as merged.
+   * A version learnt of only later isn't one the user gave up on, so it's merged first like any other.
    */
   async replaceServerSnapshot(itemId: ItemId, failedVersion = 0): Promise<void> {
     if (this.stopped) throw new Error('Item sync state is shut down')
     const previous = this.items.get(itemId)?.baseVersion
     const replaced = Math.max(failedVersion, this.serverVersions.get(itemId) ?? 0)
-    const isUnknown = replaced <= (previous ?? 0)
     this.raiseBaseVersion(itemId, replaced)
     this.markDirty(itemId)
     try {
@@ -336,7 +326,6 @@ export class ItemSyncState {
       }
       throw error
     }
-    if (isUnknown) this.replacingUnknown.add(itemId)
   }
 
   /** Every item's base version that's known */
@@ -640,7 +629,6 @@ export class ItemSyncState {
     this.dirtyTicks.clear()
     this.serverVersions.clear()
     this.undecryptableVersions.clear()
-    this.replacingUnknown.clear()
     this.knownResets.clear()
   }
 }

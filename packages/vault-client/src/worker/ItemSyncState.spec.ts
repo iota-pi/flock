@@ -678,14 +678,13 @@ describe('ItemSyncState', () => {
       expect(await storedRecord(ITEM_1)).toMatchObject({ baseVersion: 2 })
     })
 
-    it('count as merged when first learnt of after the user chose to replace an unknown one', async () => {
+    it('still hold uploads when first learnt of after the user chose to replace an older one', async () => {
       const state = createState()
-      await state.resetBaseVersion(ITEM_1)
-      await state.replaceServerSnapshot(ITEM_1)
+      await state.replaceServerSnapshot(ITEM_1, 3)
 
-      expect(state.noteServerVersion(ITEM_1, 4)).toBe(false)
-      expect(state.getBaseVersion(ITEM_1)).toBe(4)
-      expect(state.noteServerVersion(ITEM_1, 5)).toBe(true)
+      expect(state.noteServerVersion(ITEM_1, 3)).toBe(false)
+      expect(state.noteServerVersion(ITEM_1, 4)).toBe(true)
+      expect(state.getBaseVersion(ITEM_1)).toBe(3)
     })
   })
 
