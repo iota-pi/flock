@@ -13,6 +13,7 @@ import { changePassword, hasBiometricData } from '@vault/client'
 import { createLogger } from 'src/utils/logger'
 import { useAppStore } from 'src/state/store'
 import { usePasswordStrength } from 'src/hooks/usePasswordStrength'
+import PasswordCheckStatus from '../PasswordCheckStatus'
 import PasswordMeter from '../PasswordMeter'
 import { SaveIcon, VisibilityIcon, VisibilityOffIcon } from '../Icons'
 
@@ -43,7 +44,8 @@ export default function ChangePasswordDialog({
 
   const biometricsActive = hasBiometricData()
 
-  const { score: passwordScore, error: passwordError } = usePasswordStrength(newPassword)
+  const passwordStrength = usePasswordStrength(newPassword)
+  const { score: passwordScore, error: passwordError, accepted: passwordAccepted } = passwordStrength
 
   const handleClose = useCallback(() => {
     if (loading) return
@@ -64,6 +66,9 @@ export default function ChangePasswordDialog({
       setErrorText(passwordError)
       return
     }
+
+    // Not scored yet, or it can't be: PasswordCheckStatus says which
+    if (!passwordAccepted) return
 
     setLoading(true)
     setErrorText('')
@@ -88,13 +93,12 @@ export default function ChangePasswordDialog({
     } finally {
       setLoading(false)
     }
-  }, [account, currentPassword, newPassword, confirmPassword, passwordError, handleClose, setMessage, onPasswordChanged, biometricsActive])
+  }, [account, currentPassword, newPassword, confirmPassword, passwordError, passwordAccepted, handleClose, setMessage, onPasswordChanged, biometricsActive])
 
   const isValid =
     currentPassword.length > 0 &&
-    newPassword.length > 0 &&
     confirmPassword.length > 0 &&
-    !passwordError &&
+    passwordAccepted &&
     newPassword === confirmPassword
 
   return (
@@ -167,7 +171,10 @@ export default function ChangePasswordDialog({
           />
 
           {newPassword.length > 0 && (
-            <PasswordMeter score={passwordScore} />
+            <div>
+              <PasswordMeter score={passwordScore} />
+              <PasswordCheckStatus strength={passwordStrength} />
+            </div>
           )}
 
           <TextField
