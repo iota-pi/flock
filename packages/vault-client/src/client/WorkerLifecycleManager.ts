@@ -13,7 +13,7 @@ import { clearAccountLocalData } from './localDataCleanup'
 import { RetryTimer } from '../utils/RetryTimer'
 import { SYNC_TIMEOUTS } from '../shared/syncConfig'
 import { createLogger } from '../utils/logger'
-import { AbortError, untilAborted, withTimeout } from '../utils/abort'
+import { AbortError, checkAlive, untilAborted, withTimeout } from '../utils/abort'
 import { fireAndForget } from '../utils/fireAndForget'
 import { isActiveTabTakenError } from '../shared/activeTab'
 import { noopTelemetry, type SyncTelemetry } from './host'
@@ -39,14 +39,42 @@ class WorkerLoadError extends Error {
   }
 }
 
+/** The worker closed before it answered a call, so whether it did what the call asked isn't known */
+export class WorkerClosedError extends AbortError {
+  constructor() {
+    super('Sync stopped before this finished')
+    this.name = 'WorkerClosedError'
+  }
+}
+
+/**
+ * The worker's API, with every call rejecting once `closed` aborts. Comlink only settles a call when its
+ * reply arrives, so one that a terminated worker hadn't answered would never settle.
+ */
+function untilClosed(api: SyncApi, closed: AbortSignal): SyncApi {
+  return new Proxy(api, {
+    get(target, name) {
+      // Only the API's methods are here. In particular, a `then` would make this look like a promise.
+      if (typeof name !== 'string' || name === 'then') return undefined
+      return async (...args: unknown[]) => {
+        checkAlive(closed)
+        const method = target[name as keyof SyncApi] as (...a: unknown[]) => Promise<unknown>
+        return untilAborted(method(...args), closed)
+      }
+    },
+  })
+}
+
 /** A running sync worker with its Comlink API and the event and ping channels to it */
 class WorkerSession {
-  readonly api: Comlink.Remote<SyncApi>
+  /** Its calls reject with a `WorkerClosedError` if the session closes before the worker answers */
+  readonly api: SyncApi
+  private readonly closed = new AbortController()
   private readonly eventChannel = new MessageChannel()
   private readonly pingChannel = new MessageChannel()
 
   constructor(readonly worker: Worker, onEvent: (event: ClientEvent) => void) {
-    this.api = Comlink.wrap<SyncApi>(worker)
+    this.api = untilClosed(Comlink.wrap<SyncApi>(worker), this.closed.signal)
     try {
       this.eventChannel.port1.onmessage = ev => {
         onEvent(ev.data as ClientEvent)
@@ -68,6 +96,7 @@ class WorkerSession {
 
   close(): void {
     this.worker.terminate()
+    this.closed.abort(new WorkerClosedError())
     this.eventChannel.port1.onmessage = null
     this.eventChannel.port1.close()
     this.pingChannel.port1.close()
@@ -151,7 +180,7 @@ export class WorkerLifecycleManager {
     this.healthMonitor.recordActivity()
   }
 
-  getSyncApi(): Comlink.Remote<SyncApi> | null {
+  getSyncApi(): SyncApi | null {
     return this.state.phase.kind === 'ready' ? this.session?.api ?? null : null
   }
 
@@ -190,7 +219,7 @@ export class WorkerLifecycleManager {
   }
 
   /** The worker's API, waiting while one is starting, retrying or restarting */
-  async ensureReady(): Promise<Comlink.Remote<SyncApi>> {
+  async ensureReady(): Promise<SyncApi> {
     while (this.settled) {
       await this.settled.promise
     }

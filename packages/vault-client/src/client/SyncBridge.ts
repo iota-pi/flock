@@ -1,11 +1,9 @@
-import type * as Comlink from 'comlink'
-
 import { hasVaultKey, reloadKeyringFromStorage, syncKeyringFromServer } from '../keys/vault'
 import { handleSessionExpired, getVaultSession, onLateSession } from '../keys/session'
 import type { ManualRecoveryEntry } from '../shared/manualRecoveryStore'
 import type { MutationType, ReencryptCallOptions, ReencryptResult, ReencryptScope, SyncDiagnostics, VaultDoc, VaultMetadata } from '../shared/types'
 import type { SyncApi } from '../worker/syncProtocol'
-import { WorkerLifecycleManager, type WorkerShutdownOptions } from './WorkerLifecycleManager'
+import { WorkerClosedError, WorkerLifecycleManager, type WorkerShutdownOptions } from './WorkerLifecycleManager'
 import { SyncEventProcessor } from './SyncEventProcessor'
 import { SyncDOMListeners } from './SyncDOMListeners'
 import { attemptSessionRecovery } from '../keys/sessionRecovery'
@@ -125,13 +123,13 @@ export class SyncBridgeService<TDoc extends VaultDoc = VaultDoc, TMeta extends V
             await this.handleReconnect()
           },
           onVisibilityHidden: () => {
-            this.withSyncApi(api => fireAndForget(api.onPageHidden(), 'SyncBridge:onPageHidden'))
+            fireAndForget(this.withSyncApi(api => api.onPageHidden()), 'SyncBridge:onPageHidden')
           },
           onVisibilityChange: (visible, returned) => {
-            this.withSyncApi(api => fireAndForget(api.setVisibility(visible, returned), 'SyncBridge:setVisibility'))
+            fireAndForget(this.withSyncApi(api => api.setVisibility(visible, returned)), 'SyncBridge:setVisibility')
           },
           onUserActivity: () => {
-            this.withSyncApi(api => fireAndForget(api.reportActivity(), 'SyncBridge:reportActivity'))
+            fireAndForget(this.withSyncApi(api => api.reportActivity()), 'SyncBridge:reportActivity')
           },
           onKeyringChange: () => {
             fireAndForget(this.handleKeyringUpdate(), 'SyncBridge:handleKeyringUpdate')
@@ -305,13 +303,22 @@ export class SyncBridgeService<TDoc extends VaultDoc = VaultDoc, TMeta extends V
     }
   }
 
-  /** Calls the worker if it's running, and does nothing otherwise */
-  private withSyncApi<T>(fn: (api: Comlink.Remote<SyncApi>) => T): T | undefined {
+  /**
+   * Tells the worker something if it's running, and does nothing otherwise. A worker that closes before
+   * it answers counts as not running, because a new one gets the current keyring, session token and
+   * online state as it starts, and the page's visibility once it's ready.
+   */
+  private async withSyncApi(fn: (api: SyncApi) => Promise<void>): Promise<void> {
     const api = this.lifecycleManager.getSyncApi()
-    return api ? fn(api) : undefined
+    if (!api) return
+    try {
+      await fn(api)
+    } catch (error) {
+      if (!(error instanceof WorkerClosedError)) throw error
+    }
   }
 
-  private sendAuthToken(token: string | null): Promise<void> | undefined {
+  private sendAuthToken(token: string | null): Promise<void> {
     return this.withSyncApi(api => api.updateAuthToken(token))
   }
 
@@ -362,7 +369,7 @@ export class SyncBridgeService<TDoc extends VaultDoc = VaultDoc, TMeta extends V
     return this.lifecycleManager.shutdown(options)
   }
 
-  private async execute<T>(fn: (api: Comlink.Remote<SyncApi>) => Promise<T>): Promise<T> {
+  private async execute<T>(fn: (api: SyncApi) => Promise<T>): Promise<T> {
     const api = await this.lifecycleManager.ensureReady()
     return fn(api)
   }
@@ -375,7 +382,8 @@ export class SyncBridgeService<TDoc extends VaultDoc = VaultDoc, TMeta extends V
 
   /**
    * Forwards a change by the user, telling the app if the call rejects (such as when the worker isn't
-   * running). The worker reports the failures it handles itself with `mutationFailed` events.
+   * running, or closes before it answers). The worker reports the failures it handles itself with
+   * `mutationFailed` events.
    */
   private forwardMutation<K extends 'mutateItem' | 'createItem' | 'storeItems' | 'mutateMetadata'>(
     name: K,
@@ -473,7 +481,7 @@ export class SyncBridgeService<TDoc extends VaultDoc = VaultDoc, TMeta extends V
 
   /** Cancels the worker's run when `options.signal` aborts */
   private async callReencryption<T>(
-    api: Comlink.Remote<SyncApi>,
+    api: SyncApi,
     { signal }: ReencryptCallOptions,
     call: () => Promise<T>,
   ): Promise<T> {
