@@ -429,6 +429,12 @@ Inside the worker, components call each other through plain callbacks that `Sync
 
 The monitor only watches a worker that is ready. While one is starting, an `error` or `messageerror` from it (usually because its script couldn't be loaded) fails that start, as any other failure does: `WorkerLifecycleManager` terminates it and tries again after each of `INIT_RETRY_DELAYS`, then asks the user to refresh. Starting has no time limit, because a healthy start can take as long as a large account's first download, or another tab's hold on the local data lock.
 
+**A call ends with its worker.** Comlink settles a call only when its reply arrives, so on its own a call to a worker that is then terminated would wait forever, and so would whatever waits for it, such as locking. So `WorkerSession` rejects the calls its worker hasn't answered when it closes, with a `WorkerClosedError`:
+
+- **A change by the user is reported** as one that may not have been saved, and the app undoes what it showed. If the change was stored after all, the next worker sends the item's true state.
+- **What the bridge tells the worker is dropped** (`SyncBridgeService.withSyncApi`), because a new worker starts with the current keyring, session token and online state.
+- **A clean shutdown rarely leaves one unanswered,** because edits finish while the engine stops, and their replies arrive before the shutdown's. What's left is a batch too large to finish, or a worker that didn't stop in time, and those changes may really be lost.
+
 **A script that keeps failing to load needs a new build, not a retry.** After a deploy the running build's files are gone from the server, so every retry asks for the same missing one. Applying an update reloads the page and locks the vault, though, so it takes more than one bad request:
 
 - **The client reports it** (`SyncStateSink.onWorkerLoadFailed`) once `LOAD_FAILURES_BEFORE_REPORT` (2) starts in a row have failed to load, and after each later one. A failed load while the device is offline doesn't count and starts the count again, as does any other kind of failure, since then the script did load. Retrying carries on meanwhile.

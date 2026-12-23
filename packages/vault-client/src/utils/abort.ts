@@ -57,8 +57,8 @@ export function checkAlive(
 
 /**
  * Settles with `promise`, or rejects with an AbortError once `signal` aborts, for a caller that stops
- * waiting on work it can't cancel (such as a call to a worker that has been terminated, which never
- * settles, or a run that other callers share).
+ * waiting on work it can't cancel (such as a Comlink call, which never settles if its worker is
+ * terminated first, or a run that other callers share).
  */
 export function untilAborted<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
   if (signal.aborted) return Promise.reject(toAbortError(signal))

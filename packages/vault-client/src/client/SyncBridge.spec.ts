@@ -737,6 +737,125 @@ describe('SyncBridge', () => {
     vi.useRealTimers()
   })
 
+  describe('calls in flight when the worker closes', () => {
+    /** A call the worker never answers, as when it hangs or is terminated first */
+    const unanswered = () => new Promise<never>(() => {})
+    let workers: MockWorker[]
+
+    beforeEach(() => {
+      workers = []
+      globalThis.Worker = class extends MockWorker {
+        constructor(url: string, options: any) {
+          super(url, options)
+          workers.push(this)
+        }
+      } as any
+      sink.onMutationFailed.mockClear()
+    })
+
+    const crash = () => workers.at(-1)!.dispatchEvent(new ErrorEvent('error', { message: 'crash' }))
+
+    const updateKeyring = () => {
+      window.dispatchEvent(new StorageEvent('storage', { key: getVaultStorageNames().keyringCacheKey }))
+    }
+
+    /** Watches how a call ends, so that one that never does fails an assertion rather than timing out */
+    function watch(call: Promise<unknown>) {
+      const outcome = { resolved: vi.fn(), rejected: vi.fn() }
+      call.then(outcome.resolved, outcome.rejected)
+      return outcome
+    }
+
+    it.each([
+      ['mutateItem', 'edit', () => SyncBridge.mutateItem('item-1' as ItemId, {})],
+      ['createItem', 'create', () => SyncBridge.createItem({ id: 'item-1' } as any)],
+      ['storeItems', 'store', () => SyncBridge.storeItems([])],
+      ['mutateMetadata', 'metadata', () => SyncBridge.mutateMetadata({})],
+    ] as const)('rejects %s when the worker crashes, and tells the sink once', async (name, mutationType, mutate) => {
+      await SyncBridge.initialize('test-account')
+      mockSyncApi[name].mockImplementationOnce(unanswered)
+      const outcome = watch(mutate())
+      await vi.waitFor(() => expect(mockSyncApi[name]).toHaveBeenCalled())
+
+      crash()
+      await vi.waitFor(() => expect(outcome.rejected).toHaveBeenCalled())
+
+      expect(sink.onMutationFailed).toHaveBeenCalledExactlyOnceWith({ mutationType })
+    })
+
+    it('finishes a shutdown when the worker crashed during a keyring update', async () => {
+      await SyncBridge.initialize('test-account')
+      mockSyncApi.updateVaultKey.mockImplementationOnce(unanswered)
+      updateKeyring()
+      await vi.waitFor(() => expect(mockSyncApi.updateVaultKey).toHaveBeenCalled())
+
+      crash()
+      await SyncBridge.ensureReady()
+      expect(workers).toHaveLength(2)
+      const shutdown = watch(SyncBridge.shutdown())
+
+      await vi.waitFor(() => expect(shutdown.resolved).toHaveBeenCalled())
+      expect(mockSyncApi.shutdown).toHaveBeenCalledTimes(1)
+    })
+
+    it('passes later keys to the new worker when the last one crashed during a keyring update', async () => {
+      const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
+      await SyncBridge.initialize('test-account')
+      mockSyncApi.updateVaultKey.mockImplementationOnce(unanswered)
+      updateKeyring()
+      await vi.waitFor(() => expect(mockSyncApi.updateVaultKey).toHaveBeenCalledTimes(1))
+
+      crash()
+      await SyncBridge.ensureReady()
+      updateKeyring()
+
+      await vi.waitFor(() => expect(mockSyncApi.updateVaultKey).toHaveBeenCalledTimes(2))
+      // The new worker started with the keyring, so the interrupted update isn't a failure
+      expect(errorSpy).not.toHaveBeenCalledWith(expect.stringContaining('Unhandled async error'), expect.anything())
+    })
+
+    it('says nothing about a change the worker answers while it shuts down', async () => {
+      await SyncBridge.initialize('test-account')
+      const stored = Promise.withResolvers<undefined>()
+      mockSyncApi.mutateItem.mockImplementationOnce(() => stored.promise)
+      mockSyncApi.shutdown.mockImplementationOnce(async () => {
+        stored.resolve(undefined)
+        await flushPromises()
+      })
+      const outcome = watch(SyncBridge.mutateItem('item-1' as ItemId, {}))
+      await vi.waitFor(() => expect(mockSyncApi.mutateItem).toHaveBeenCalled())
+
+      await SyncBridge.shutdown()
+
+      expect(outcome.resolved).toHaveBeenCalled()
+      expect(sink.onMutationFailed).not.toHaveBeenCalled()
+    })
+
+    it('tells the sink about a change the worker leaves unanswered when it shuts down', async () => {
+      await SyncBridge.initialize('test-account')
+      mockSyncApi.mutateItem.mockImplementationOnce(unanswered)
+      const outcome = watch(SyncBridge.mutateItem('item-1' as ItemId, {}))
+      await vi.waitFor(() => expect(mockSyncApi.mutateItem).toHaveBeenCalled())
+
+      await SyncBridge.shutdown()
+
+      await vi.waitFor(() => expect(outcome.rejected).toHaveBeenCalled())
+      expect(sink.onMutationFailed).toHaveBeenCalledExactlyOnceWith({ mutationType: 'edit' })
+    })
+
+    it('logs no error for a page event the worker leaves unanswered when it shuts down', async () => {
+      const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
+      mockSyncApi.setVisibility.mockImplementationOnce(unanswered)
+      await SyncBridge.initialize('test-account')
+      expect(mockSyncApi.setVisibility).toHaveBeenCalled()
+
+      await SyncBridge.shutdown()
+      await flushPromises()
+
+      expect(errorSpy).not.toHaveBeenCalled()
+    })
+  })
+
   it('preserves recovery entries subscriptions and app store state when the worker is replaced', async () => {
     await SyncBridge.initialize('test-account')
 

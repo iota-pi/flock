@@ -1,4 +1,5 @@
-import { WorkerLifecycleManager, type WorkerLifecycleCallbacks } from './WorkerLifecycleManager'
+import type { Mock } from 'vitest'
+import { WorkerClosedError, WorkerLifecycleManager, type WorkerLifecycleCallbacks } from './WorkerLifecycleManager'
 import type { ItemId } from '@vault/shared'
 import { INIT_RETRY_DELAYS, MAX_INIT_RETRIES } from './workerLifecycleState'
 import * as localDataCleanup from './localDataCleanup'
@@ -211,7 +212,7 @@ describe('WorkerLifecycleManager', () => {
     })
 
     it("shuts down a worker that is still initializing and doesn't wait for its calls to return", async () => {
-      // Calls to a terminated worker never settle
+      // As when the worker is terminated first
       mockSyncApi.bootstrapItems.mockImplementation(() => new Promise<void>(() => {}))
 
       const initPromise = manager.initialize('first-sync-account')
@@ -596,6 +597,49 @@ describe('WorkerLifecycleManager', () => {
       await vi.advanceTimersByTimeAsync(60000)
       expect(workers).toHaveLength(1)
       expect(callbacks.onStatusChange).toHaveBeenLastCalledWith('offline')
+    })
+  })
+
+  describe('the API, over a real Comlink connection', () => {
+    let channel: MessageChannel
+    let mutateItem: Mock<(id: string) => Promise<void>>
+
+    beforeEach(async () => {
+      const comlink = await vi.importActual<typeof comlinkModule>('comlink')
+      channel = new MessageChannel()
+      mutateItem = vi.fn(async () => {})
+      comlink.expose({ ...mockSyncApi, mutateItem }, channel.port2)
+      vi.mocked(comlinkModule.wrap).mockImplementation(() => comlink.wrap(channel.port1))
+      await manager.initialize('mock-account')
+    })
+
+    afterEach(() => {
+      channel.port1.close()
+      channel.port2.close()
+    })
+
+    it('passes on what the worker answers, and is not taken for a promise when awaited', async () => {
+      const api = await manager.ensureReady()
+
+      await expect(api.mutateItem('item-1' as ItemId, {})).resolves.toBeUndefined()
+      expect(mutateItem).toHaveBeenCalledExactlyOnceWith('item-1', {})
+
+      mutateItem.mockRejectedValueOnce(new Error('from the worker'))
+      await expect(api.mutateItem('item-1' as ItemId, {})).rejects.toThrow('from the worker')
+    })
+
+    it('rejects a call the worker had not answered when it closed, and any made after that', async () => {
+      const api = await manager.ensureReady()
+      mutateItem.mockImplementationOnce(() => new Promise(() => {}))
+      const inFlight = api.mutateItem('item-1' as ItemId, {}).catch((error: unknown) => error)
+      await vi.waitFor(() => expect(mutateItem).toHaveBeenCalledTimes(1))
+
+      await manager.shutdown()
+
+      await expect(inFlight).resolves.toBeInstanceOf(WorkerClosedError)
+      const post = vi.spyOn(channel.port1, 'postMessage')
+      await expect(api.mutateItem('item-1' as ItemId, {})).rejects.toThrow(WorkerClosedError)
+      expect(post).not.toHaveBeenCalled()
     })
   })
 
