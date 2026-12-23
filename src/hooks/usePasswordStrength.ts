@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react'
 import type { ZxcvbnResult } from '@zxcvbn-ts/core'
-import { forceAppUpdate } from 'src/app/appUpdate'
+import { forceAppUpdate, lockThenReload } from 'src/app/appUpdate'
 import { recoverFromChunkLoadError } from 'src/app/brokenBuild'
 import { createLogger } from 'src/utils/logger'
 import { getPasswordEstimator } from 'src/utils/passwordEstimator'
@@ -118,8 +118,9 @@ export function usePasswordStrength(password: string): PasswordStrength {
     // If it has already reloaded in the last few minutes, the recovery only warns, to avoid a reload
     // loop. The user asking again isn't a loop, so reload anyway.
     await recoverFromChunkLoadError({
-      showWarning: () => window.location.reload(),
+      showWarning: lockThenReload,
       applyUpdate: forceAppUpdate,
+      reload: lockThenReload,
     })
   }, [])
 
