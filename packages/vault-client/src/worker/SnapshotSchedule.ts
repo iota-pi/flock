@@ -74,7 +74,7 @@ export class SnapshotSchedule {
     if (this.deps.session.isShutdown) return 0
     const count = this.deps.state.queueFlagged(itemIds)
     if (count > 0) {
-      log.info(`Startup audit restored ${count} un-snapshotted items to dirty queue`)
+      log.debug(`Startup audit restored ${count} un-snapshotted items to dirty queue`)
       this.apply({ type: 'marked', delayMs: SYNC_TIMEOUTS.restoredSnapshotDelay })
       this.deps.onDueChanged?.()
     }
