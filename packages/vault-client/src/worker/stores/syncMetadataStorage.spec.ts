@@ -31,6 +31,7 @@ describe('syncMetadataStorage', () => {
       name: 'test-vault-sync-metadata-acc-1',
       storeName: SYNC_METADATA_STORE_NAME,
       description: expect.any(String),
+      failIfDeleted: true,
     })
   })
 
@@ -52,6 +53,7 @@ describe('syncMetadataStorage', () => {
   })
 
   it('clearSyncMetadataStorage clears account metadata storage', async () => {
+    mockLocalForage()
     const store = getSyncMetadataStorage('acc-1') as unknown as MockLocalforage
     await store.setItem('cursors', [['item-1', 100]])
     expect(store.data.size).toBe(1)

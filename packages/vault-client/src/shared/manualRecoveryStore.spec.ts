@@ -375,7 +375,7 @@ describe('manualRecoveryStore', () => {
 
   it('handles quota errors in upsertManualRecoveryEntry', async () => {
     const quotaError = new DOMException('quota exceeded', 'QuotaExceededError')
-    const storage = createdInstances.find(i => i.config?.().name === 'test-vault-manual-recovery-test-account-id' && i.config?.().storeName === 'manual-recovery-items')
+    const storage = createdInstances.find(i => i.config?.().name === 'test-vault-manual-recovery-test-account-id' && i.config?.().storeName === 'manual-recovery-items' && i.config?.().failIfDeleted)
     const setItemSpy = vi.spyOn(storage, 'setItem').mockRejectedValueOnce(quotaError)
 
     await expect(
@@ -409,7 +409,7 @@ describe('manualRecoveryStore', () => {
     { code: 'keyVersionMissing' },
     { code: 'changesNeverArrived' },
   ])('still lists an older entry with the retired code $code, as unspecified', async detail => {
-    const storage = createdInstances.find(i => i.config?.().name === 'test-vault-manual-recovery-test-account-id' && i.config?.().storeName === 'manual-recovery-items')
+    const storage = createdInstances.find(i => i.config?.().name === 'test-vault-manual-recovery-test-account-id' && i.config?.().storeName === 'manual-recovery-items' && i.config?.().failIfDeleted)
     await storage.setItem('item-1', { id: 'item-1', itemId: 'item-1', kind: 'snapshotFailure', detail, createdAt: 1 })
 
     expect(await readManualRecoveryEntries(accountId)).toEqual([expect.objectContaining({

@@ -4,6 +4,8 @@ import { YIELDED_DATABASE_MESSAGE } from './utils/yieldedDatabase'
 
 const log = createLogger('VaultIndexedDBStorageAdapter')
 
+const DELETED_DATABASE_MESSAGE = 'The local database was deleted while this session was using it'
+
 /**
  * Turns a chunk's bytes into the record stored in IndexedDB and back. Both run outside any
  * IndexedDB transaction, so they may await anything.
@@ -45,11 +47,12 @@ export class VaultIndexedDBStorageAdapter implements StorageAdapterInterface {
   private db: IDBDatabase | null = null
   private dbPromise: Promise<IDBDatabase> | null = null
   /**
-   * Why every operation rejects, once `close` or a `versionchange` event has closed this for good,
-   * though transactions in flight still finish. Reopening after a `versionchange` could recreate a
-   * database another tab has deleted, empty and without its device storage key.
+   * Why every operation rejects, once `close` or a `versionchange` event has closed this for good, or
+   * a reopen found the database gone, though transactions in flight still finish. Opening again could
+   * recreate a deleted database, empty and without its device storage key.
    */
   private closedReason: string | null = null
+  private hasOpened = false
   private activeTransactions = 0
   private drained: PromiseWithResolvers<void> | null = null
   private closePromise: Promise<void> | null = null
@@ -76,11 +79,13 @@ export class VaultIndexedDBStorageAdapter implements StorageAdapterInterface {
       const request = this.version === undefined
         ? indexedDB.open(this.databaseName)
         : indexedDB.open(this.databaseName, this.version)
+      let isDeleted = false
 
-      request.onerror = () => reject(request.error)
+      request.onerror = () => reject(isDeleted ? new Error(DELETED_DATABASE_MESSAGE) : request.error)
       request.onsuccess = event => {
         const db = (event.target as IDBOpenDBRequest).result as IDBDatabase
         this.db = db
+        this.hasOpened = true
         db.addEventListener('versionchange', () => {
           this.handleVersionChange(db)
         })
@@ -90,6 +95,14 @@ export class VaultIndexedDBStorageAdapter implements StorageAdapterInterface {
         resolve(db)
       }
       request.onupgradeneeded = event => {
+        if (this.hasOpened && event.oldVersion === 0) {
+          log.error(`Database ${this.databaseName} was deleted while in use`)
+          isDeleted = true
+          this.closedReason ??= DELETED_DATABASE_MESSAGE
+          // Which leaves no database behind
+          request.transaction?.abort()
+          return
+        }
         const db = (event.target as IDBOpenDBRequest).result as IDBDatabase
         const storeNames = this.version === undefined ? [this.storeName] : [this.storeName, ...this.extraStores]
         for (const name of storeNames) {

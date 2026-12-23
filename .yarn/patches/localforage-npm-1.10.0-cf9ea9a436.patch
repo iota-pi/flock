@@ -1,0 +1,89 @@
+diff --git a/dist/localforage.js b/dist/localforage.js
+index 4e3295b1d5bb9b344336f376f13dc05c37c5ac1d..a4340749994c7ec88b68a48c916a14004955a121 100644
+--- a/dist/localforage.js
++++ b/dist/localforage.js
+@@ -574,6 +574,12 @@ function _deferReadiness(dbInfo) {
+             return deferredOperation.promise;
+         });
+     }
++
++    // Flock patch: a failed reconnect rejects these with nothing awaiting them yet, but every later
++    // operation still rejects with the error
++    var ignoreRejection = function ignoreRejection() {};
++    deferredOperation.promise["catch"](ignoreRejection);
++    dbContext.dbReady["catch"](ignoreRejection);
+ }
+ 
+ function _advanceReadiness(dbInfo) {
+@@ -604,10 +610,20 @@ function _rejectReadiness(dbInfo, err) {
+     }
+ }
+ 
++function _createDeletedError(dbInfo) {
++    return new Error('The database "' + dbInfo.name + '" was deleted while in use');
++}
++
+ function _getConnection(dbInfo, upgradeNeeded) {
+     return new Promise$1(function (resolve, reject) {
+         dbContexts[dbInfo.name] = dbContexts[dbInfo.name] || createDbContext();
+ 
++        // Flock patch: with `failIfDeleted`, a database that has been open here is never recreated
++        var dbContext = dbContexts[dbInfo.name];
++        if (dbInfo.failIfDeleted && dbContext.isDeleted) {
++            return reject(_createDeletedError(dbInfo));
++        }
++
+         if (dbInfo.db) {
+             if (upgradeNeeded) {
+                 _deferReadiness(dbInfo);
+@@ -625,8 +641,14 @@ function _getConnection(dbInfo, upgradeNeeded) {
+ 
+         var openreq = idb.open.apply(idb, dbArgs);
+ 
+-        if (upgradeNeeded) {
+-            openreq.onupgradeneeded = function (e) {
++        openreq.onupgradeneeded = function (e) {
++            if (dbInfo.failIfDeleted && dbContext.hasOpened && e.oldVersion === 0) {
++                dbContext.isDeleted = true;
++                // Which leaves no database behind
++                openreq.transaction.abort();
++                return;
++            }
++            if (upgradeNeeded) {
+                 var db = openreq.result;
+                 try {
+                     db.createObjectStore(dbInfo.storeName);
+@@ -641,12 +663,12 @@ function _getConnection(dbInfo, upgradeNeeded) {
+                         throw ex;
+                     }
+                 }
+-            };
+-        }
++            }
++        };
+ 
+         openreq.onerror = function (e) {
+             e.preventDefault();
+-            reject(openreq.error);
++            reject(dbInfo.failIfDeleted && dbContext.isDeleted ? _createDeletedError(dbInfo) : openreq.error);
+         };
+ 
+         openreq.onsuccess = function () {
+@@ -832,6 +854,9 @@ function createDbContext() {
+         forages: [],
+         // Shared database.
+         db: null,
++        // Whether the database has been open, and has since been found deleted.
++        hasOpened: false,
++        isDeleted: false,
+         // Database readiness (promise).
+         dbReady: null,
+         // Deferred operations on the database.
+@@ -907,6 +932,7 @@ function _initStorage(options) {
+         return db;
+     }).then(function (db) {
+         dbInfo.db = dbContext.db = db;
++        dbContext.hasOpened = true;
+         self._dbInfo = dbInfo;
+         // Share the final connection amongst related localForages.
+         for (var k = 0; k < forages.length; k++) {
