@@ -2,7 +2,7 @@ import { act, renderHook, waitFor } from '@testing-library/react'
 import { ZxcvbnFactory } from '@zxcvbn-ts/core'
 import type { ZxcvbnResult } from '@zxcvbn-ts/core'
 import type { MockInstance } from 'vitest'
-import { forceAppUpdate } from 'src/app/appUpdate'
+import { forceAppUpdate, lockThenReload } from 'src/app/appUpdate'
 import * as brokenBuild from 'src/app/brokenBuild'
 import * as passwordEstimator from 'src/utils/passwordEstimator'
 import { usePasswordStrength } from './usePasswordStrength'
@@ -186,7 +186,7 @@ describe('usePasswordStrength', () => {
       expect(recover).not.toHaveBeenCalled()
 
       await act(() => result.current.reload())
-      expect(recover).toHaveBeenCalledExactlyOnceWith({ showWarning: expect.any(Function), applyUpdate: forceAppUpdate })
+      expect(recover).toHaveBeenCalledExactlyOnceWith({ showWarning: expect.any(Function), applyUpdate: forceAppUpdate, reload: lockThenReload })
     })
 
     it('reloads anyway if the recovery only warns', async () => {

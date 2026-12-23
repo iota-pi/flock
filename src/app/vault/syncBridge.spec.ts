@@ -4,7 +4,7 @@ import { goToMigration } from '../../migrate/detection'
 import { useAppStore } from '../../state/store'
 import * as sessionModule from './session'
 import * as brokenBuildModule from '../brokenBuild'
-import { forceAppUpdate } from '../appUpdate'
+import { forceAppUpdate, lockThenReload } from '../appUpdate'
 import * as detectionModule from '../../migrate/detection'
 import { spyOnExports } from '../../utils/testUtils'
 
@@ -56,7 +56,11 @@ describe('storeSink', () => {
 
     storeSink.onWorkerLoadFailed?.()
 
-    expect(recover).toHaveBeenCalledExactlyOnceWith({ showWarning: expect.any(Function), applyUpdate: forceAppUpdate })
+    expect(recover).toHaveBeenCalledExactlyOnceWith({
+      showWarning: expect.any(Function),
+      applyUpdate: forceAppUpdate,
+      reload: lockThenReload,
+    })
     recover.mock.calls[0][0].showWarning('Out of date')
     expect(useAppStore.getState().syncWarning).toBe('Out of date')
     useAppStore.getState().clearSyncWarning()

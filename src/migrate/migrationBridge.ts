@@ -63,6 +63,7 @@ const sink: SyncStateSink = {
     void recoverFromWorkerLoadFailure({
       showWarning: setClientOutdatedWarning,
       applyUpdate: () => window.location.reload(),
+      reload: () => window.location.reload(),
     })
   },
   beforeRetiringLegacyStores: accountId => {

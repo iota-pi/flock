@@ -20,6 +20,7 @@ import { createLogger } from 'src/utils/logger'
 import { formatAccountId } from '@vault/shared'
 import { requestAppUpdate } from 'src/app/appUpdate'
 import { getAppVersion } from 'src/app/appVersion'
+import { isAppUpdateAvailable } from 'src/state/slices/uiSlice'
 import { useAppStore } from 'src/state/store'
 import { describeAppUpdate } from '../AppUpdateSnackbar'
 
@@ -42,7 +43,7 @@ function SettingsPage() {
   const [confirmRemoveAccountOpen, setConfirmRemoveAccountOpen] = useState(false)
   const setUi = useAppStore(state => state.setUi)
   // Still offered here after the user put off the update prompt
-  const appUpdateReady = useAppStore(state => state.appUpdateReady)
+  const appUpdateAvailable = useAppStore(isAppUpdateAvailable)
 
   const onExport = useCallback(
     async () => {
@@ -130,7 +131,7 @@ function SettingsPage() {
           Version: {getAppVersion()}
         </Typography>
 
-        {appUpdateReady && (
+        {appUpdateAvailable && (
           <Box sx={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 1, mt: 1 }}>
             <Typography>{describeAppUpdate(true)}</Typography>
             <Button size="small" variant="outlined" onClick={requestAppUpdate}>

@@ -61,7 +61,7 @@ describe('purgePagesCachedAsFiles', () => {
 })
 
 describe('recoverFromWorkerLoadFailure', () => {
-  const options = { showWarning: vi.fn(), applyUpdate: vi.fn() }
+  const options = { showWarning: vi.fn(), applyUpdate: vi.fn(), reload: vi.fn() }
   const fetchMock = vi.fn<typeof fetch>()
   let cache: ReturnType<typeof fakeCache>
 

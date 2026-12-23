@@ -12,6 +12,7 @@ import {
 } from '../app/vault/backupReminderStore'
 import useBackupAndRestore, { BACKUP_FILE_NAME } from '../hooks/useBackupAndRestore'
 import { useToday } from '../hooks/useToday'
+import { isAppUpdatePromptOpen } from '../state/slices/uiSlice'
 import { useAppStore } from '../state/store'
 import { createLogger } from '../utils/logger'
 
@@ -32,9 +33,7 @@ export default function BackupReminderSnackbar() {
   const unsyncedItems = useAppStore(state => (
     (state.syncProgress?.pendingItems ?? 0) + (state.syncProgress?.quarantinedItems ?? 0)
   ))
-  const otherSnackbarOpen = useAppStore(state => (
-    state.isQuotaExceeded || (state.appUpdateReady && !state.appUpdateDismissed)
-  ))
+  const otherSnackbarOpen = useAppStore(state => state.isQuotaExceeded || isAppUpdatePromptOpen(state))
   const setMessage = useAppStore(state => state.setMessage)
   const quietUntil = useSyncExternalStore(subscribeBackupReminder, () => readBackupReminderQuietUntil(account))
   const today = useToday()

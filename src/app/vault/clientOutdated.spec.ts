@@ -10,7 +10,6 @@ describe('handleClientOutdated', () => {
     reload.mockReset()
     applyUpdate.mockReset()
     registration = { update: vi.fn(async () => undefined), installing: null, waiting: null }
-    vi.stubGlobal('location', { ...window.location, reload })
     vi.stubGlobal('navigator', {
       ...navigator,
       serviceWorker: { getRegistration: vi.fn(async () => registration) },
@@ -27,7 +26,7 @@ describe('handleClientOutdated', () => {
     })
     const showWarning = vi.fn()
 
-    await handleClientOutdated({ showWarning, applyUpdate })
+    await handleClientOutdated({ showWarning, applyUpdate, reload })
 
     expect(registration.update).toHaveBeenCalled()
     expect(applyUpdate).toHaveBeenCalledTimes(1)
@@ -36,7 +35,7 @@ describe('handleClientOutdated', () => {
   })
 
   it('reloads when no new version turns up', async () => {
-    await handleClientOutdated({ showWarning: vi.fn(), applyUpdate })
+    await handleClientOutdated({ showWarning: vi.fn(), applyUpdate, reload })
 
     expect(reload).toHaveBeenCalledTimes(1)
     expect(applyUpdate).not.toHaveBeenCalled()
@@ -46,15 +45,15 @@ describe('handleClientOutdated', () => {
     const showWarning = vi.fn()
     let now = 1_000_000
 
-    await handleClientOutdated({ now: () => now, showWarning, applyUpdate })
+    await handleClientOutdated({ now: () => now, showWarning, applyUpdate, reload })
     now += 60_000
-    await handleClientOutdated({ now: () => now, showWarning, applyUpdate })
+    await handleClientOutdated({ now: () => now, showWarning, applyUpdate, reload })
 
     expect(reload).toHaveBeenCalledTimes(1)
     expect(showWarning).toHaveBeenCalledWith(CLIENT_OUTDATED_WARNING)
 
     now += 10 * 60_000
-    await handleClientOutdated({ now: () => now, showWarning, applyUpdate })
+    await handleClientOutdated({ now: () => now, showWarning, applyUpdate, reload })
     expect(reload).toHaveBeenCalledTimes(2)
   })
 })

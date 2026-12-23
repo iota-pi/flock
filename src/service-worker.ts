@@ -179,8 +179,8 @@ self.addEventListener('message', event => {
     return
   }
 
-  // Asked of the waiting version by a page that has just loaded: if it's the only Flock window, it
-  // applies the update straight away, since taking over reloads every window (src/app/appUpdate.ts)
+  // Asked of the waiting version by an untouched page, which applies the update straight away if no other
+  // window has anything to lose, since taking over reloads every window (src/app/appUpdate.ts)
   if (event.data?.type === 'COUNT_WINDOWS') {
     event.waitUntil(
       (async () => {

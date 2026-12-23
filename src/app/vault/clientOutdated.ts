@@ -2,7 +2,18 @@ const LAST_RELOAD_KEY = 'flock-client-outdated-reload'
 // Stops a reload loop if the server wants a newer build than the one being served
 const MIN_RELOAD_INTERVAL_MS = 5 * 60 * 1000
 
-export const CLIENT_OUTDATED_WARNING = 'This version of Flock is out of date. Reload the page to update it.'
+export const CLIENT_OUTDATED_WARNING = (
+  'This version of Flock is out of date. To update it, close every Flock tab and window, then open Flock again.'
+)
+
+/** Passed in by each app, as the migration app uses this too and must not import the store */
+export interface ClientOutdatedOptions {
+  showWarning: (message: string) => void
+  /** Lets an installing service worker take over and reload the page */
+  applyUpdate: () => void
+  /** Reloads the page, locking the vault first if it's open */
+  reload: () => void
+}
 
 let isHandling = false
 
@@ -27,14 +38,10 @@ function writeLastReload(time: number): void {
  * scripts is gone (src/app/brokenBuild.ts). Fetches the new service worker and
  * calls `applyUpdate`, which should let it take over (reloading the page) as soon as it is
  * installed. If no new version turns up, reloads anyway, but at most once every few minutes; after
- * that, asks the user to.
+ * that, asks the user to close Flock, which lets a waiting version take over (a reload doesn't).
  */
 export async function handleClientOutdated(
-  { now = Date.now, showWarning, applyUpdate }: {
-    now?: () => number,
-    showWarning: (message: string) => void,
-    applyUpdate: () => void,
-  },
+  { now = Date.now, showWarning, applyUpdate, reload }: ClientOutdatedOptions & { now?: () => number },
 ): Promise<void> {
   if (isHandling) return
   isHandling = true
@@ -51,7 +58,7 @@ export async function handleClientOutdated(
       applyUpdate()
       return
     }
-    window.location.reload()
+    reload()
   } finally {
     isHandling = false
   }
