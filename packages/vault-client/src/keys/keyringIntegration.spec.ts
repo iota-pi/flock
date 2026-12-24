@@ -638,6 +638,41 @@ describe('Vault Keyring Integration', () => {
     })
   })
 
+  describe('a keyring that loads after the vault was locked', () => {
+    const login = (account: string, password: string) => (
+      loginVault({ account, password, salt: SALT, saltVersion: 1, iterations: 1000 })
+    )
+
+    it('leaves the next login alone when the server answers late', async () => {
+      await login('test-account', 'password123')
+      const oldKeyring = readCachedKeyring()!
+      const response = Promise.withResolvers<{ keyring: string }>()
+      vi.mocked(getKeyring).mockReturnValueOnce(response.promise)
+      const sync = syncKeyringFromServer('test-account')
+
+      await lockVaultKeys()
+      clearCachedKeyring()
+      await login('other-account', 'other-password')
+      const nextKeyring = readCachedKeyring()
+      response.resolve({ keyring: oldKeyring })
+
+      await expect(sync).resolves.toBe(false)
+      expect(hasVaultKey('1')).toBe(true)
+      expect(getVaultSession()).toBe('mock-session')
+      expect(readCachedKeyring()).toBe(nextKeyring)
+    })
+
+    it('puts no keys back, and does not take the lock for a password change', async () => {
+      await login('test-account', 'password123')
+      const reload = reloadKeyringFromStorage()
+
+      await lockVaultKeys()
+
+      await expect(reload).resolves.toEqual({ success: false })
+      expect(hasVaultKey('1')).toBe(false)
+    })
+  })
+
   it('throws offline when incorrect password fails cached keyring decryption and server session fails', async () => {
     // First, login normally to seed the keyring cache
     await loginVault({

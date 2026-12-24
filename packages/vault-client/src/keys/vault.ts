@@ -47,6 +47,7 @@ export function hasVaultKey(kver?: string): boolean {
   return keyring.hasKey(kver)
 }
 
+/** Loads the cached keyring again. One that won't open means the password changed, unless the vault was locked meanwhile. */
 export async function reloadKeyringFromStorage(): Promise<{
   success: boolean
   passwordChanged?: boolean
@@ -57,11 +58,13 @@ export async function reloadKeyringFromStorage(): Promise<{
     return { success: false }
   }
 
+  const generation = vaultKeys.currentGeneration
   try {
     await vaultKeys.loadEncryptedKeyring(cachedKeyring)
     const keyringData = await exportKeyringData()
     return { success: true, keyringData }
   } catch (err) {
+    if (!vaultKeys.isCurrent(generation)) return { success: false }
     log.warn('Failed to decrypt cached keyring with current masterKey:', err)
     return { success: false, passwordChanged: true }
   }
@@ -111,10 +114,12 @@ function getKeyringWithRetry(account: string) {
 }
 
 /**
- * Loads the server's keyring. Returns whether it was loaded (rather than missing or unreachable).
- * With `retry`, transient failures are retried before giving up.
+ * Loads the server's keyring. Returns whether it was loaded (rather than missing or unreachable, or
+ * too late because the vault was locked, when the keys now may be another login's). With `retry`,
+ * transient failures are retried before giving up.
  */
 export async function syncKeyringFromServer(account: string, { retry = false } = {}): Promise<boolean> {
+  const generation = vaultKeys.currentGeneration
   let encryptedKeyringStr: string | undefined
   try {
     const response = retry ? await getKeyringWithRetry(account) : await getKeyring(account)
@@ -123,6 +128,7 @@ export async function syncKeyringFromServer(account: string, { retry = false } =
     log.warn('Failed to retrieve keyring from server (network error):', err)
     return false
   }
+  if (!vaultKeys.isCurrent(generation)) return false
 
   if (encryptedKeyringStr) {
     try {
@@ -138,6 +144,7 @@ export async function syncKeyringFromServer(account: string, { retry = false } =
       rememberKeyVersion(account, keyring.activeVersion)
       return true
     } catch (err) {
+      if (!vaultKeys.isCurrent(generation)) return false
       clearKeyData()
       log.error('Failed to decrypt keyring from server during login:', err)
       throw new Error(

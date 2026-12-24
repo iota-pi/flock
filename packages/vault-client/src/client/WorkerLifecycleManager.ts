@@ -488,8 +488,12 @@ export class WorkerLifecycleManager {
    * closes before its storage is cleared). A close already in progress serves this one.
    */
   private async closeWorker(options: CloseOptions): Promise<void> {
-    const { accountId, clearLocalData, onClosed } = options
+    const { accountId, clearLocalData, internalRestart, onClosed } = options
     if (this.activeShutdown) {
+      // The close in progress may be one that keeps what the app shows
+      if (!internalRestart) {
+        this.callbacks.onShutdownCleanup?.({ internalRestart })
+      }
       await this.activeShutdown
       onClosed?.()
       if (accountId && (clearLocalData || this.pendingShutdownClearAccounts.has(accountId))) {

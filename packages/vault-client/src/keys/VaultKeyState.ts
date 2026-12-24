@@ -49,14 +49,19 @@ class VaultKeyState {
 
   /**
    * Merges the keys of a keyring wrapped with the master key into this one. Returns whether it was
-   * stale: older than the keys already loaded, which it never replaces (see `Keyring.merge`).
+   * stale: older than the keys already loaded, which it never replaces (see `Keyring.merge`). Throws
+   * if the keys are forgotten meanwhile, so that locking can't be undone.
    */
   async loadEncryptedKeyring(encryptedKeyringStr: string): Promise<{ stale: boolean }> {
+    const { generation } = this
     const encryptedKeyring = JSON.parse(encryptedKeyringStr) as CryptoResult
     const plaintext = await decryptWithKey(this.requireMasterKey(), encryptedKeyring)
     const keyringData = JSON.parse(plaintext)
     if (keyringData && typeof keyringData === 'object' && keyringData.activeVersion) {
       const { keys, activeVersion } = await importKeyring(keyringData)
+      if (!this.isCurrent(generation)) {
+        throw new VaultNotInitializedError()
+      }
       return this.keyring.merge(keys, activeVersion)
     }
     return { stale: false }

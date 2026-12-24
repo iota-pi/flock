@@ -454,6 +454,30 @@ describe('local-first mutations', () => {
         prayerGoal: 10,
       })
     })
+
+    it('rolls back a setting that was cleared', async () => {
+      useAppStore.setState({ metadata: { prayerGoal: 10 } })
+      vi.mocked(SyncBridge.mutateMetadata).mockRejectedValueOnce(new Error('Sync error'))
+
+      await expect(setMetadata({ prayerGoal: undefined })).rejects.toThrow('Sync error')
+
+      expect(mockStoreState.metadata).toEqual({ prayerGoal: 10 })
+    })
+
+    it.each([
+      ['clears a setting', { prayerGoal: undefined }],
+      ['leaves a setting out', {}],
+    ])('does not put a value back when a change that %s fails after locking reset the store', async (_, change) => {
+      useAppStore.setState({ metadata: { prayerGoal: 10 } })
+      vi.mocked(SyncBridge.mutateMetadata).mockImplementationOnce(async () => {
+        useAppStore.setState({ items: {}, metadata: {} })
+        throw new Error('Sync stopped before this finished')
+      })
+
+      await expect(setMetadata(change)).rejects.toThrow('Sync stopped')
+
+      expect(mockStoreState.metadata).toEqual({})
+    })
   })
 })
 
