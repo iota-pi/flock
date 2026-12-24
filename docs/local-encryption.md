@@ -212,5 +212,6 @@ A session token can't read anything without the keys, but it can make authentica
 - **The server stores only hashes of tokens** (`hashSessionToken`) and rejects records that hold a raw one.
 - **Sessions last 72 hours** (`SESSION_EXPIRY_MS`). Unlocked clients re-establish an expired session silently from the key hash.
 - **Locking ends the session.** `clearKeyData` (locking, removing the account from the device, a failed login) calls `accounts.logout` without waiting, and so does a login whose session arrives after the vault was locked. Offline, the session is left to expire.
+- **Locking can't be undone by a request in flight.** A keyring that finishes loading after the keys were forgotten (`VaultKeyState.isCurrent`) is dropped. It would put the keys back in memory, or, after another login, fail to open with that login's master key and clear its keys.
 - **Keyring uploads prove the master key.** `accounts.updateKeyring` requires `currentAuthToken`, as `changePassword` does.
 - **Accepted risk: a stolen token can still write.** Sessions renew on use, so a token taken from a running, unlocked app works until that tab locks or the password is changed. Signed writes would fix it, and we've decided not to build them: [signed-writes.md](signed-writes.md) says why, and what would change that.

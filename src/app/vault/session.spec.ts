@@ -86,6 +86,15 @@ describe('vault session', () => {
     expect(mocks.updateAuth).toHaveBeenCalledWith({ loggedIn: false })
   })
 
+  it('lockVault still logs out when sync fails to stop', async () => {
+    vi.mocked(SyncBridge.shutdown).mockRejectedValueOnce(new Error('database blocked'))
+
+    await expect(lockVault()).rejects.toThrow('database blocked')
+
+    expect(lockVaultKeys).toHaveBeenCalledTimes(1)
+    expect(mocks.updateAuth).toHaveBeenCalledWith({ loggedIn: false })
+  })
+
   it('removeVaultFromDevice clears local sync data, unsubscribes and removes vault data', async () => {
     await removeVaultFromDevice()
 

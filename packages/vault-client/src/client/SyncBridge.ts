@@ -37,6 +37,8 @@ export class SyncBridgeService<TDoc extends VaultDoc = VaultDoc, TMeta extends V
   private domListeners: SyncDOMListeners
   private lifecycleManager: WorkerLifecycleManager
   private keyringUpdateGuard = new SingleFlightGuard<void>()
+  /** Aborted by a shutdown, which doesn't wait for a keyring update, so one still running stops there */
+  private keyringUpdateController = new AbortController()
   private pendingMissingKeyVersions = new Set<string>()
   /** The versions the latest keyring update looked for, so a version it couldn't find isn't retried at once */
   private checkedMissingKeyVersions = new Set<string>()
@@ -144,6 +146,8 @@ export class SyncBridgeService<TDoc extends VaultDoc = VaultDoc, TMeta extends V
           this.domListeners.stop()
           this.stopLateSessionListener?.()
           this.stopLateSessionListener = null
+          this.keyringUpdateController.abort()
+          this.keyringUpdateController = new AbortController()
           this.keyringUpdateGuard.clear()
           this.pendingMissingKeyVersions.clear()
         }
@@ -239,7 +243,9 @@ export class SyncBridgeService<TDoc extends VaultDoc = VaultDoc, TMeta extends V
           this.pendingMissingKeyVersions.clear()
           return
         }
+        const { signal } = this.keyringUpdateController
         let result = await reloadKeyringFromStorage()
+        if (signal.aborted) return
         if (result.passwordChanged) {
           log.warn('Password changed in another tab/device. Locking vault.')
           this.pendingMissingKeyVersions.clear()
@@ -252,10 +258,13 @@ export class SyncBridgeService<TDoc extends VaultDoc = VaultDoc, TMeta extends V
         if (hasMissingKey) {
           try {
             await syncKeyringFromServer(currentAccountId)
+            // The keys may be another login's by now
+            if (signal.aborted) return
             result = await reloadKeyringFromStorage()
           } catch (err) {
             log.warn('Failed to sync keyring from server:', err)
           }
+          if (signal.aborted) return
         }
         const { keyringData } = result
         if (result.success && keyringData) {
@@ -270,7 +279,6 @@ export class SyncBridgeService<TDoc extends VaultDoc = VaultDoc, TMeta extends V
       })
     } while (!passwordChanged && kver && this.pendingMissingKeyVersions.has(kver) && !this.checkedMissingKeyVersions.has(kver))
 
-    // Locks outside the guard, since lockVault may shut the bridge down, and shutdown waits for the guard.
     // Callers that joined this run don't see the flag, so only the one that ran it locks.
     if (passwordChanged) {
       await this.options.lockVault()
@@ -364,8 +372,11 @@ export class SyncBridgeService<TDoc extends VaultDoc = VaultDoc, TMeta extends V
     await this.initialize(accountId)
   }
 
-  async shutdown(options?: WorkerShutdownOptions): Promise<void> {
-    await this.keyringUpdateGuard.waitForRunning()
+  /**
+   * Stops sync, clearing what the app shows before it returns. Nothing may be awaited before that: a
+   * lock relies on it to hide the data, and a login meanwhile would join the worker being stopped.
+   */
+  shutdown(options?: WorkerShutdownOptions): Promise<void> {
     return this.lifecycleManager.shutdown(options)
   }
 

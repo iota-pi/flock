@@ -425,7 +425,7 @@ Inside the worker, components call each other through plain callbacks that `Sync
 
 ## Worker health
 
-`SyncWorkerHealthMonitor` pings every 15s and treats 30s of silence as a timeout. Two timeouts in a row mean the worker is unresponsive. A crashed worker restarts automatically until `MAX_CONSECUTIVE_CRASHES` (3) in a row, a count that resets after a minute without a crash. An unresponsive one restarts until `MAX_CONSECUTIVE_TIMEOUTS` (5), a count that resets only when a worker answers a ping, since each takes over a minute to confirm. Then sync stops and the user is asked to refresh.
+`SyncWorkerHealthMonitor` pings every 15s, except while the tab is hidden, and treats 30s of silence as a timeout. Two timeouts in a row mean the worker is unresponsive. A crashed worker restarts automatically until `MAX_CONSECUTIVE_CRASHES` (3) in a row, a count that resets after a minute without a crash. An unresponsive one restarts until `MAX_CONSECUTIVE_TIMEOUTS` (5), a count that resets only when a worker answers a ping, since each takes over a minute to confirm. Then sync stops and the user is asked to refresh.
 
 The monitor only watches a worker that is ready. While one is starting, an `error` or `messageerror` from it (usually because its script couldn't be loaded) fails that start, as any other failure does: `WorkerLifecycleManager` terminates it and tries again after each of `INIT_RETRY_DELAYS`, then asks the user to refresh. Starting has no time limit, because a healthy start can take as long as a large account's first download, or another tab's hold on the local data lock.
 
@@ -434,6 +434,11 @@ The monitor only watches a worker that is ready. While one is starting, an `erro
 - **A change by the user is reported** as one that may not have been saved, and the app undoes what it showed. If the change was stored after all, the next worker sends the item's true state.
 - **What the bridge tells the worker is dropped** (`SyncBridgeService.withSyncApi`), because a new worker starts with the current keyring, session token and online state.
 - **A clean shutdown rarely leaves one unanswered,** because edits finish while the engine stops, and their replies arrive before the shutdown's. What's left is a batch too large to finish, or a worker that didn't stop in time, and those changes may really be lost.
+
+**A shutdown never waits for the health monitor.** Noticing a hung worker takes it over a minute, or until the tab is shown again, and locking can't leave the data on screen for that long. So `SyncBridgeService.shutdown` clears what the app shows before it waits for anything, then gives the worker `workerShutdown` (1s) to stop before terminating it:
+
+- **A keyring update in flight is abandoned, not waited for.** It may be waiting on the hung worker, or on a slow server. If it finishes later it changes nothing, since by then another login may have its own keys (see "Session tokens" in [local-encryption.md](local-encryption.md)).
+- **Flock logs out only once the worker has closed** (`lockVault`), whether or not that worked. Edits are still being stored until then, and logging out can reload the page to apply an update.
 
 **A script that keeps failing to load needs a new build, not a retry.** After a deploy the running build's files are gone from the server, so every retry asks for the same missing one. Applying an update reloads the page and locks the vault, though, so it takes more than one bad request:
 

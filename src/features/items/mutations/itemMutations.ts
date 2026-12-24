@@ -118,6 +118,11 @@ function buildDeletionUpdates(allItems: Record<ItemId, Item>, ids: ItemId[]): It
   return [...groupsToUpdate, ...tombstones]
 }
 
+/**
+ * Undoes the parts of a failed change that still stand in `current`. A key that `current` lacks isn't
+ * one the change cleared (that stays, as undefined): the data has been replaced since, such as by
+ * locking, and the old value mustn't come back.
+ */
 function revertOptimisticObject<T extends Record<string, unknown>>(
   current: T | undefined,
   previous: T | undefined,
@@ -135,7 +140,7 @@ function revertOptimisticObject<T extends Record<string, unknown>>(
 
   for (const key of allKeys) {
     if (previous[key] !== optimistic[key]) {
-      if (current[key] === optimistic[key]) {
+      if (key in current && current[key] === optimistic[key]) {
         if (previous[key] === undefined) {
           delete reverted[key]
         } else {

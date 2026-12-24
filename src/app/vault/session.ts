@@ -25,13 +25,20 @@ export async function loadAccount() {
   }
 }
 
+/**
+ * Locks this tab. The data goes from the store as soon as sync starts to stop, and the login page
+ * shows once it has: edits are still being stored until then, and logging out may reload the page to
+ * apply an update (see appUpdate.ts).
+ */
 export async function lockVault() {
   const { updateAuth } = useAppStore.getState()
   await lockVaultKeys()
 
-  await SyncBridge.shutdown({ clearLocalData: false })
-
-  updateAuth({ loggedIn: false })
+  try {
+    await SyncBridge.shutdown({ clearLocalData: false })
+  } finally {
+    updateAuth({ loggedIn: false })
+  }
 }
 
 /**

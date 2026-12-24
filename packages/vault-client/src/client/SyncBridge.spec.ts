@@ -798,6 +798,60 @@ describe('SyncBridge', () => {
       expect(mockSyncApi.shutdown).toHaveBeenCalledTimes(1)
     })
 
+    it('shuts down at once during a keyring update that a hung worker never answers', async () => {
+      await SyncBridge.initialize('test-account')
+      mockSyncApi.updateVaultKey.mockImplementationOnce(unanswered)
+      updateKeyring()
+      await vi.waitFor(() => expect(mockSyncApi.updateVaultKey).toHaveBeenCalled())
+      sink.reset.mockClear()
+
+      const shutdown = watch(SyncBridge.shutdown())
+
+      // What the app shows is cleared before anything is waited for
+      expect(sink.reset).toHaveBeenCalledTimes(1)
+      await vi.waitFor(() => expect(shutdown.resolved).toHaveBeenCalled())
+      expect(workers[0].terminate).toHaveBeenCalled()
+    })
+
+    it('clears what the app shows when shut down while a displaced worker is closing', async () => {
+      await SyncBridge.initialize('test-account')
+      const closed = Promise.withResolvers<undefined>()
+      mockSyncApi.shutdown.mockImplementationOnce(() => closed.promise)
+      sink.reset.mockClear()
+      lastEventPort!.postMessage({ type: 'displaced' })
+      await vi.waitFor(() => expect(mockSyncApi.shutdown).toHaveBeenCalled())
+      expect(sink.reset).not.toHaveBeenCalled()
+
+      const shutdown = watch(SyncBridge.shutdown())
+
+      expect(sink.reset).toHaveBeenCalledTimes(1)
+      closed.resolve(undefined)
+      await vi.waitFor(() => expect(shutdown.resolved).toHaveBeenCalled())
+    })
+
+    it('drops a keyring update that the server answers after a shutdown', async () => {
+      const { reloadKeyringFromStorage, syncKeyringFromServer, hasVaultKey } = await import('../keys/vault')
+      const serverKeyring = Promise.withResolvers<boolean>()
+      await SyncBridge.initialize('test-account')
+      vi.mocked(hasVaultKey).mockReturnValue(false)
+      vi.mocked(syncKeyringFromServer).mockReturnValueOnce(serverKeyring.promise)
+      lastEventPort!.postMessage({ type: 'keyVersionMissing', kver: '5' })
+      await vi.waitFor(() => expect(syncKeyringFromServer).toHaveBeenCalled())
+
+      const shutdown = watch(SyncBridge.shutdown())
+      await vi.waitFor(() => expect(shutdown.resolved).toHaveBeenCalled())
+      await SyncBridge.initialize('other-account')
+      mockSyncApi.updateVaultKey.mockClear()
+
+      // The next session's cached keyring may not have been written yet, so it can look like a password change
+      vi.mocked(reloadKeyringFromStorage).mockResolvedValueOnce({ success: false, passwordChanged: true })
+      serverKeyring.resolve(true)
+      await flushPromises()
+
+      expect(lockVault).not.toHaveBeenCalled()
+      expect(mockSyncApi.updateVaultKey).not.toHaveBeenCalled()
+    })
+
     it('passes later keys to the new worker when the last one crashed during a keyring update', async () => {
       const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
       await SyncBridge.initialize('test-account')
