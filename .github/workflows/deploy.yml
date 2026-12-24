@@ -72,7 +72,58 @@ jobs:
     uses: ./.github/workflows/staging.yml
     secrets: inherit
 
-  # 4. Deploy to Production
+  # 4. Cancel older runs still waiting for approval to deploy to production, now that this build can
+  # replace them. An unapproved run holds the `production` group, so this run couldn't ask for approval
+  # until someone rejected it. The job installs nothing, since its token can cancel runs.
+  cancel-outdated:
+    name: Cancel Outdated Deploys
+    needs: staging
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    steps:
+      # A run is only `waiting` (for approval) or `pending` (for a concurrency group) while none of its
+      # jobs are running, so a deploy in progress is never cancelled. One approved just as this cancels
+      # it stops during setup, well before `yarn deploy`. Pending runs go first, or cancelling the
+      # waiting one would let them take its place.
+      - name: Cancel older unapproved runs
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUNS: repos/${{ github.repository }}/actions/runs
+          WORKFLOW_RUNS: repos/${{ github.repository }}/actions/workflows/deploy.yml/runs
+        run: |
+          set -euo pipefail
+          unapproved() {
+            local current
+            current="$(gh api "$RUNS/$1" --jq .status)" || exit 1
+            case "$current" in
+              pending | waiting) return 0 ;;
+              *) return 1 ;;
+            esac
+          }
+
+          failed=0
+          for status in pending waiting; do
+            ids="$(gh api "$WORKFLOW_RUNS?status=$status&per_page=100" \
+              --jq ".workflow_runs[] | select(.run_number < $GITHUB_RUN_NUMBER) | .id")"
+            for id in $ids; do
+              # It may have been approved, or already cancelled, since it was listed
+              unapproved "$id" || continue
+              echo "Cancelling $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$id" | tee -a "$GITHUB_STEP_SUMMARY"
+              # Fails if the run has just finished, so the check below decides
+              gh api --method POST "$RUNS/$id/cancel" --silent || true
+              for _ in {1..15}; do
+                unapproved "$id" || continue 2
+                sleep 2
+              done
+              echo "::error::Run $id is still waiting, so reject it by hand"
+              failed=1
+            done
+          done
+          exit "$failed"
+
+  # 5. Deploy to Production
   deploy-production:
     name: Deploy to Production
     needs: staging
