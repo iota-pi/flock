@@ -178,6 +178,65 @@ describe('SyncOrchestrator', () => {
     expect(mockPoller.executePoll).toHaveBeenCalledTimes(3)
   })
 
+  describe('a flush requested while the tab can\'t poll', () => {
+    /** Leaves the first poll in flight. Returns a function that settles it. */
+    async function startHeldPoll(): Promise<(outcome: PollOutcome) => Promise<void>> {
+      const held = Promise.withResolvers<PollOutcome>()
+      mockPoller.executePoll.mockImplementationOnce(() => held.promise)
+      orchestrator.start()
+      await vi.advanceTimersByTimeAsync(0)
+      return async outcome => {
+        held.resolve(outcome)
+        await vi.advanceTimersByTimeAsync(0)
+      }
+    }
+
+    /** One poll runs at once, and the next waits for the cadence */
+    async function expectOnePollBack(): Promise<void> {
+      await vi.advanceTimersByTimeAsync(10)
+      expect(mockPoller.executePoll).toHaveBeenCalledTimes(2)
+      await vi.advanceTimersByTimeAsync(20_000)
+      expect(mockPoller.executePoll).toHaveBeenCalledTimes(2)
+    }
+
+    it('is served by the first poll back online', async () => {
+      orchestrator.start()
+      await vi.advanceTimersByTimeAsync(0)
+      setOnline(orchestrator, false)
+      orchestrator.flush()
+      await vi.advanceTimersByTimeAsync(1000)
+      expect(mockPoller.executePoll).toHaveBeenCalledTimes(1)
+
+      setOnline(orchestrator, true)
+      await expectOnePollBack()
+    })
+
+    it('is served by the first poll back online, when it was waiting on the poll going offline aborted', async () => {
+      const settle = await startHeldPoll()
+      orchestrator.flush()
+      await vi.advanceTimersByTimeAsync(0)
+      setOnline(orchestrator, false)
+      await settle('no-poll')
+      expect(mockPoller.executePoll).toHaveBeenCalledTimes(1)
+
+      setOnline(orchestrator, true)
+      await expectOnePollBack()
+    })
+
+    it('is served by the first poll after an auth pause, when it was waiting on the poll that was refused', async () => {
+      const settle = await startHeldPoll()
+      orchestrator.flush()
+      await vi.advanceTimersByTimeAsync(0)
+      await settle('auth-failure')
+      await vi.advanceTimersByTimeAsync(60_000)
+      expect(orchestrator.isAuthPaused).toBe(true)
+      expect(mockPoller.executePoll).toHaveBeenCalledTimes(1)
+
+      void orchestrator.pollNow()
+      await expectOnePollBack()
+    })
+  })
+
   it('prevents zombie polling when in-flight poll finishes after shutdown', async () => {
     let resolvePoll: (val: any) => void = () => {}
     const pollPromise = new Promise(resolve => {

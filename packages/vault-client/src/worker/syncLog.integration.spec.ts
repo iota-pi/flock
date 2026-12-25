@@ -1,4 +1,5 @@
 import * as Automerge from '@automerge/automerge/slim'
+import type { MockInstance } from 'vitest'
 import { FRESH_LOG_GAP_MS, MAX_INCREMENTAL_MESSAGE_BYTES, MAX_ITEM_SIZE_BYTES, type ItemId } from '@vault/shared'
 import type { Keyring } from '../keys/Keyring'
 import * as manualRecoveryStoreModule from '../shared/manualRecoveryStore'
@@ -8,6 +9,7 @@ import { clearSyncLogStorage, getSyncLogDatabaseName, SYNC_LOG_STORES } from '..
 import { clearSyncMetadataStorage } from '../shared/syncMetadataStorage'
 import { deleteDatabase } from '../utils/deleteDatabase'
 import { MAX_CONSECUTIVE_SNAPSHOT_FAILURES } from './SnapshotPusher'
+import { SyncOrchestrator } from './SyncOrchestrator'
 import { SyncLogDatabase } from './stores/SyncLogDatabase'
 import { FakeVaultServer } from './__test__/FakeVaultServer'
 import { toDocumentIdFromItemId } from './utils/automerge'
@@ -897,6 +899,53 @@ describe('sync log', () => {
       server.isDown = false
       a.context.setOnlineState(true)
       await expectDelivered(a, b, itemId, rows, version)
+    })
+  })
+
+  describe('an edit flushed while the tab can\'t poll', () => {
+    /** Device A on the orchestrator's own schedule, which the harness otherwise leaves out */
+    async function startPollingDevice() {
+      const a = await startDevice('device-a')
+      const itemId = await a.create('item-1', { title: 'first' })
+      await a.sync()
+      vi.mocked(SyncOrchestrator.prototype.flush).mockRestore()
+      vi.mocked(SyncOrchestrator.prototype.onOnlineStateChange).mockRestore()
+      return { a, itemId, rows: server.rows.length, executePoll: vi.spyOn(a.services.poller, 'executePoll') }
+    }
+
+    /** Waits for the first poll back to finish, which leaves the next one to the cadence */
+    async function expectOnePollPushed(a: Device, rows: number, executePoll: MockInstance) {
+      await vi.waitFor(() => {
+        expect(a.services.orchestrator['pollState'].phase).toMatchObject({ kind: 'waiting', reason: 'cadence' })
+      })
+      expect(executePoll).toHaveBeenCalledTimes(1)
+      expect(await a.pending()).toEqual([])
+      expect(server.rows).toHaveLength(rows + 1)
+    }
+
+    it('is pushed by the first poll back online', async () => {
+      const { a, itemId, rows, executePoll } = await startPollingDevice()
+      a.setOnline(false)
+      await a.edit(itemId, { title: 'second' })
+      // The batched flush fires, and can't poll
+      await new Promise(resolve => setTimeout(resolve, 10))
+      expect(executePoll).not.toHaveBeenCalled()
+      expect(await a.pending()).toEqual([itemId])
+
+      a.setOnline(true)
+      await expectOnePollPushed(a, rows, executePoll)
+    })
+
+    it('is pushed by the first poll after an auth pause', async () => {
+      const { a, itemId, rows, executePoll } = await startPollingDevice()
+      server.rejectsSessions = true
+      await a.services.orchestrator.pollNow()
+      expect(a.services.orchestrator.isAuthPaused).toBe(true)
+      executePoll.mockClear()
+
+      server.rejectsSessions = false
+      await a.edit(itemId, { title: 'second' })
+      await expectOnePollPushed(a, rows, executePoll)
     })
   })
 
