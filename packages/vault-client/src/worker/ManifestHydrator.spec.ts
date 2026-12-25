@@ -30,6 +30,7 @@ describe('ManifestHydrator', () => {
   let mockItemSyncState: any
   let mockSnapshotSchedule: any
   let storeItemsSpy: any
+  let applyServerDeletesSpy: any
   let onDecryptionFailureSpy: any
   let onItemsSettledSpy: any
 
@@ -55,7 +56,8 @@ describe('ManifestHydrator', () => {
     mockSnapshotSchedule = {
       markItemDirty: vi.fn(),
     }
-    storeItemsSpy = vi.fn().mockResolvedValue(undefined)
+    storeItemsSpy = vi.fn().mockResolvedValue([])
+    applyServerDeletesSpy = vi.fn().mockResolvedValue([])
     onDecryptionFailureSpy = vi.fn()
     onItemsSettledSpy = vi.fn()
 
@@ -68,6 +70,7 @@ describe('ManifestHydrator', () => {
       snapshotSchedule: mockSnapshotSchedule,
       keys,
       storeItems: storeItemsSpy,
+      applyServerDeletes: applyServerDeletesSpy,
       session: { isShutdown: false },
       onDecryptionFailure: onDecryptionFailureSpy,
       onItemsSettled: onItemsSettledSpy,
@@ -85,6 +88,7 @@ describe('ManifestHydrator', () => {
         snapshotSchedule: mockSnapshotSchedule,
         keys,
         storeItems: storeItemsSpy,
+        applyServerDeletes: applyServerDeletesSpy,
         session,
       })
     }
@@ -252,7 +256,7 @@ describe('ManifestHydrator', () => {
       expect(result).toEqual({
         status: 'success',
         itemId: 'item-deleted-meta',
-        snapshot: { id: 'item-deleted-meta', deleted: true },
+        isServerDelete: true,
         merged: { itemId: 'item-deleted-meta', version: 5 },
       })
       expect(mockDecryptBytes).not.toHaveBeenCalled()
@@ -311,6 +315,7 @@ describe('ManifestHydrator', () => {
         snapshotSchedule: mockSnapshotSchedule,
         keys,
         storeItems: storeItemsSpy,
+        applyServerDeletes: applyServerDeletesSpy,
         session: { isShutdown: false },
         onDecryptionFailure: onDecryptionFailureSpy,
         decodeLegacyItem,
@@ -370,6 +375,7 @@ describe('ManifestHydrator', () => {
         snapshotSchedule: mockSnapshotSchedule,
         keys,
         storeItems: storeItemsSpy,
+        applyServerDeletes: applyServerDeletesSpy,
         session: { isShutdown: false },
         onKeyVersionMissing,
         decodeLegacyItem,
@@ -410,6 +416,7 @@ describe('ManifestHydrator', () => {
         snapshotSchedule: mockSnapshotSchedule,
         keys,
         storeItems: storeItemsSpy,
+        applyServerDeletes: applyServerDeletesSpy,
         session: { isShutdown: false },
         onDecryptionFailure: onDecryptionFailureSpy,
         onMigrationRequired,
@@ -473,11 +480,43 @@ describe('ManifestHydrator', () => {
       })
 
       expect(result.hasFailures).toBe(false)
-      expect(storeItemsSpy).toHaveBeenCalledWith(
-        [{ id: 'item-1', deleted: true }],
-        { markDirty: false },
-      )
+      expect(applyServerDeletesSpy).toHaveBeenCalledWith(['item-1'])
       expect(mockItemSyncState.recordMerged).toHaveBeenCalledWith([{ itemId: 'item-1', version: 1 }])
+    })
+
+    describe('items that can\'t be stored', () => {
+      const legacyRow = (item: string) => ({ item, version: 4, cipher: 'c', metadata: { iv: 'iv', kver: '2' } })
+
+      it.each(['a delete', 'a legacy item'])('leaves %s unmerged, to be fetched again', async kind => {
+        const isDelete = kind === 'a delete'
+        const row = (item: string) => (isDelete ? { item, version: 4, metadata: { deleted: true } } : legacyRow(item))
+        mockApiClient.fetchSnapshotsByIds.mockResolvedValue({ items: [row('item-ok'), row('item-stuck')] })
+        ;(isDelete ? applyServerDeletesSpy : storeItemsSpy).mockResolvedValue(['item-stuck'])
+        const onRepeatedHydrationError = vi.fn()
+        const storing = new ManifestHydrator({
+          ...hydrator['deps'],
+          decodeLegacyItem: async () => ({ type: 'person' }),
+          onRepeatedHydrationError,
+        })
+        const params = {
+          missingIds: ['item-ok', 'item-stuck'] as ItemId[],
+          knownSet: new Set(['item-ok', 'item-stuck'] as ItemId[]),
+          tombstoneSet: new Set<ItemId>(),
+        }
+
+        const result = await storing.fetchAndHydrateRemoteItems(params)
+
+        expect(result).toMatchObject({ unmerged: ['item-stuck'], hasFailures: true })
+        expect(mockItemSyncState.recordMerged).toHaveBeenCalledWith([{ itemId: 'item-ok', version: 4 }])
+        expect(onItemsSettledSpy).toHaveBeenCalledWith(['item-ok'])
+
+        // Like any other error, so that it can't keep every sync from completing
+        for (let attempt = 1; attempt < REPEATED_ERROR_LIMIT; attempt += 1) {
+          expect(onRepeatedHydrationError).not.toHaveBeenCalled()
+          await storing.fetchAndHydrateRemoteItems(params)
+        }
+        expect(onRepeatedHydrationError).toHaveBeenCalledWith('item-stuck', expect.any(Error), 4)
+      })
     })
 
     describe('storing hydrated docs (rule 1)', () => {
@@ -628,6 +667,7 @@ describe('ManifestHydrator', () => {
           snapshotSchedule: mockSnapshotSchedule,
           keys,
           storeItems: storeItemsSpy,
+          applyServerDeletes: applyServerDeletesSpy,
           session: { isShutdown: false },
           onRepeatedHydrationError,
         })
@@ -700,7 +740,7 @@ describe('ManifestHydrator', () => {
           ids,
           ['item-2', 'item-3'],
         ])
-        expect(storeItemsSpy.mock.calls[0][0]).toHaveLength(3)
+        expect(applyServerDeletesSpy.mock.calls[0][0]).toHaveLength(3)
       })
 
       it('fails the sync rather than asking forever when the server defers everything', async () => {
@@ -778,7 +818,7 @@ describe('ManifestHydrator', () => {
 
       expect(result.hasFailures).toBe(false)
       expect(peakConcurrency).toBe(SYNC_BATCH_SIZES.hydrationConcurrency)
-      expect(storeItemsSpy).toHaveBeenCalled()
+      expect(applyServerDeletesSpy).toHaveBeenCalled()
     })
 
     it('aborts immediately and throws when AbortSignal is aborted during concurrent hydration', async () => {

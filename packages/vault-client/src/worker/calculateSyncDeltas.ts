@@ -1,4 +1,3 @@
-import type { VaultDoc } from '../shared/types'
 import type { ItemId, ManifestEntry } from '@vault/shared'
 
 /** What a manifest sync knows about an item quarantined in manual recovery */
@@ -13,8 +12,12 @@ export interface QuarantinedItem {
 export interface SyncDeltas {
   missingIds: ItemId[]
   upstreamIds: ItemId[]
-  locallyTombstonedSnapshots: VaultDoc[]
+  /** Items this device has live that the server has deleted */
+  serverDeletedIds: ItemId[]
+  /** The server versions of deletes this device hasn't recorded, including those of `serverDeletedIds` */
   deletedVersionUpdates: [ItemId, number][]
+  /** Quarantined items the server has deleted and this device doesn't have live, so nothing is left to recover */
+  deletedQuarantinedIds: ItemId[]
   knownSet: Set<ItemId>
   tombstoneSet: Set<ItemId>
 }
@@ -38,17 +41,34 @@ interface DeltaContext
 }
 
 function calculateInboundDeltas(ctx: DeltaContext) {
-  const locallyTombstonedSnapshots: VaultDoc[] = []
+  const serverDeletedIds: ItemId[] = []
   const deletedVersionUpdates: [ItemId, number][] = []
+  const deletedQuarantinedIds: ItemId[] = []
   const missingIds: ItemId[] = []
 
   for (const entry of ctx.manifest) {
     const id = entry.itemId
     if (!id) continue
     const serverVersion = entry.version
-    const isDeleted = entry.isDeleted
-
     const baseVersion = ctx.baseVersions.get(id) ?? 0
+
+    // Before the quarantine check: deletes are terminal, so a quarantine never holds one back
+    if (entry.isDeleted) {
+      if (ctx.activeSet.has(id)) {
+        // Item exists locally and is active, but the server manifest indicates it is deleted:
+        // apply the tombstone locally, which puts it in the index's tombstones
+        serverDeletedIds.push(id)
+        deletedVersionUpdates.push([id, serverVersion])
+        continue
+      }
+      if (ctx.quarantinedMap.has(id)) deletedQuarantinedIds.push(id)
+      if (serverVersion > baseVersion) {
+        // Deleted on the server and not active here (a fresh login, or already deleted). A deleted
+        // entry is never fetched, so recording its version is all there is to do.
+        deletedVersionUpdates.push([id, serverVersion])
+      }
+      continue
+    }
 
     // If not forced and item is currently quarantined in manual recovery, skip it unless the server
     // has a newer version than the one that failed. Versions are server-assigned, so this doesn't
@@ -61,20 +81,6 @@ function calculateInboundDeltas(ctx: DeltaContext) {
       if (serverVersion <= failedVersion) {
         continue
       }
-    }
-
-    if (isDeleted) {
-      if (ctx.activeSet.has(id)) {
-        // Item exists locally and is active, but the server manifest indicates it is deleted:
-        // apply the tombstone locally, which puts it in the index's tombstones
-        locallyTombstonedSnapshots.push({ id, deleted: true })
-        deletedVersionUpdates.push([id, serverVersion])
-      } else if (serverVersion > baseVersion) {
-        // Deleted on the server and not active here (a fresh login, or already deleted). A deleted
-        // entry is never fetched, so recording its version is all there is to do.
-        deletedVersionUpdates.push([id, serverVersion])
-      }
-      continue
     }
 
     // If the item is already tombstoned locally, the local tombstone is terminal and authoritative.
@@ -95,12 +101,12 @@ function calculateInboundDeltas(ctx: DeltaContext) {
     }
   }
 
-  return { missingIds, locallyTombstonedSnapshots, deletedVersionUpdates }
+  return { missingIds, serverDeletedIds, deletedVersionUpdates, deletedQuarantinedIds }
 }
 
 function calculateUpstreamDeltas(
   ctx: DeltaContext,
-  inbound: Pick<SyncDeltas, 'missingIds' | 'locallyTombstonedSnapshots'>,
+  inbound: Pick<SyncDeltas, 'missingIds' | 'serverDeletedIds'>,
 ): ItemId[] {
   const serverManifestIds = new Set(ctx.manifest.map(entry => entry.itemId))
   const serverDeletedSet = new Set(
@@ -109,7 +115,7 @@ function calculateUpstreamDeltas(
       .map(entry => entry.itemId),
   )
   const missingSet = new Set(inbound.missingIds)
-  const locallyTombstonedSet = new Set(inbound.locallyTombstonedSnapshots.map(s => s.id))
+  const locallyTombstonedSet = new Set(inbound.serverDeletedIds)
 
   const upstreamIds: ItemId[] = []
   for (const localId of ctx.knownSet) {
