@@ -1,9 +1,7 @@
-import type { VaultDoc } from '../shared/types'
 import type { AutomergeDocStore, AutomergeIndexManager } from './docStore'
 import type { SnapshotSchedule } from './SnapshotSchedule'
 import type { ItemId, ManifestEntry } from '@vault/shared'
 import type { SyncApiClient } from './SyncApiClient'
-import type { StoreItemsOptions } from './ItemOperations'
 import type { RecoveryManager } from './RecoveryManager'
 import type { SyncSessionState } from './SyncSessionState'
 import { checkAlive, isAbortError } from '../utils/abort'
@@ -47,7 +45,8 @@ export interface ManifestSyncManagerDeps {
   apiClient: SyncApiClient
   /** Fetches the snapshots the manifest shows this device lacks, and merges them in */
   hydrator: Pick<ManifestHydrator, 'fetchAndHydrateRemoteItems'>
-  storeItems: (items: VaultDoc[], options?: StoreItemsOptions) => Promise<unknown>
+  /** Applies deletes the server has, returning the items it couldn't (`ItemOperations.applyServerDeletes`) */
+  applyServerDeletes: (itemIds: ItemId[]) => Promise<ItemId[]>
   /** Called once a sync has fetched the manifest and merged what it could */
   onManifestSynced?: (outcome: ManifestSyncOutcome) => void
   /** The items' base versions, which are dirty, and their unconfirmed pulls for snapshot coverage's S2 */
@@ -295,12 +294,11 @@ export class ManifestSyncManager {
     })
 
     // Step 2: Queue local updates
-    await this.pushLocalUpdates(deltas)
+    let hasFailures = !await this.pushLocalUpdates(deltas)
     checkAlive(signal, this.isAlive)
 
     let added: ItemId[] = []
     let unmerged: ItemId[] = []
-    let hasFailures = false
 
     // Step 3: Fetch and hydrate remote items
     if (deltas.missingIds.length > 0) {
@@ -314,7 +312,7 @@ export class ManifestSyncManager {
       )
       added = hydrationResult.added
       unmerged = hydrationResult.unmerged
-      hasFailures = hydrationResult.hasFailures
+      hasFailures ||= hydrationResult.hasFailures
     }
 
     // Holds the uploads of the items whose snapshot this device still hasn't merged. It comes after the
@@ -367,26 +365,29 @@ export class ManifestSyncManager {
     }
   }
 
-  private async pushLocalUpdates(deltas: SyncDeltas): Promise<void> {
-    if (deltas.locallyTombstonedSnapshots.length > 0) {
+  /** Returns whether every delete the server has was applied. Those that weren't are left for the next sync. */
+  private async pushLocalUpdates(deltas: SyncDeltas): Promise<boolean> {
+    let failedDeletes: ReadonlySet<ItemId> = new Set()
+    if (deltas.serverDeletedIds.length > 0) {
       try {
-        await this.deps.storeItems(deltas.locallyTombstonedSnapshots, { markDirty: false })
+        failedDeletes = new Set(await this.deps.applyServerDeletes(deltas.serverDeletedIds))
       } finally {
-        for (const item of deltas.locallyTombstonedSnapshots) {
-          this.deps.snapshotSchedule.deleteDirtyItem(item.id)
+        for (const itemId of deltas.serverDeletedIds) {
+          this.deps.snapshotSchedule.deleteDirtyItem(itemId)
         }
       }
     }
 
-    if (deltas.deletedVersionUpdates.length > 0) {
-      for (const [id] of deltas.deletedVersionUpdates) {
-        this.deps.snapshotSchedule.deleteDirtyItem(id)
+    // Such as one deleted while its unreadable copy was quarantined, then reported again by a late log row
+    await this.deps.recoveryManager.resolveQuarantines(deltas.deletedQuarantinedIds, () => true)
+
+    // Only for deletes this device has, or its base version would claim one it lacks (rule 1)
+    const recorded = deltas.deletedVersionUpdates.filter(([itemId]) => !failedDeletes.has(itemId))
+    if (recorded.length > 0) {
+      for (const [itemId] of recorded) {
+        this.deps.snapshotSchedule.deleteDirtyItem(itemId)
       }
-      // The tombstones must be stored before the base version says this device has them (rule 1)
-      await this.deps.docStore.flushToStorage(deltas.locallyTombstonedSnapshots.map(item => item.id))
-      await this.deps.itemSyncState.recordMerged(
-        deltas.deletedVersionUpdates.map(([itemId, version]) => ({ itemId, version })),
-      )
+      await this.deps.itemSyncState.recordMerged(recorded.map(([itemId, version]) => ({ itemId, version })))
     }
 
     await this.deps.legacy?.level4?.reapplyLostDeletes(deltas)
@@ -394,6 +395,7 @@ export class ManifestSyncManager {
     for (const id of deltas.upstreamIds) {
       this.deps.snapshotSchedule.markItemDirty(id, 0)
     }
+    return failedDeletes.size === 0
   }
 
   /**

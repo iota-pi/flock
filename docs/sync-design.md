@@ -274,12 +274,13 @@ Only a poll runs a manifest sync. Anything else that wants one calls `ManifestSy
 | Condition | Action |
 |---|---|
 | V_server > V_base | Fetch the snapshot and merge it into the local doc |
-| V_server > V_base and server deleted | Apply the tombstone locally |
+| Server deleted, and the item is live here | Apply the tombstone locally, quarantined or not |
+| Server deleted, not live here and V_server > V_base | Record the version |
 | V_server ≤ V_base | Do nothing |
 | Item missing from the server manifest | It was created offline, so push a snapshot |
 | Item missing from the server manifest and locally tombstoned | Don't push it (see "Tombstone uploads") |
-| Quarantined, V_server ≤ max(V_failed, V_base) | Skip (unless forced) |
-| Quarantined, V_server > max(V_failed, V_base) | Fetch the snapshot to retry recovery |
+| Quarantined and live on the server, V_server ≤ max(V_failed, V_base) | Skip (unless forced) |
+| Quarantined and live on the server, V_server > max(V_failed, V_base) | Fetch the snapshot to retry recovery |
 
 Dirty items aren't in the table, because the sync makes all of them due once it has merged what it could (see "Snapshot uploads").
 
@@ -304,6 +305,8 @@ An item whose hydration throws at `REPEATED_ERROR_LIMIT` (3) fetches in a row th
 - **`findOrCreateHandle` refuses to create a blank doc when `hasDataInStorage(itemId)`.** Without it, a handle-lookup timeout would overwrite an existing doc.
 - **Deleted content.** Every tombstone write removes the row's `snapshot`, legacy `cipher` and `heads`, keeping `metadata`, `version` and `modifiedAt`. Nothing reads a deleted item's content.
 - **The doc's delete is stored before the index tombstones it.** Otherwise a crash between the two leaves a tombstone over a live doc, which manifest sync would push as a live snapshot every round.
+- **A server's delete applies even if the doc can't take it** (`ItemOperations.applyServerDeletes`), because the doc won't decrypt or has no local data. The doc is left as it is, only the index is tombstoned, and the item's pending mark and quarantine are cleared. The order above doesn't matter here: the server already has the tombstone, so manifest sync pushes nothing over it, even if the doc becomes readable again. If a late log row then puts the item back in the index, the next manifest sync deletes the doc as well.
+- **A delete that fails for any other reason,** such as a doc that loads too slowly, leaves the item indexed and its server version unrecorded, and the next manifest sync tries again.
 
 ### Tombstone uploads
 
@@ -366,7 +369,7 @@ Snapshots and log rows are encrypted with `vault-doc:<itemId>` as AES-GCM associ
 Items that can't be synced are quarantined in `manualRecoveryStore` and shown to the user.
 
 - **The store is unsealed,** so `detail` (`ManualRecoveryDetail`) holds a fixed code plus at most a size or a stage. `quarantine` takes no error, because an error message can quote decrypted content; callers log it instead.
-- **What clears an entry.** A server-confirmed snapshot upload or an explicit user action clears any kind. `pullDecryption` also clears when an entry from another device applies, `missingChanges` when the item heals, and `snapshotDecryption` or `hydrationFailed` when the server copy merges.
+- **What clears an entry.** A server-confirmed snapshot upload, a delete from the server or an explicit user action clears any kind. `pullDecryption` also clears when an entry from another device applies, `missingChanges` when the item heals, and `snapshotDecryption` or `hydrationFailed` when the server copy merges.
 - **The inbound phases await the quarantines they record and clear,** so one that can't be written fails the poll and is tried again. Nothing that would stop the retry moves first: `ManifestHydrator` clears quarantines before recording base versions.
 - **`SnapshotPusher` and `ChangeOutbox` share `OversizedItems`,** so an item either finds too large is recorded and warned about once, until the user retries or recreates it.
 - **`SnapshotPusher` takes an item out of the queue only once its quarantine is stored.** If it can't be, the item stays dirty for the next poll, but the poll doesn't fail, so other items still upload. It clears the item by the tick it was built at, so an edit, retry or deletion made during the write stays queued.

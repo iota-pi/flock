@@ -47,6 +47,7 @@ export function buildInboundLayer(context: LayerContext, deps: InboundLayerDeps)
     snapshotSchedule,
     keys,
     storeItems: (items, options) => itemOperations.storeItems(items, options),
+    applyServerDeletes: itemIds => itemOperations.applyServerDeletes(itemIds),
     onKeyVersionMissing,
     decodeLegacyItem: legacy.decodeLegacyItem,
     onMigrationRequired: () => clientEventHub.emit({ type: 'migrationRequired', reason: 'account' }),

@@ -16,10 +16,14 @@ const log = createLogger('ItemOperations')
 export interface ItemOperationsDeps {
   accountId: string
   docStore: AutomergeDocStore
+  /** Whether the item's sealed local records failed to decrypt (`AutomergeDocStoreOptions.isLocallyUnreadable`) */
+  isLocallyUnreadable: (itemId: ItemId) => boolean
   indexManager: AutomergeIndexManager
   eventHub: ClientEventHub
   /** Marks the item pending, resolving once the mark is stored, or rejecting if it can't be */
   markDocumentDirty: (itemId: ItemId) => Promise<void>
+  /** Clears the item's pending mark, if it has one, because nothing will push what it stands for */
+  forgetPendingChanges: (itemId: ItemId) => Promise<void>
   /**
    * Has the item's snapshot replace the server's at the next poll, even if it was waiting for that one
    * to merge. Resolves once what the item owes is stored, or rejects if it can't be.
@@ -165,7 +169,7 @@ export class ItemOperations {
    * once if any weren't. Sync stores what it receives with `storeItems`, whose failures aren't the user's.
    */
   async saveItems(items: VaultDoc[]): Promise<boolean> {
-    const failedCount = await this.storeItems(items)
+    const failedCount = (await this.storeItems(items)).length
     if (failedCount === 0) return true
     this.deps.eventHub.emit({
       type: 'mutationFailed',
@@ -175,8 +179,8 @@ export class ItemOperations {
     return false
   }
 
-  /** Resolves with how many of the items couldn't be stored */
-  async storeItems(items: VaultDoc[], options: StoreItemsOptions = {}): Promise<number> {
+  /** Resolves with the items that couldn't be stored */
+  async storeItems(items: VaultDoc[], options: StoreItemsOptions = {}): Promise<ItemId[]> {
     const { markDirty = true } = options
     const failedItems: VaultDoc[] = []
     const succeededActiveIds: ItemId[] = []
@@ -230,7 +234,47 @@ export class ItemOperations {
     for (const item of failedItems) {
       await this.emitTrueState(item.id)
     }
-    return failedItems.length
+    return failedItems.map(item => item.id)
+  }
+
+  /**
+   * Applies deletes the server already has, and clears the items' quarantines, since a deleted item has
+   * nothing left to recover. Resolves with the items it couldn't delete, which are still indexed and
+   * have to be tried again.
+   *
+   * A doc that can't take the delete, because it won't decrypt or has no local data, is left as it is
+   * and only the index records the delete. That's safe without the doc's own delete, which otherwise
+   * has to be stored first, only because the server has the tombstone: manifest sync pushes nothing
+   * over it, should the doc become readable again.
+   */
+  async applyServerDeletes(itemIds: ItemId[]): Promise<ItemId[]> {
+    if (itemIds.length === 0) return []
+    const notStored = await this.storeItems(itemIds.map(id => ({ id, deleted: true })), { markDirty: false })
+    const failed: ItemId[] = []
+    const unopenable: ItemId[] = []
+    for (const itemId of notStored) {
+      const canOpen = !this.deps.isLocallyUnreadable(itemId) && await this.deps.docStore.hasDataInStorage(itemId)
+      ;(canOpen ? failed : unopenable).push(itemId)
+    }
+
+    for (const itemId of unopenable) {
+      // Before the index, so that a crash between them leaves the item indexed, and all of this is done again.
+      // A mark left behind would show as stuck, and push a live doc's changes if it became readable.
+      await this.deps.forgetPendingChanges(itemId)
+    }
+    if (unopenable.length > 0) {
+      log.warn('Deleting items from the index only, as their local copies can\'t be opened', { itemIds: unopenable })
+      await this.deps.indexManager.removeItemIds(unopenable)
+    }
+
+    const { recoveryManager } = this.deps
+    for (const itemId of unopenable) {
+      // Waits its turn after a report made just now, by the attempt to open the doc
+      await recoveryManager.unquarantine(itemId)
+    }
+    const notStoredIds = new Set(notStored)
+    await recoveryManager.resolveQuarantines(itemIds.filter(id => !notStoredIds.has(id)), () => true)
+    return failed
   }
 
   /** The settings document has a fixed ID, so deleting or recreating it would lose it for good */
