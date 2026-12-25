@@ -77,5 +77,7 @@ export interface SyncApi<TDoc extends VaultDoc = VaultDoc, TMeta extends VaultMe
    * once the account's data has none of the app's blockers. For an app's migration app.
    */
   checkDataVersion: () => Promise<DataVersionStatus>
+  /** Answers at once, whatever the session is doing, so the main thread can tell a hung worker */
+  ping: () => Promise<void>
   shutdown: (options?: { clearLocalData?: boolean }) => Promise<void>
 }

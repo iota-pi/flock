@@ -516,6 +516,23 @@ describe('SyncWorker readiness and queueing before initialization', () => {
     expect(recoveryItemsResult).toEqual([{ entryId: 'rec-1' }])
   })
 
+  it('answers pings before and during initRepo', async () => {
+    const initDeferred = createDeferred<void>()
+    mockContextInitialize.mockImplementation(() => initDeferred.promise)
+    const worker = new SyncWorker(workerConfig)
+    await expect(worker.ping()).resolves.toBeUndefined()
+
+    let started = false
+    const initPromise = worker.initRepo('account-1', 'vault-key-1').then(() => { started = true })
+    await vi.waitFor(() => expect(mockContextInitialize).toHaveBeenCalled())
+
+    await expect(worker.ping()).resolves.toBeUndefined()
+    expect(started).toBe(false)
+
+    initDeferred.resolve()
+    await initPromise
+  })
+
   it('queues API calls made before initRepo is even invoked', async () => {
     const worker = new SyncWorker(workerConfig)
 

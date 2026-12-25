@@ -6,18 +6,24 @@ import { SYNC_TIMEOUTS } from '../shared/syncConfig'
  * sequence, and carries out the effects each transition returns.
  */
 
+/** How a ready worker failed: it crashed, or it stopped answering pings */
+export type WorkerFailure = 'crash' | 'timeout'
+
+/** What kept happening until sync gave up. It only picks what the user is told. */
+export type HaltReason = 'start' | WorkerFailure
+
 export type LifecyclePhase =
-  /** No account is syncing: nothing has started, a shutdown finished, or starting gave up */
+  /** No account is syncing: nothing has started, or a shutdown finished */
   | { kind: 'idle' }
   /** Run `run` is starting a worker for the account */
   | { kind: 'starting'; accountId: string; run: number }
   /** A start failed, and the timer starts the next attempt */
   | { kind: 'retryWaiting'; accountId: string }
   | { kind: 'ready'; accountId: string }
-  /** The worker crashed, and the timer starts a new one */
+  /** The worker crashed or hung, and the timer starts a new one */
   | { kind: 'restarting'; accountId: string }
-  /** The worker crashed too often to restart. Only an `initialize` starts sync again. */
-  | { kind: 'halted'; accountId: string }
+  /** Sync gave up on the worker, for `reason`. Only an `initialize` starts sync again. */
+  | { kind: 'halted'; accountId: string; reason: HaltReason }
   /** A shutdown is closing the worker. An `initialize` may take over, and waits for it to finish. */
   | { kind: 'shuttingDown' }
   /**
@@ -32,6 +38,15 @@ export interface LifecycleState {
   initFailures: number
   /** Starts in a row that failed because the worker's script couldn't be loaded, reset as `initFailures` is */
   loadFailures: number
+  /** Failures of ready workers, of either kind, each within `CRASH_RESET_WINDOW_MS` of the one before */
+  crashes: number
+  /**
+   * Workers that hung since one last answered a ping. A time window can't reset this, since each hang
+   * takes over a minute to confirm. Nor can other activity, since every start has some.
+   */
+  timeouts: number
+  /** When a ready worker last failed (epoch ms) */
+  lastFailureAt: number
   /** The latest run's number, so a run can tell that a newer one or a shutdown superseded it */
   lastRun: number
 }
@@ -46,8 +61,10 @@ export type LifecycleEvent =
   | { type: 'runFailed'; run: number; loadFailed: boolean }
   /** The retry or restart timer fired */
   | { type: 'timerFired' }
-  /** The ready worker crashed. `willRestart` is false once it has crashed too often. */
-  | { type: 'crashed'; willRestart: boolean }
+  /** The ready worker failed at `at` (epoch ms), and has been closed */
+  | { type: 'failed'; failure: WorkerFailure; at: number }
+  /** The ready worker answered a ping */
+  | { type: 'pingAnswered' }
   | { type: 'shutdown' }
   /** A shutdown closed the worker, before it clears any local data */
   | { type: 'shutdownFinished' }
@@ -63,8 +80,9 @@ export type LifecycleEffect =
   /** The run's worker is ready: report it and watch its health */
   | { type: 'ready' }
   | { type: 'reportRetry'; delayMs: number }
-  /** Starting failed too often, so sync is offline until something initializes again */
-  | { type: 'reportFatal' }
+  | { type: 'reportRestart'; failure: WorkerFailure }
+  /** Sync gave up, so it stays stopped until something initializes again */
+  | { type: 'reportHalted'; reason: HaltReason }
   /** The worker's script keeps failing to load, so retrying may never help and the app should recover */
   | { type: 'reportLoadFailed' }
   | { type: 'reportOffline' }
@@ -82,7 +100,14 @@ export const INIT_RETRY_DELAYS: readonly number[] = [2000, 5000, 10000, 30000, 6
 /** Failed loads in a row before the app is told. One can be a passing network fault, which the first retry gets past. */
 export const LOAD_FAILURES_BEFORE_REPORT = 2
 
-const NO_FAILURES = { initFailures: 0, loadFailures: 0 }
+/** Crashes in a row, and hangs in a row, at which sync gives up rather than restart the worker */
+export const MAX_CONSECUTIVE_CRASHES = 3
+export const MAX_CONSECUTIVE_TIMEOUTS = 5
+/** This long without a failure starts the count of crashes again */
+export const CRASH_RESET_WINDOW_MS = 60000
+
+const NO_START_FAILURES = { initFailures: 0, loadFailures: 0 }
+const NO_FAILURES = { ...NO_START_FAILURES, crashes: 0, timeouts: 0, lastFailureAt: 0 }
 
 export const INITIAL_LIFECYCLE_STATE: LifecycleState = {
   phase: { kind: 'idle' },
@@ -134,6 +159,13 @@ function startRun(state: LifecycleState, accountId: string, effects: LifecycleEf
   }
 }
 
+function halt(state: LifecycleState, accountId: string, reason: HaltReason): LifecycleTransition {
+  return {
+    state: { ...state, phase: { kind: 'halted', accountId, reason } },
+    effects: [{ type: 'reportHalted', reason }],
+  }
+}
+
 /** Whether the phase is running, or bringing up, a worker for the account */
 function isActiveFor(phase: LifecyclePhase, accountId: string): boolean {
   return (isPending(phase) || phase.kind === 'ready') && phaseAccountId(phase) === accountId
@@ -151,7 +183,7 @@ export function transitionLifecycle(state: LifecycleState, event: LifecycleEvent
     case 'runSucceeded':
       if (!isCurrentRun(state, event.run) || phase.kind !== 'starting') return unchanged(state)
       return {
-        state: { ...state, phase: { kind: 'ready', accountId: phase.accountId }, ...NO_FAILURES },
+        state: { ...state, phase: { kind: 'ready', accountId: phase.accountId }, ...NO_START_FAILURES },
         effects: [{ type: 'ready' }],
       }
 
@@ -162,10 +194,8 @@ export function transitionLifecycle(state: LifecycleState, event: LifecycleEvent
         ? [{ type: 'reportLoadFailed' }]
         : []
       if (state.initFailures >= MAX_INIT_RETRIES) {
-        return {
-          state: { ...state, phase: { kind: 'idle' }, ...NO_FAILURES },
-          effects: [{ type: 'reportFatal' }, ...loadReport],
-        }
+        const halted = halt(state, phase.accountId, 'start')
+        return { ...halted, effects: [...halted.effects, ...loadReport] }
       }
       const delayMs = initRetryDelay(state.initFailures)
       return {
@@ -183,15 +213,26 @@ export function transitionLifecycle(state: LifecycleState, event: LifecycleEvent
       if (phase.kind !== 'retryWaiting' && phase.kind !== 'restarting') return unchanged(state)
       return startRun(state, phase.accountId, [])
 
-    case 'crashed':
+    case 'failed': {
       if (phase.kind !== 'ready') return unchanged(state)
-      if (!event.willRestart) {
-        return { state: { ...state, phase: { kind: 'halted', accountId: phase.accountId } }, effects: [] }
-      }
+      const { failure, at } = event
+      const crashes = at - state.lastFailureAt > CRASH_RESET_WINDOW_MS ? 1 : state.crashes + 1
+      const timeouts = failure === 'timeout' ? state.timeouts + 1 : state.timeouts
+      const counted = { ...state, crashes, timeouts, lastFailureAt: at }
+      const gaveUp = failure === 'timeout' ? timeouts >= MAX_CONSECUTIVE_TIMEOUTS : crashes >= MAX_CONSECUTIVE_CRASHES
+      if (gaveUp) return halt(counted, phase.accountId, failure)
       return {
-        state: { ...state, phase: { kind: 'restarting', accountId: phase.accountId } },
-        effects: [{ type: 'armTimer', delayMs: SYNC_TIMEOUTS.workerRestartDelay }],
+        state: { ...counted, phase: { kind: 'restarting', accountId: phase.accountId } },
+        effects: [
+          { type: 'armTimer', delayMs: SYNC_TIMEOUTS.workerRestartDelay },
+          { type: 'reportRestart', failure },
+        ],
       }
+    }
+
+    case 'pingAnswered':
+      if (state.timeouts === 0) return unchanged(state)
+      return { state: { ...state, timeouts: 0 }, effects: [] }
 
     case 'shutdown':
       if (phase.kind === 'shuttingDown') return unchanged(state)

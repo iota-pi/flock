@@ -18,6 +18,7 @@ const mockSyncApi = {
   bootstrapItems: vi.fn().mockResolvedValue(undefined),
   shutdown: vi.fn().mockResolvedValue(undefined),
   mutateItem: vi.fn().mockResolvedValue(undefined),
+  ping: vi.fn().mockResolvedValue(undefined),
 }
 
 /** Lets every pending promise callback run, for checking that something has not happened */
@@ -27,13 +28,7 @@ class MockWorker {
   url: string
   options: any
   terminate = vi.fn()
-  postMessage = vi.fn((data: any) => {
-    if (data?.type === 'INIT_PING_PORT' && data.port) {
-      const port = data.port
-      port.postMessage?.('pong')
-      port.onmessage?.({ data: 'ping' })
-    }
-  })
+  postMessage = vi.fn()
 
   private listeners: Record<string, ((event: any) => void)[]> = {}
 
@@ -90,6 +85,7 @@ describe('WorkerLifecycleManager', () => {
     mockSyncApi.initRepo.mockResolvedValue(undefined)
     mockSyncApi.bootstrapItems.mockResolvedValue(undefined)
     mockSyncApi.shutdown.mockResolvedValue(undefined)
+    mockSyncApi.ping.mockResolvedValue(undefined)
 
     clearAccountLocalDataSpy = vi.spyOn(localDataCleanup, 'clearAccountLocalData').mockResolvedValue(undefined)
 
@@ -155,7 +151,8 @@ describe('WorkerLifecycleManager', () => {
 
       expect(callbacks.onFatalError).toHaveBeenCalledWith('Unable to start sync. Please refresh the page.')
       expect(callbacks.onStatusChange).toHaveBeenLastCalledWith('offline')
-      expect(manager.getCurrentAccountId()).toBeNull()
+      expect(manager.getSyncApi()).toBeNull()
+      await expect(manager.ensureReady()).rejects.toThrow('SyncBridge not initialized')
 
       vi.useRealTimers()
     })
@@ -674,13 +671,7 @@ describe('WorkerLifecycleManager', () => {
 
     it('detects a hung worker via heartbeat and restarts it', async () => {
       vi.useFakeTimers()
-      callbacks.createWorker = () => {
-        const worker = new MockWorker('vault.worker.js', { type: 'module' })
-        // The ping port is never answered
-        worker.postMessage = vi.fn()
-        workers.push(worker)
-        return worker as unknown as Worker
-      }
+      mockSyncApi.ping.mockImplementation(() => new Promise<void>(() => {}))
 
       await manager.initialize('test-account')
 
@@ -698,6 +689,75 @@ describe('WorkerLifecycleManager', () => {
       // Fast-forward another 1000ms for the restart timer
       await vi.advanceTimersByTimeAsync(1000)
       expect(workers).toHaveLength(2)
+      expect(workers[0].terminate).toHaveBeenCalledTimes(1)
+      expect(manager.getSyncApi()).not.toBeNull()
+
+      vi.useRealTimers()
+    })
+
+    it('counts hung workers in a row, starting again once one answers a ping, and halts at 5', async () => {
+      vi.useFakeTimers()
+      const hang = () => mockSyncApi.ping.mockImplementation(() => new Promise<void>(() => {}))
+      /** Long enough to confirm a hang (two missed pings) and restart the worker */
+      const waitForRestart = async () => {
+        const count = workers.length
+        for (let s = 0; s < 100 && workers.length === count; s += 1) await vi.advanceTimersByTimeAsync(1000)
+        expect(workers).toHaveLength(count + 1)
+      }
+      hang()
+      await manager.initialize('test-account')
+      for (let i = 0; i < 4; i += 1) await waitForRestart()
+
+      mockSyncApi.ping.mockResolvedValue(undefined)
+      await vi.advanceTimersByTimeAsync(20000)
+      hang()
+      for (let i = 0; i < 4; i += 1) await waitForRestart()
+      expect(callbacks.onFatalError).not.toHaveBeenCalled()
+
+      await vi.advanceTimersByTimeAsync(100000)
+      expect(callbacks.onFatalError).toHaveBeenCalledExactlyOnceWith(
+        'Sync worker became unresponsive repeatedly. Please refresh the page to try again.',
+      )
+      expect(callbacks.onStatusChange).toHaveBeenLastCalledWith('dead')
+      expect(workers).toHaveLength(9)
+      workers.forEach(worker => expect(worker.terminate).toHaveBeenCalledTimes(1))
+
+      vi.useRealTimers()
+    })
+
+    it('starts again on the next initialize after halting, with the counts reset', async () => {
+      vi.useFakeTimers()
+      const crash = async () => {
+        workers.at(-1)!.dispatchEvent(new ErrorEvent('error', { message: 'crash' }))
+        await vi.advanceTimersByTimeAsync(1000)
+      }
+      await manager.initialize('test-account')
+      for (let i = 0; i < 3; i += 1) await crash()
+      expect(callbacks.onStatusChange).toHaveBeenLastCalledWith('dead')
+      expect(manager.getSyncApi()).toBeNull()
+
+      await manager.initialize('test-account')
+      expect(manager.getSyncApi()).not.toBeNull()
+      await crash()
+      expect(workers).toHaveLength(5)
+      expect(callbacks.onFatalError).toHaveBeenCalledTimes(1)
+
+      vi.useRealTimers()
+    })
+
+    it('starts again on the next initialize after giving up on failed starts, with the counts reset', async () => {
+      vi.useFakeTimers()
+      mockSyncApi.initRepo.mockRejectedValue(new Error('broken'))
+      manager.initialize('test-account').catch(() => {})
+      await vi.advanceTimersByTimeAsync(5 * 60 * 1000)
+      expect(callbacks.onFatalError).toHaveBeenCalledTimes(1)
+      expect(workers).toHaveLength(MAX_INIT_RETRIES + 1)
+
+      manager.initialize('test-account').catch(() => {})
+      await vi.advanceTimersByTimeAsync(0)
+      expect(callbacks.onSyncWarning).toHaveBeenLastCalledWith('Sync initialization failed. Retrying in 2s...')
+      mockSyncApi.initRepo.mockResolvedValue(undefined)
+      await vi.advanceTimersByTimeAsync(2000)
       expect(manager.getSyncApi()).not.toBeNull()
 
       vi.useRealTimers()
@@ -761,9 +821,9 @@ describe('WorkerLifecycleManager', () => {
     })
   })
 
-  describe('message ports', () => {
+  describe('the event port', () => {
     const originalMessageChannel = globalThis.MessageChannel
-    /** The `close` spy of each channel's `port1`, oldest first. Each session opens two channels. */
+    /** The `close` spy of each channel's `port1`, oldest first. Each session opens one. */
     let channelCloseSpies: ReturnType<typeof vi.fn>[]
 
     beforeEach(() => {
@@ -797,10 +857,10 @@ describe('WorkerLifecycleManager', () => {
       globalThis.MessageChannel = originalMessageChannel
     })
 
-    it('closes the event and ping ports on worker crash', async () => {
+    it('closes the event port on worker crash', async () => {
       await manager.initialize('test-account')
       expect(workers).toHaveLength(1)
-      expect(channelCloseSpies.length).toBe(2)
+      expect(channelCloseSpies.length).toBe(1)
       channelCloseSpies.forEach(spy => expect(spy).not.toHaveBeenCalled())
 
       // Trigger worker crash error
@@ -809,7 +869,7 @@ describe('WorkerLifecycleManager', () => {
       channelCloseSpies.forEach(spy => expect(spy).toHaveBeenCalledTimes(1))
     })
 
-    it('closes the event and ping ports when initialization is aborted', async () => {
+    it('closes the event port when initialization is aborted', async () => {
       let init1ResolveRepo: () => void = () => {}
       mockSyncApi.initRepo.mockImplementation((accountId: string) => {
         if (accountId === 'account-1') {
@@ -822,31 +882,28 @@ describe('WorkerLifecycleManager', () => {
 
       const init1Promise = manager.initialize('account-1')
 
-      // Session 1 channels have been created (event and ping)
-      await vi.waitFor(() => expect(channelCloseSpies.length).toBe(2))
+      // Session 1's channel has been created
+      await vi.waitFor(() => expect(channelCloseSpies.length).toBe(1))
       expect(channelCloseSpies[0]).not.toHaveBeenCalled()
-      expect(channelCloseSpies[1]).not.toHaveBeenCalled()
 
       // Concurrently start session 2, which supersedes session 1
       const init2Promise = manager.initialize('account-2')
-      await vi.waitFor(() => expect(channelCloseSpies.length).toBe(4))
+      await vi.waitFor(() => expect(channelCloseSpies.length).toBe(2))
 
       // Now complete initRepo for account-1 so it reaches the abort check
       init1ResolveRepo()
       await init1Promise
       await init2Promise
 
-      // Session 1's ports (indices 0 and 1) must be closed because initialization aborted
+      // Session 1's port must be closed because initialization aborted
       expect(channelCloseSpies[0]).toHaveBeenCalled()
-      expect(channelCloseSpies[1]).toHaveBeenCalled()
 
-      // Session 2's ports (indices 2 and 3) must remain open
-      expect(channelCloseSpies.length).toBe(4)
-      expect(channelCloseSpies[2]).not.toHaveBeenCalled()
-      expect(channelCloseSpies[3]).not.toHaveBeenCalled()
+      // Session 2's port must remain open
+      expect(channelCloseSpies.length).toBe(2)
+      expect(channelCloseSpies[1]).not.toHaveBeenCalled()
     })
 
-    it('does not close newer session ports when a superseded initialization fails', async () => {
+    it("does not close a newer session's port when a superseded initialization fails", async () => {
       let init1RejectRepo: (err: Error) => void = () => {}
       mockSyncApi.initRepo.mockImplementation((accountId: string) => {
         if (accountId === 'account-fail') {
@@ -859,31 +916,26 @@ describe('WorkerLifecycleManager', () => {
 
       const init1Promise = manager.initialize('account-fail')
 
-      // Session 1 has created 2 channels
-      await vi.waitFor(() => expect(channelCloseSpies.length).toBe(2))
+      // Session 1 has created its channel
+      await vi.waitFor(() => expect(channelCloseSpies.length).toBe(1))
 
       // Session 2 starts and initializes successfully with account-success
       await manager.initialize('account-success')
 
-      // Session 2 created 2 new channels (indices 2 and 3)
-      expect(channelCloseSpies.length).toBe(4)
-      expect(channelCloseSpies[2]).not.toHaveBeenCalled()
-      expect(channelCloseSpies[3]).not.toHaveBeenCalled()
+      // Session 2 created its own channel
+      expect(channelCloseSpies.length).toBe(2)
+      expect(channelCloseSpies[1]).not.toHaveBeenCalled()
 
       // Session 2 superseded session 1 and shut its worker down, so session 1 gives up quietly,
       // even when its initRepo fails later
       await expect(init1Promise).resolves.toBeUndefined()
       init1RejectRepo(new Error('Init 1 failed'))
 
-      // Session 1's own ports should be closed
-      await vi.waitFor(() => {
-        expect(channelCloseSpies[0]).toHaveBeenCalled()
-        expect(channelCloseSpies[1]).toHaveBeenCalled()
-      })
+      // Session 1's own port should be closed
+      await vi.waitFor(() => expect(channelCloseSpies[0]).toHaveBeenCalled())
 
-      // Session 2's ports must NOT have been closed by session 1
-      expect(channelCloseSpies[2]).not.toHaveBeenCalled()
-      expect(channelCloseSpies[3]).not.toHaveBeenCalled()
+      // Session 2's port must NOT have been closed by session 1
+      expect(channelCloseSpies[1]).not.toHaveBeenCalled()
 
       // And ensureReady should succeed because session 2 is active
       await expect(manager.ensureReady()).resolves.toBeDefined()
