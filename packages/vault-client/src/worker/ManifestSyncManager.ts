@@ -12,6 +12,7 @@ import { calculateSyncDeltas, type QuarantinedItem, type SyncDeltas } from './ca
 import type { ManifestHydrator } from './ManifestHydrator'
 import type { ManifestSyncOutcome } from './ItemReconciler'
 import { findSnapshotsCoveredLocally } from './findSnapshotsCoveredLocally'
+import { findStrandedEdits } from './findStrandedEdits'
 import { areHeadsEqual } from './utils/automerge'
 import type { ItemSyncState } from './ItemSyncState'
 import type { Level4Migration } from './Level4Migration'
@@ -58,7 +59,14 @@ export interface ManifestSyncManagerDeps {
     | 'confirmPulledChanges'
     | 'dirtyCount'
     | 'noteServerVersion'
+    | 'listWithServerHeads'
+    | 'getServerHeads'
+    | 'isCovered'
+    | 'isPending'
+    | 'isHeld'
   >
+  /** Marks an item pending whose local changes nothing would push (`findStrandedEdits`) */
+  onStrandedEditFound: (itemId: ItemId) => Promise<void>
   /** What only the migration app's syncs do, none of it in the main app */
   legacy?: LegacySyncSteps
   /**
@@ -316,6 +324,9 @@ export class ManifestSyncManager {
     }
     checkAlive(signal, this.isAlive)
 
+    await this.markStrandedEdits(manifest, localState, unmerged, signal)
+    checkAlive(signal, this.isAlive)
+
     // Step 4: Leave the dirty items to the poll's snapshot phase
     this.makeDirtyItemsDue()
 
@@ -331,6 +342,29 @@ export class ManifestSyncManager {
     }
 
     return { added, success: !hasFailures, fetchedManifest: true }
+  }
+
+  /** Runs after the merge, which moves server heads, and after held items are known */
+  private async markStrandedEdits(
+    manifest: ManifestEntry[],
+    { tombstoneItemIds, quarantinedMap }: Awaited<ReturnType<ManifestSyncManager['collectLocalSyncState']>>,
+    unmerged: ItemId[],
+    signal: AbortSignal,
+  ): Promise<void> {
+    const stranded = await findStrandedEdits({
+      manifest,
+      excluded: new Set([...tombstoneItemIds, ...quarantinedMap.keys(), ...unmerged]),
+      itemSyncState: this.deps.itemSyncState,
+      keys: this.deps.keys,
+      docStore: this.deps.docStore,
+      signal,
+      isAlive: this.isAlive,
+    })
+    if (stranded.length === 0) return
+    log.warn(`Found ${stranded.length} items with local changes that nothing would push; marking them pending`)
+    for (const itemId of stranded) {
+      await this.deps.onStrandedEditFound(itemId)
+    }
   }
 
   private async pushLocalUpdates(deltas: SyncDeltas): Promise<void> {

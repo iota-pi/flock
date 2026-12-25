@@ -37,7 +37,7 @@ export interface PollingLayer {
 }
 
 export function buildPollingLayer(context: LayerContext, deps: PollingLayerDeps): PollingLayer {
-  const { accountId, session, clientEventHub, apiClient, keys, domain, legacy } = context
+  const { accountId, session, clientEventHub, apiClient, keys, domain, legacy, signals } = context
   const {
     docStore, indexManager, itemSyncState, recoveryManager, snapshotSchedule, itemOperations, accountSettings,
     manifestHydrator, itemReconciler, puller, logExchange, changeOutbox, snapshotPusher,
@@ -78,6 +78,7 @@ export function buildPollingLayer(context: LayerContext, deps: PollingLayerDeps)
     onSyncedWithoutFailures: () => {
       fireAndForget(dataVersionTracker.onSyncedWithoutFailures(), 'SyncWorkerContext:recordDeviceDataVersion')
     },
+    onStrandedEditFound: itemId => signals.raise.unsentChanges(itemId),
     onManifestSynced: outcome => itemReconciler.onManifestSynced(outcome),
     itemSyncState,
   })

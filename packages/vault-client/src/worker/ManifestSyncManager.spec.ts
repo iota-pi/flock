@@ -151,6 +151,7 @@ describe('ManifestSyncManager', () => {
         confirmPulledChanges: vi.fn().mockResolvedValue(undefined),
         dirtyCount: 0,
         noteServerVersion: vi.fn().mockReturnValue(true),
+        listWithServerHeads: vi.fn().mockReturnValue([]),
       },
     } as any
 
