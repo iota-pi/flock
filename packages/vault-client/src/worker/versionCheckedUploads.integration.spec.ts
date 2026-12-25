@@ -6,16 +6,12 @@ import { FakeVaultServer } from './__test__/FakeVaultServer'
 import {
   createAccountKeys,
   createDeviceKeys,
+  damagePayload,
   Device,
   installLocalStorage,
   rotateKey,
 } from './__test__/syncLogHarness'
 import { MAX_PULL_RETRIES } from './ItemReconciler'
-
-function damaged<T extends { cipher: string }>(payload: T): T {
-  const { cipher } = payload
-  return { ...payload, cipher: `${cipher[0] === 'A' ? 'B' : 'A'}${cipher.slice(1)}` }
-}
 
 /**
  * Each live snapshot goes up with the server version this device has merged, and the server refuses
@@ -81,7 +77,7 @@ describe('version-checked uploads', () => {
     await a.sync()
     await a.stop()
     const row = server.rows.at(-1)!
-    row.encryptedMessage = damaged(row.encryptedMessage)
+    row.encryptedMessage = damagePayload(row.encryptedMessage)
     return { b, itemId }
   }
 
@@ -413,7 +409,7 @@ describe('version-checked uploads', () => {
       const { a, b, itemId } = await sharedItem()
       await a.editInSnapshotOnly(itemId, { theirs: 'lost' })
       const stored = server.items.get(itemId)!
-      stored.snapshot = damaged(stored.snapshot!)
+      stored.snapshot = damagePayload(stored.snapshot!)
       return { a, b, itemId, version: stored.version }
     }
 
@@ -515,7 +511,7 @@ describe('version-checked uploads', () => {
         const { a, b, itemId } = await sharedItem()
         await a.editInSnapshotOnly(itemId, { theirs: 'lost' })
         const stored = server.items.get(itemId)!
-        stored.snapshot = damaged(stored.snapshot!)
+        stored.snapshot = damagePayload(stored.snapshot!)
         await b.manifestSync()
         return { b, itemId, version: stored.version }
       }],
@@ -575,7 +571,7 @@ describe('version-checked uploads', () => {
     /** Damages the server's snapshot of the item, so that no device can read it */
     function damageSnapshot(itemId: ItemId): void {
       const stored = server.items.get(itemId)!
-      stored.snapshot = damaged(stored.snapshot!)
+      stored.snapshot = damagePayload(stored.snapshot!)
     }
 
     it('replaces a snapshot this device didn\'t know of once it turns out not to decrypt', async () => {

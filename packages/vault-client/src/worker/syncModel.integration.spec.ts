@@ -9,6 +9,7 @@ import {
   Crash,
   Create,
   createWorld,
+  DamageSnapshot,
   Delete,
   destroyWorld,
   Edit,
@@ -19,7 +20,10 @@ import {
   PollWithFailedDocWrites,
   PollWithHiddenRow,
   quiesce,
+  ReadDamagedRow,
+  Recover,
   LoseRow,
+  ManifestSync,
   ManifestSyncWithFailedFetch,
   ManifestSyncWithFastClock,
   ExpireLog,
@@ -224,6 +228,42 @@ describe('sync model', () => {
       new Poll(0),
       new Idle(),
       new Crash(0, 'none', 0),
+    ])).resolves.toBeUndefined()
+  })
+
+  // The startup audit left quarantined items out, so nothing uploaded what this one owed
+  it('uploads an edit to a quarantined item after a restart', { timeout: 60_000 }, async () => {
+    await expect(runScenario(2, [
+      new Create(0),
+      new Poll(0),
+      new Poll(1),
+      new ReadDamagedRow(1, 0, 0, 0, 'merged'),
+      new Recover('editAndRestart', 0),
+    ])).resolves.toBeUndefined()
+  })
+
+  it('uploads an edit over a damaged snapshot after a restart', { timeout: 60_000 }, async () => {
+    await expect(runScenario(2, [
+      new Create(0),
+      new Poll(0),
+      new Poll(1),
+      new ReadDamagedRow(1, 0, 0, 0, 'unseen'),
+      new DamageSnapshot(0),
+      new ManifestSync(1),
+      new Recover('editAndRestart', 0),
+    ])).resolves.toBeUndefined()
+  })
+
+  // "Overwrite with local cache" counted whatever version it learnt of next as the one the user gave up on
+  it('merges a snapshot the user hadn\'t been told of when overwriting', { timeout: 60_000 }, async () => {
+    await expect(runScenario(2, [
+      new Create(0),
+      new Poll(0),
+      new Poll(1),
+      new ReadDamagedRow(1, 0, 0, 0, 'unseen'),
+      new Recover('overwrite', 0),
+      new UploadSnapshots(1),
+      new Poll(1),
     ])).resolves.toBeUndefined()
   })
 
