@@ -19,21 +19,13 @@ export async function exportAllBinaries(
 
   for (const itemId of await indexManager.listItemIds()) {
     const handle = await docStore.findHandle(itemId, { knownToExist: true })
-    if (!handle?.isReady()) {
+    if (!handle) {
       log.warn(`Skipping item ${itemId}: document could not be loaded in time`)
       skipped.push(itemId)
       continue
     }
 
-    const doc = handle.doc()
-    if (!doc) {
-      log.warn(`Skipping item ${itemId}: document handle doc is empty`)
-      skipped.push(itemId)
-      continue
-    }
-
-    const binary = Automerge.save(doc)
-    exported[itemId] = binary.toBase64()
+    exported[itemId] = Automerge.save(handle.doc()).toBase64()
   }
 
   const indexDoc = await indexManager.getIndexSnapshot()

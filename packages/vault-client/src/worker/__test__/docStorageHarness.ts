@@ -14,7 +14,7 @@ import { createTestLocalCipher, seededRandom } from './testUtils'
 /** Long enough that a doc is stored only when a test flushes it */
 export const NEVER_SAVE_MS = 60_000
 
-export type Handle = Pick<LocalDocHandle, 'doc' | 'change' | 'on' | 'off'>
+export type Handle = Pick<LocalDocHandle, 'doc' | 'change'>
 
 /** What the engine needs from whatever loads and saves its docs */
 export interface DocStorage {
@@ -32,14 +32,14 @@ export type OpenDocStorage = (adapter: VaultIndexedDBStorageAdapter, saveDelayMs
 
 /** Storage as the engine sets it up */
 export const openEngineDocs: OpenDocStorage = (adapter, saveDelayMs) => {
-  const manager = new AutomergeRepoManager('account', adapter, { saveDebounceRate: saveDelayMs })
-  const { repo } = manager
+  const manager = new AutomergeRepoManager('account', adapter, { saveDelayMs })
+  const { docs } = manager
   return {
-    find: id => repo.find(id),
-    import: (binary, docId) => repo.import(binary, { docId }),
-    peek: id => repo.handles[id],
-    flush: ids => repo.flush(ids),
-    delete: id => repo.delete(id),
+    find: id => docs.find(id),
+    import: (binary, id) => docs.import(id, Automerge.load<RepoDoc>(binary)),
+    peek: id => docs.get(id),
+    flush: ids => docs.flush(ids),
+    delete: id => docs.delete(id),
     close: () => manager.close(),
   }
 }
@@ -178,6 +178,8 @@ export function randomText(length: number, seed: number): string {
 }
 
 /** A new doc large enough that its first edits are saved as incremental chunks */
-export function largeDocBinary(): Uint8Array {
-  return Automerge.save(Automerge.from<RepoDoc>({ body: randomText(4000, 1) }))
+export function largeDoc(): Automerge.Doc<RepoDoc> {
+  return Automerge.from<RepoDoc>({ body: randomText(4000, 1) })
 }
+
+export const largeDocBinary = () => Automerge.save(largeDoc())

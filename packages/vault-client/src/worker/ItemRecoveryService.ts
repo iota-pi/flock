@@ -66,7 +66,7 @@ export class ItemRecoveryService {
       await itemSyncState.resetBaseVersion(itemId)
       if (!isReadable) {
         this.rewoundFor.add(itemId)
-        await repoManager.repo.delete(documentId)
+        await repoManager.docs.delete(documentId)
         this.deps.onLocalCopyDiscarded(documentId)
       }
       // Fetched on its own too, as manifest sync may skip a quarantined item. The hydrator merges into

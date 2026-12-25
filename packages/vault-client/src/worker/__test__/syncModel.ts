@@ -1009,7 +1009,7 @@ export async function createWorld(deviceCount: number): Promise<{ model: Model; 
   watchReplacements(world)
   for (let i = 0; i < deviceCount; i += 1) {
     world.devices.push(await new Device(deviceName(i), world.server, await createDeviceKeys(world.keys), {
-      config: { repoSaveDebounceMs: REPO_SAVE_DEBOUNCE_MS, domain: SETTINGS_DOMAIN },
+      config: { docSaveDelayMs: REPO_SAVE_DEBOUNCE_MS, domain: SETTINGS_DOMAIN },
     }).start())
   }
   for (const device of world.devices) {

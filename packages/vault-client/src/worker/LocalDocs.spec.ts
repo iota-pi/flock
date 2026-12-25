@@ -1,6 +1,7 @@
 import * as Automerge from '@automerge/automerge/slim'
 import {
   docIdOf,
+  largeDoc,
   largeDocBinary,
   NEVER_SAVE_MS,
   openEngineDocs,
@@ -10,7 +11,7 @@ import {
   type DocStorage,
   type OpenDocStorage,
 } from './__test__/docStorageHarness'
-import { LocalDocs, type LocalDocHandle } from './LocalDocs'
+import { LocalDocs, NoStoredChangesError, type LocalDocHandle, type LocalDocsOptions } from './LocalDocs'
 import type { RepoDoc } from './docStore/AutomergeDocStore'
 
 const id = docIdOf('item-1')
@@ -147,10 +148,10 @@ describe('LocalDocs', () => {
   describe('handles', () => {
     const adapters: ReturnType<TestDisk['openAdapter']>[] = []
 
-    function start(saveDelayMs = NEVER_SAVE_MS) {
+    function start(options: LocalDocsOptions = {}) {
       const adapter = disk.openAdapter()
       adapters.push(adapter)
-      return { adapter, docs: new LocalDocs(adapter, saveDelayMs) }
+      return { adapter, docs: new LocalDocs(adapter, { saveDelayMs: NEVER_SAVE_MS, ...options }) }
     }
 
     afterEach(async () => {
@@ -159,7 +160,7 @@ describe('LocalDocs', () => {
 
     async function store(count: number): Promise<void> {
       const { docs } = start()
-      const handle = docs.import(largeDocBinary(), { docId: id })
+      const handle = docs.import(id, largeDoc())
       await docs.flush()
       for (let n = 0; n < count; n += 1) {
         edit(handle, n)
@@ -181,25 +182,34 @@ describe('LocalDocs', () => {
       return { reading: reading.promise, release: held.resolve }
     }
 
-    it('tells listeners of changes, and not of updates that change nothing', () => {
-      const handle = start().docs.import(largeDocBinary(), { docId: id })
-      const listener = vi.fn()
-      handle.on('change', listener)
-      handle.update(doc => Automerge.merge(doc, Automerge.load<RepoDoc>(largeDocBinary())))
-      expect(listener).toHaveBeenCalledTimes(1)
-      handle.update(doc => doc)
-      expect(listener).toHaveBeenCalledTimes(1)
-      handle.off('change', listener)
+    it('reports a doc that is added or changed, but not one that loads or an update that changes nothing', async () => {
+      await store(1)
+      const onChange = vi.fn()
+      const { docs } = start({ onChange })
+      const handle = await docs.find(id)
+      expect(onChange).not.toHaveBeenCalled()
       edit(handle, 1)
-      expect(listener).toHaveBeenCalledTimes(1)
+      expect(onChange).toHaveBeenCalledExactlyOnceWith(id, handle.doc())
+      docs.import(id, Automerge.clone(handle.doc()))
+      handle.update(doc => doc)
+      expect(onChange).toHaveBeenCalledTimes(1)
+      const added = docs.import(docIdOf('item-2'), largeDoc())
+      expect(onChange).toHaveBeenCalledTimes(2)
+      expect(onChange).toHaveBeenLastCalledWith(added.documentId, added.doc())
+    })
+
+    it('stores a new doc by itself, even when the listener throws', async () => {
+      const { docs } = start({ saveDelayMs: 1, onChange: () => { throw new Error('The listener failed') } })
+      const doc = largeDoc()
+      expect(() => docs.import(id, doc)).toThrow('The listener failed')
+      await vi.waitFor(async () => expect(await disk.readDoc(id)).toEqual(doc))
     })
 
     it('refuses edits through the handle of a deleted doc, which nothing would store', async () => {
       const { docs } = start()
-      const handle = docs.import(largeDocBinary(), { docId: id })
+      const handle = docs.import(id, largeDoc())
       await docs.delete(id)
-      expect(handle.isReady()).toBe(false)
-      expect(() => edit(handle, 1)).toThrow('no longer in use')
+      expect(() => edit(handle, 1)).toThrow('has been deleted')
     })
 
     it('does not bring back a doc that is deleted while it loads', async () => {
@@ -210,13 +220,13 @@ describe('LocalDocs', () => {
       await reading
       const deleted = docs.delete(id)
       release()
-      await expect(found).rejects.toThrow('removed while it was loading')
+      await expect(found).rejects.toThrow('deleted while it was loading')
       await deleted
-      expect(docs.handles).toEqual({})
+      expect(docs.get(id)).toBeUndefined()
       expect(await disk.keys(id)).toEqual([])
     })
 
-    it('loads a doc that is dropped during a save only once the save is done', async () => {
+    it('loads a doc that is deleted during a save only once it has gone', async () => {
       await store(1)
       const { docs, adapter } = start()
       edit(await docs.find(id), 1)
@@ -230,14 +240,16 @@ describe('LocalDocs', () => {
       })
       const flushed = docs.flush()
       await saving.promise
-      docs.removeFromCache(id)
+      const deleted = docs.delete(id)
       const loadRange = vi.spyOn(adapter, 'loadRange')
       const found = docs.find(id)
       await new Promise(resolve => setTimeout(resolve, 20))
       expect(loadRange).not.toHaveBeenCalled()
       held.resolve()
       await flushed
-      expect(editsIn((await found).doc())).toEqual(['edit-0', 'edit-1'])
+      await deleted
+      await expect(found).rejects.toThrow(NoStoredChangesError)
+      expect(await disk.keys(id)).toEqual([])
     })
 
     it('merges what is stored into a doc imported while it loads', async () => {
@@ -246,11 +258,7 @@ describe('LocalDocs', () => {
       const { reading, release } = holdLoad(adapter)
       const found = docs.find(id)
       await reading
-      const binary = Automerge.save(Automerge.change(
-        Automerge.load<RepoDoc>(largeDocBinary()),
-        draft => { draft['edit-imported'] = true },
-      ))
-      const imported = docs.import(binary, { docId: id })
+      const imported = docs.import(id, Automerge.change(largeDoc(), draft => { draft['edit-imported'] = true }))
       release()
       expect(await found).toBe(imported)
       expect(editsIn(imported.doc())).toEqual(['edit-0', 'edit-1', 'edit-imported'])
@@ -274,17 +282,17 @@ describe('LocalDocs', () => {
     })
 
     it('does not open a doc with only changes that wait for others', async () => {
-      const base = Automerge.load<RepoDoc>(largeDocBinary())
+      const base = largeDoc()
       const next = Automerge.change(base, draft => { draft['edit-1'] = true })
       await disk.write([id, 'incremental', 'waiting'], Automerge.saveSince(next, Automerge.getHeads(base)))
       const { docs } = start()
-      await expect(docs.find(id)).rejects.toThrow('no changes stored')
+      await expect(docs.find(id)).rejects.toThrow(NoStoredChangesError)
       expect(await disk.keys(id)).toHaveLength(1)
     })
 
     it('stores nothing for a new doc until it has a change', async () => {
       const { docs } = start()
-      const handle = docs.import(Automerge.save(Automerge.init()), { docId: id })
+      const handle = docs.import(id, Automerge.init())
       await docs.flush()
       expect(await disk.keys(id)).toEqual([])
       edit(handle, 1)
@@ -293,8 +301,8 @@ describe('LocalDocs', () => {
     })
 
     it('saves nothing by itself once it has shut down', async () => {
-      const { docs, adapter } = start(1)
-      const handle = docs.import(largeDocBinary(), { docId: id })
+      const { docs, adapter } = start({ saveDelayMs: 1 })
+      const handle = docs.import(id, largeDoc())
       edit(handle, 1)
       await docs.shutdown()
       const save = vi.spyOn(adapter, 'save')

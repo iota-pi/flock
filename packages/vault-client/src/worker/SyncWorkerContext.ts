@@ -1,6 +1,6 @@
 import type { DocumentId } from '@automerge/automerge-repo/slim'
 
-import type { LocalDocHandle } from './LocalDocs'
+import type { RepoDoc } from './docStore/AutomergeDocStore'
 import { IndexStore } from './stores/IndexStore'
 import { SyncLogDatabase } from './stores/SyncLogDatabase'
 import type { PendingMark } from './stores/itemSyncRecords'
@@ -81,12 +81,12 @@ export interface SyncWorkerContextConfig extends SyncSessionConfig {
    */
   onDisplaced?: () => void
   /**
-   * Called when a document arrives from the network, as a new document in the repo or a message
-   * pulled for it, so the Comlink layer can subscribe to change events on its handle
+   * Called when a document arrives from the network, as a new document or a message
+   * pulled for it, so the Comlink layer can subscribe to its changes
    */
   onDocumentReceived?: (itemId: ItemId) => void
-  /** Called when the doc store replaces an item's handle, so the Comlink layer can move its listener */
-  onDocHandleReplaced?: (itemId: ItemId, handle: LocalDocHandle) => void
+  /** Called with an item's doc whenever it changes or is added, but not when it loads */
+  onDocChanged?: (itemId: ItemId, doc: RepoDoc) => void
   /**
    * Called with every indexed document ID, including the settings document, which the
    * `indexUpdated` event sent to the app leaves out.
@@ -105,7 +105,7 @@ export interface SyncWorkerContextConfig extends SyncSessionConfig {
    * The least time between a doc's saves (`LocalDocs`' default otherwise). Tests lengthen it, so
    * that a doc reaches storage only when something stores it.
    */
-  repoSaveDebounceMs?: number
+  docSaveDelayMs?: number
 }
 
 /** The components `initialize` builds once local storage is open */
@@ -199,9 +199,9 @@ export class SyncWorkerContext {
 
     const storage = buildStorageLayer(context, {
       local,
-      repoSaveDebounceMs: config.repoSaveDebounceMs,
+      docSaveDelayMs: config.docSaveDelayMs,
       isLocallyUnreadable: documentId => this.unreadableDocuments.has(documentId),
-      onDocHandleReplaced: config.onDocHandleReplaced,
+      onDocChanged: config.onDocChanged,
       onIndexUpdated: config.onIndexUpdated,
     })
     const inbound = buildInboundLayer(context, {

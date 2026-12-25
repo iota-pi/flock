@@ -1179,7 +1179,7 @@ describe('ManifestSyncManager', () => {
     }) as any
 
     beforeEach(() => {
-      depsObj.docStore.findHandle = vi.fn().mockResolvedValue({ isReady: () => true, doc: () => localDoc })
+      depsObj.docStore.findHandle = vi.fn().mockResolvedValue({ doc: () => localDoc })
       depsObj.docStore.readLoadedDoc.mockReturnValue(localDoc)
       manifestSyncManager = createManager(depsObj as any)
       mockListItemIds.mockResolvedValue(['item-1'])
@@ -1247,7 +1247,7 @@ describe('ManifestSyncManager', () => {
       ])('%s', async (_, pulledOffset, isQueued) => {
         const base = Automerge.getHeads(localDoc)
         const pulledDoc = Automerge.change(Automerge.clone(localDoc), d => { d.name = 'pulled' })
-        depsObj.docStore.findHandle.mockResolvedValue({ isReady: () => true, doc: () => pulledDoc })
+        depsObj.docStore.findHandle.mockResolvedValue({ doc: () => pulledDoc })
         depsObj.itemSyncState.listBaseVersions.mockReturnValue(new Map([['item-1', 3]]))
         depsObj.itemSyncState.listUnconfirmedPulls.mockReturnValue(new Map([['item-1', Date.now() + pulledOffset]]))
         mockFetchManifest.mockResolvedValue({

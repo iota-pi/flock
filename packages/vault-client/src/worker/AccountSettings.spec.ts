@@ -1,4 +1,3 @@
-import { Repo } from '@automerge/automerge-repo/slim'
 import * as Automerge from '@automerge/automerge/slim'
 import { AccountSettings, withSettingsDocPassthrough } from './AccountSettings'
 import type { AutomergeDocStore, RepoDoc } from './docStore'
@@ -73,7 +72,7 @@ describe('AccountSettings', () => {
   beforeEach(() => {
     accountCounter += 1
     accountId = `account-${accountCounter}`
-    docStore = createTestDocStore(new Repo())
+    docStore = createTestDocStore()
     emit = vi.fn()
     markDocumentDirty = vi.fn<(itemId: ItemId) => Promise<void>>().mockResolvedValue(undefined)
   })

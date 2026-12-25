@@ -9,7 +9,6 @@ import {
 import * as Automerge from '@automerge/automerge/slim'
 import type { $brand } from 'zod'
 import type { ItemId } from '@vault/shared'
-import { isPlainObject } from './objectUtils'
 
 export type IndexDocId = string & $brand<'IndexDocId'>
 export const ACCOUNT_INDEX_DOCUMENT_ID = '__account_index__' as IndexDocId
@@ -18,20 +17,6 @@ export type BackupDocId = ItemId | IndexDocId
 /** Whether an ID names the account item index rather than an item */
 export function isIndexDocument(id: string): boolean {
   return id === ACCOUNT_INDEX_DOCUMENT_ID
-}
-
-export function readObjectSnapshot<TDoc extends object>(
-  handle: { isReady(): boolean; doc(): unknown },
-): TDoc | null {
-  try {
-    if (!handle.isReady()) {
-      return null
-    }
-    const doc = handle.doc()
-    return isPlainObject(doc) ? (doc as TDoc) : null
-  } catch {
-    return null
-  }
 }
 
 export function toAutomergeUrlFromItemId(itemId: ItemId): AutomergeUrl {

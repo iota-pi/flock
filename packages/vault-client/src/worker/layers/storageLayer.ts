@@ -1,25 +1,25 @@
 import { settingsDocId, type ItemId } from '@vault/shared'
 import { AccountSettings } from '../AccountSettings'
 import { AutomergeRepoManager } from '../AutomergeRepoManager'
-import { AutomergeDocStore, AutomergeIndexManager } from '../docStore'
+import { AutomergeDocStore, AutomergeIndexManager, type RepoDoc } from '../docStore'
 import { ItemOperations } from '../ItemOperations'
 import { ItemSyncState } from '../ItemSyncState'
-import type { LocalDocHandle, LocalDocs } from '../LocalDocs'
+import type { LocalDocs } from '../LocalDocs'
 import type { LocalStorage } from '../localEncryption/openLocalStorage'
 import { OversizedItems } from '../OversizedItems'
 import { RecoveryManager } from '../RecoveryManager'
 import { SnapshotSchedule } from '../SnapshotSchedule'
 import { IndexStore } from '../stores/IndexStore'
 import { SyncLogDatabase } from '../stores/SyncLogDatabase'
-import { toDocumentIdFromItemId } from '../utils/automerge'
+import { toDocumentIdFromItemId, toVaultItemIdFromAutomergeId } from '../utils/automerge'
 import type { LayerContext } from './layerContext'
 
 export interface StorageLayerDeps {
   local: LocalStorage
-  repoSaveDebounceMs?: number
+  docSaveDelayMs?: number
   /** Whether a document's sealed local records failed to decrypt this session */
   isLocallyUnreadable: (documentId: string) => boolean
-  onDocHandleReplaced?: (itemId: ItemId, handle: LocalDocHandle) => void
+  onDocChanged?: (itemId: ItemId, doc: RepoDoc) => void
   /** Called with every indexed document ID, including the settings document */
   onIndexUpdated?: (itemIds: ItemId[]) => void
 }
@@ -30,7 +30,7 @@ export interface StorageLayer {
   syncLogDatabase: SyncLogDatabase
   itemSyncState: ItemSyncState
   repoManager: AutomergeRepoManager
-  repo: LocalDocs
+  docs: LocalDocs
   docStore: AutomergeDocStore
   indexManager: AutomergeIndexManager
   recoveryManager: RecoveryManager
@@ -50,13 +50,13 @@ export function buildStorageLayer(context: LayerContext, deps: StorageLayerDeps)
   const itemSyncState = new ItemSyncState({ db: syncLogDatabase, session })
 
   const repoManager = new AutomergeRepoManager(accountId, local.storage, {
-    saveDebounceRate: deps.repoSaveDebounceMs,
+    saveDelayMs: deps.docSaveDelayMs,
+    onChange: (documentId, doc) => deps.onDocChanged?.(toVaultItemIdFromAutomergeId(documentId), doc),
   })
-  const { repo } = repoManager
+  const { docs } = repoManager
 
   const docStore = new AutomergeDocStore({
-    repo,
-    onHandleReplaced: deps.onDocHandleReplaced,
+    docs,
     storageAdapter: repoManager.storage,
     codec: domain.codec,
     onLocalDataMissing: itemId => signals.raise.localDataMissing(itemId),
@@ -124,7 +124,7 @@ export function buildStorageLayer(context: LayerContext, deps: StorageLayerDeps)
     syncLogDatabase,
     itemSyncState,
     repoManager,
-    repo,
+    docs,
     docStore,
     indexManager,
     recoveryManager,

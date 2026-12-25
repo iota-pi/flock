@@ -97,8 +97,8 @@ export class SyncWorker implements SyncApi {
   private isShutDown = false
   private readonly clientEventHub = new ClientEventHub()
   private readonly subscriptions = new ItemSubscriptions(
-    () => this.context.services.repo,
-    (itemId, handle) => this.handleItemChange(itemId, handle.doc() || null),
+    () => this.context.services.docs,
+    (itemId, doc) => this.handleItemChange(itemId, doc),
   )
 
   private readonly tokenRefresh = new SingleFlightGuard<string | null>()
@@ -241,7 +241,7 @@ export class SyncWorker implements SyncApi {
         clientEventHub: this.clientEventHub,
         apiClient: new SyncApiClient({ refreshAuthToken: () => this.requestAuthTokenRefresh() }),
         onDocumentReceived: itemId => this.subscriptions.subscribe([itemId]),
-        onDocHandleReplaced: (itemId, handle) => this.subscriptions.rebind(itemId, handle),
+        onDocChanged: (itemId, doc) => this.subscriptions.handleChange(itemId, doc),
         onIndexUpdated: itemIds => {
           if (!this.isShutDown) this.subscriptions.update(itemIds)
         },
@@ -273,7 +273,7 @@ export class SyncWorker implements SyncApi {
    * Sends a subscribed item's state to the app. The engine keeps the index: local edits through
    * `ItemOperations`, and other devices' changes through the puller and the manifest hydrator.
    */
-  private handleItemChange(id: ItemId, doc: RepoDoc | null): void {
+  private handleItemChange(id: ItemId, doc: RepoDoc): void {
     const { accountSettings, docStore } = this.context.services
     if (accountSettings.isSettingsDoc(id)) {
       accountSettings.handleSettingsDoc(doc)

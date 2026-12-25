@@ -1,11 +1,5 @@
 import * as Automerge from '@automerge/automerge/slim'
-import {
-  interpretAsDocumentId,
-  type AutomergeUrl,
-  type Chunk,
-  type DocumentId,
-  type StorageKey,
-} from '@automerge/automerge-repo/slim'
+import type { Chunk, DocumentId, StorageKey } from '@automerge/automerge-repo/slim'
 import { untilAborted } from '../utils/abort'
 import { KeyedAsyncMutex } from '../utils/AsyncMutex'
 import { createLogger } from '../utils/logger'
@@ -28,31 +22,32 @@ export interface DocChunkStorage {
   removeRange(prefix: StorageKey): Promise<void>
 }
 
+/** Rejects a `find` for a doc with nothing stored, or only changes that wait for others */
+export class NoStoredChangesError extends Error {
+  constructor(documentId: DocumentId) {
+    super(`Document ${documentId} has no changes stored`)
+    this.name = 'NoStoredChangesError'
+  }
+}
+
+/** A doc that has loaded. Edits throw once it has been deleted, since nothing would store them. */
 export interface LocalDocHandle {
   readonly documentId: DocumentId
-  /** False once the doc has been deleted or dropped from memory */
-  isReady(): boolean
   doc(): Doc
   change(change: (draft: RepoDoc) => void): void
   /** Replaces the doc with what `update` returns, which must hold every change the doc has */
   update(update: (doc: Doc) => Doc): void
-  on(event: 'change', listener: () => void): unknown
-  off(event: 'change', listener: () => void): unknown
 }
 
 class LocalDoc implements LocalDocHandle {
-  private readonly listeners = new Set<() => void>()
-  private isDiscarded = false
+  /** Set once the doc has been deleted */
+  isDeleted = false
 
   constructor(
     readonly documentId: DocumentId,
     private current: Doc,
     private readonly onNewChanges: () => void,
   ) {}
-
-  isReady(): boolean {
-    return !this.isDiscarded
-  }
 
   doc(): Doc {
     return this.current
@@ -63,25 +58,11 @@ class LocalDoc implements LocalDocHandle {
   }
 
   update(update: (doc: Doc) => Doc): void {
-    // Nothing would ever store the change
-    if (this.isDiscarded) throw new Error(`Document ${this.documentId} is no longer in use`)
+    if (this.isDeleted) throw new Error(`Document ${this.documentId} has been deleted`)
     const before = Automerge.getHeads(this.current)
     this.current = update(this.current)
     if (areHeadsEqual(before, Automerge.getHeads(this.current))) return
     this.onNewChanges()
-    for (const listener of Array.from(this.listeners)) listener()
-  }
-
-  on(_event: 'change', listener: () => void): void {
-    this.listeners.add(listener)
-  }
-
-  off(_event: 'change', listener: () => void): void {
-    this.listeners.delete(listener)
-  }
-
-  discard(): void {
-    this.isDiscarded = true
   }
 }
 
@@ -119,6 +100,13 @@ function sizeOf(chunks: StoredChunk[], type: 'snapshot' | 'incremental'): number
   return chunks.reduce((total, { key, size }) => total + (key[1] === type ? size : 0), 0)
 }
 
+export interface LocalDocsOptions {
+  /** The least time between a doc's saves, other than flushes */
+  saveDelayMs?: number
+  /** Called when a doc gets new changes, or is added, but not when it loads */
+  onChange?: (documentId: DocumentId, doc: Doc) => void
+}
+
 /**
  * The account's docs: loads each one once, saves it as it changes, and compacts it. This holds the only
  * copy of edits that haven't synced, so it follows these rules:
@@ -141,24 +129,20 @@ export class LocalDocs {
   private readonly storageQueue = new KeyedAsyncMutex<DocumentId>()
   private isShutDown = false
 
-  constructor(
-    private readonly storage: DocChunkStorage,
-    /** The least time between a doc's saves, other than flushes */
-    private readonly saveDelayMs = DEFAULT_SAVE_DELAY_MS,
-  ) {}
+  constructor(private readonly storage: DocChunkStorage, private readonly options: LocalDocsOptions = {}) {}
 
-  /** The docs that have loaded */
-  get handles(): Record<DocumentId, LocalDocHandle> {
-    return Object.fromEntries(Array.from(this.entries, ([documentId, { doc }]) => [documentId, doc]))
+  /** The doc, if it's loaded */
+  get(documentId: DocumentId): LocalDocHandle | undefined {
+    return this.entries.get(documentId)?.doc
   }
 
   /**
-   * Finds a doc, loading it if need be. Rejects if it has no changes stored or can't be read. `signal`
-   * only stops this caller waiting: the load carries on, and a later find can use it.
+   * Finds a doc, loading it if need be. Rejects with `NoStoredChangesError` if there's nothing to load, or
+   * another error if it can't be read. `signal` only stops this caller waiting: the load carries on, and a
+   * later find can use it.
    */
-  async find(id: AutomergeUrl | DocumentId, { signal }: { signal?: AbortSignal } = {}): Promise<LocalDocHandle> {
+  async find(documentId: DocumentId, { signal }: { signal?: AbortSignal } = {}): Promise<LocalDocHandle> {
     signal?.throwIfAborted()
-    const documentId = interpretAsDocumentId(id)
     const loaded = this.entries.get(documentId)
     if (loaded) return loaded.doc
     const load = this.loads.get(documentId) ?? this.startLoad(documentId)
@@ -169,9 +153,9 @@ export class LocalDocs {
     const load: Promise<LocalDocHandle> = this.storageQueue
       .runExclusive(documentId, async () => {
         const { data, chunks } = await this.readChunks(documentId)
-        // The doc was deleted or dropped meanwhile, and may have a new load by now
+        // The doc was deleted meanwhile, and may have a new load by now
         if (this.loads.get(documentId) !== load) {
-          throw new Error(`Document ${documentId} was removed while it was loading`)
+          throw new Error(`Document ${documentId} was deleted while it was loading`)
         }
         return this.addLoaded(documentId, data, chunks)
       })
@@ -196,22 +180,27 @@ export class LocalDocs {
     }
     // An edit to a doc with no history, or only changes that wait for others, would start a second
     // history under its ID
-    if (storedHeads.length === 0) throw new Error(`Document ${documentId} has no changes stored`)
-    return this.addEntry(documentId, stored, { storedHeads, chunks })
+    if (storedHeads.length === 0) throw new NoStoredChangesError(documentId)
+    return this.addEntry(documentId, stored, { storedHeads, chunks }).doc
   }
 
   private addEntry(
     documentId: DocumentId,
     doc: Doc,
     stored: Pick<DocEntry, 'storedHeads' | 'chunks'> = { storedHeads: [], chunks: [] },
-  ): LocalDocHandle {
+  ): DocEntry {
     const entry: DocEntry = {
-      doc: new LocalDoc(documentId, doc, () => this.scheduleSave(entry)),
+      doc: new LocalDoc(documentId, doc, () => this.handleNewChanges(entry)),
       lastSavedAt: Date.now(),
       ...stored,
     }
     this.entries.set(documentId, entry)
-    return entry.doc
+    return entry
+  }
+
+  private handleNewChanges(entry: DocEntry): void {
+    this.scheduleSave(entry)
+    this.options.onChange?.(entry.doc.documentId, entry.doc.doc())
   }
 
   private async readChunks(documentId: DocumentId): Promise<{ data: Uint8Array; chunks: StoredChunk[] }> {
@@ -225,32 +214,25 @@ export class LocalDocs {
     }
   }
 
-  /** Lets the doc store read a doc's stored bytes when it can't find the doc */
-  readonly storageSubsystem = {
-    loadDocData: async (documentId: DocumentId): Promise<Uint8Array | null> => {
-      const { data } = await this.readChunks(documentId)
-      return data.length > 0 ? data : null
-    },
-  }
-
   /**
-   * Adds a doc's changes to the loaded doc, or makes them a new doc. The caller must know that nothing is
-   * stored for a doc that isn't loaded, though if something is, it's kept and merges in at the next load.
+   * Merges `incoming` into the loaded doc, or adds it as a new one, which takes it over. The caller must
+   * know that nothing is stored for a doc that isn't loaded. If something is, it's kept, and merges in at
+   * the next load.
    */
-  import(binary: Uint8Array, { docId }: { docId: DocumentId }): LocalDocHandle {
-    const existing = this.entries.get(docId)
+  import(documentId: DocumentId, incoming: Doc): LocalDocHandle {
+    const existing = this.get(documentId)
     if (existing) {
-      existing.doc.update(doc => Automerge.loadIncremental(doc, binary))
-      return existing.doc
+      existing.update(doc => Automerge.merge(doc, incoming))
+      return existing
     }
-    const added = this.addEntry(docId, Automerge.load<RepoDoc>(binary))
-    this.scheduleSave(this.entries.get(docId)!)
-    return added
+    const entry = this.addEntry(documentId, incoming)
+    this.handleNewChanges(entry)
+    return entry.doc
   }
 
   private scheduleSave(entry: DocEntry): void {
     if (this.isShutDown || entry.saveTimer !== undefined) return
-    const wait = Math.max(0, entry.lastSavedAt + this.saveDelayMs - Date.now())
+    const wait = Math.max(0, entry.lastSavedAt + (this.options.saveDelayMs ?? DEFAULT_SAVE_DELAY_MS) - Date.now())
     entry.saveTimer = setTimeout(() => {
       entry.saveTimer = undefined
       this.save(entry).catch((error: unknown) => {
@@ -264,7 +246,7 @@ export class LocalDocs {
     const { documentId } = entry.doc
     return this.storageQueue.runExclusive(documentId, async () => {
       // Deleted while this waited
-      if (!entry.doc.isReady()) return
+      if (entry.doc.isDeleted) return
       // Read once, since edits can land while this writes
       const doc = entry.doc.doc()
       const heads = Automerge.getHeads(doc)
@@ -328,19 +310,15 @@ export class LocalDocs {
     }
   }
 
-  /** Drops the doc from memory, along with any edits that haven't been stored */
-  removeFromCache(documentId: DocumentId): void {
-    this.loads.delete(documentId)
-    const entry = this.entries.get(documentId)
-    if (!entry) return
-    clearTimeout(entry.saveTimer)
-    entry.doc.discard()
-    this.entries.delete(documentId)
-  }
-
   /** Drops the doc and everything stored for it. Resolves once that's gone from disk. */
   async delete(documentId: DocumentId): Promise<void> {
-    this.removeFromCache(documentId)
+    this.loads.delete(documentId)
+    const entry = this.entries.get(documentId)
+    if (entry) {
+      clearTimeout(entry.saveTimer)
+      entry.doc.isDeleted = true
+      this.entries.delete(documentId)
+    }
     // After any save in progress, which would otherwise put a chunk back
     await this.storageQueue.runExclusive(documentId, () => this.storage.removeRange([documentId]))
   }

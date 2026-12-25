@@ -11,7 +11,6 @@ import { createSyncApiClient } from './__test__/vaultServers'
 import * as syncApiClientModule from './SyncApiClient'
 import { SyncOrchestrator } from './SyncOrchestrator'
 import { SyncWorker } from './sync.worker'
-import { toDocumentIdFromItemId } from './utils/automerge'
 
 /**
  * What happens to an item while its doc is loading from storage, as every doc is when a session starts
@@ -93,7 +92,6 @@ describe('docs that are still loading', () => {
     await a.flushDocs([id])
     await a.restart()
     const { docStore, repoManager } = a.services
-    await repoManager.repo.removeFromCache(toDocumentIdFromItemId(id))
     const release = holdLoads(a)
 
     const lookup = docStore.findHandle(id)
@@ -132,7 +130,7 @@ describe('docs that are still loading', () => {
     await a.restart({ unreadable: [id] })
     const { docStore, repoManager } = a.services
     const restore = vi.spyOn(a.services.itemRecoveryService, 'restoreMissing').mockResolvedValue(undefined)
-    const find = vi.spyOn(repoManager.repo, 'find')
+    const find = vi.spyOn(repoManager.docs, 'find')
 
     // Waiting out the lookup timeout would take longer than this test may
     expect(await docStore.findHandle(id, { knownToExist: true })).toBeUndefined()
@@ -150,7 +148,6 @@ describe('docs that are still loading', () => {
     await a.flushDocs([id])
     await a.restart()
     const { docStore, repoManager } = a.services
-    await repoManager.repo.removeFromCache(toDocumentIdFromItemId(id))
     const release = holdLoads(a)
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
     try {

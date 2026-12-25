@@ -50,8 +50,7 @@ export async function findCoveredHeads(
   encryptedHeads: CryptoResult,
 ): Promise<{ heads: string[]; docHeads: string[] } | null> {
   const heads = await decryptSnapshotHeads(keys, itemId, encryptedHeads, { skipWait: true })
-  const handle = await docStore.findHandle(itemId)
-  const doc = handle?.isReady() ? handle.doc() : undefined
+  const doc = (await docStore.findHandle(itemId))?.doc()
   return doc && Automerge.hasHeads(doc, heads) ? { heads, docHeads: Automerge.getHeads(doc) } : null
 }
 
