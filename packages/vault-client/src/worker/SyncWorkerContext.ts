@@ -30,7 +30,7 @@ import { buildRecoveryLayer, type RecoveryLayer } from './layers/recoveryLayer'
 import { DEFAULT_SYNC_DOMAIN, type LegacyHooks, type SyncDomain } from './domain'
 import { withSettingsDocPassthrough, type AccountSettings } from './AccountSettings'
 import { getVaultStorageNames } from '../shared/storageNames'
-import { AbortError, isAbortError, untilAborted, withTimeout } from '../utils/abort'
+import { AbortError, untilAborted, withTimeout } from '../utils/abort'
 import { SYNC_TIMEOUTS } from '../shared/syncConfig'
 import { DSK_KEY, openLocalStorage, type LocalStorage } from './localEncryption/openLocalStorage'
 import { LocalCipher, LocalDataUnreadableError, LocalKeyUnavailableError } from './localEncryption/LocalCipher'
@@ -386,7 +386,6 @@ export class SyncWorkerContext {
         }
       }
     } catch (error) {
-      if (isAbortError(error)) return
       log.error('Failed to read manual recovery entries during startup audit', error)
     }
     snapshotSchedule.queueRestored(flagged)
