@@ -56,7 +56,8 @@ interface HealingItem {
   nextAttemptAt: number
   /**
    * When the item next fetches the server's snapshot, which may hold what it needs. Undefined while
-   * a snapshot can't help (rows parked only for their keys or decryption).
+   * a snapshot can't help (rows parked only for their keys or decryption), until one of its rows
+   * decrypts and turns out to lack earlier changes, or won't apply.
    *
    * Kept apart from `nextAttemptAt`: a later row makes the item due at once, but the server's snapshot
    * rarely changes between rows, since the author uploads one only every 15 min to 1 h. So the parked
@@ -397,6 +398,12 @@ export class ItemReconciler {
 
     item.attempts += 1
     item.nextAttemptAt = Date.now() + gapHealDelay(item.attempts)
+    if ((isMissingDeps || applyFailed) && item.snapshotDueAt === undefined) {
+      // Rows parked only for their keys turn out to need more once they decrypt. The next poll fetches the
+      // snapshot, which may heal the item or show that it's deleted, before the user is told anything.
+      item.snapshotDueAt = 0
+      return
+    }
     // A row that won't apply (say, to a doc in storage that won't load) is kept like a missing dependency,
     // since nothing is reset without the user, and gets the same day before the user is told
     if ((isMissingDeps || applyFailed) && Date.now() - item.since >= SYNC_TIMEOUTS.missingChangesQuarantine) {

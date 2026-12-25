@@ -9,6 +9,8 @@ export interface IncomingChangesDeps {
   itemSyncState: Pick<ItemSyncState, 'getServerHeads' | 'setServerHeads' | 'isPending' | 'recordPulledChange'>
   /** Called for each item log changes were applied to, so the app sees a new document */
   onItemApplied: (itemId: ItemId) => void
+  /** Called once the items' tombstones are stored and indexed. A failure leaves them for the next `indexApplied`. */
+  onItemsDeleted: (itemIds: ItemId[]) => Promise<void>
   /** Whether an item is kept out of the index here, such as the account settings doc, which isn't an item */
   isUnindexed?: (itemId: ItemId) => boolean
 }
@@ -80,6 +82,7 @@ export class IncomingChanges {
       }
       if (deleted.length > 0) {
         await this.deps.indexManager.removeItemIds(deleted)
+        await this.deps.onItemsDeleted(deleted)
       }
     } catch (error) {
       for (const itemId of applied) {

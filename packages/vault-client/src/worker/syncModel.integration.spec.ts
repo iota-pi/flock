@@ -2,7 +2,9 @@ import * as fc from 'fast-check'
 import { FRESH_LOG_GAP_MS, SYNC_LOG_TTL_DAYS, type ItemId } from '@vault/shared'
 import { fence } from './__test__/crashFence'
 import { Device } from './__test__/syncLogHarness'
+import { SYNC_TIMEOUTS } from '../shared/syncConfig'
 import {
+  AdvanceClock,
   assertConverged,
   ChangeSetting,
   commandArbitrary,
@@ -28,6 +30,7 @@ import {
   ManifestSyncWithFastClock,
   ExpireLog,
   SetOnline,
+  SetQuota,
   ReplaceFromServer,
   ReplaceWithFailedFetch,
   ReceiveKeys,
@@ -263,6 +266,34 @@ describe('sync model', () => {
       new ReadDamagedRow(1, 0, 0, 0, 'unseen'),
       new Recover('overwrite', 0),
       new UploadSnapshots(1),
+      new Poll(1),
+    ])).resolves.toBeUndefined()
+  })
+
+  // Nothing cleared the entry once the item was deleted
+  it('clears the quarantine of an item another device deleted, from a manifest', { timeout: 60_000 }, async () => {
+    await expect(runScenario(2, [
+      new Create(0),
+      new UploadSnapshots(0),
+      new SetQuota('log', true),
+      new Delete(0, 0),
+      new Poll(1),
+      new ReplaceWithFailedFetch(1, 0, 'crash'),
+      new AdvanceClock(SYNC_TIMEOUTS.manifestSyncInterval),
+    ])).resolves.toBeUndefined()
+  })
+
+  // Its item was never fetched, so the device didn't learn of the delete and told the user after a day
+  it('fetches the item of a row that waited for its key and then lacks earlier changes', { timeout: 60_000 }, async () => {
+    await expect(runScenario(2, [
+      new Create(0),
+      new RotateKey(0),
+      new Poll(0),
+      new Delete(0, 0),
+      new ExpireLog(),
+      new ManifestSync(0),
+      new Poll(1),
+      new AdvanceClock(3 * DAY),
       new Poll(1),
     ])).resolves.toBeUndefined()
   })

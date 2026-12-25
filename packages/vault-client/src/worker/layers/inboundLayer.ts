@@ -70,6 +70,8 @@ export function buildInboundLayer(context: LayerContext, deps: InboundLayerDeps)
     indexManager,
     itemSyncState,
     onItemApplied: deps.onItemApplied,
+    // Nothing is left to recover, whatever was wrong with the item
+    onItemsDeleted: itemIds => recoveryManager.resolveQuarantines(itemIds, () => true),
     isUnindexed: itemId => accountSettings.isSettingsDoc(itemId) || isIndexDocument(itemId),
   })
 

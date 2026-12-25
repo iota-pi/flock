@@ -1344,23 +1344,6 @@ export async function quiesce(world: World, model: Model): Promise<void> {
   await syncRounds(world, model, trace)
 }
 
-/**
- * The items the device has quarantined, apart from any the server has as deleted. Two known bugs can leave
- * those in recovery until the user retries them. Nothing is lost, as deletes are terminal, and neither
- * needs any damage. Remove this exception once both are fixed.
- *
- * - Learning of another device's delete doesn't clear the item's quarantine:
- *   create(a), uploadSnapshots(a), setQuota(log, over), delete(a), poll(b), replaceWithFailedFetch(b, then
- *   crash), advanceClock(manifestSyncInterval)
- * - A parked row that waited for its key, and then turns out to miss earlier changes, never has its item
- *   fetched, so the device doesn't learn of the delete and quarantines the item after a day:
- *   create(a), rotateKey(a), poll(a), delete(a), expireLog(), manifestSync(a), poll(b), advanceClock(3 days),
- *   poll(b)
- */
-async function listQuarantined(world: World, device: Device): Promise<ItemId[]> {
-  return (await device.quarantined()).filter(itemId => !world.server.items.get(itemId)?.deleted)
-}
-
 /** Runs a user's action on every quarantined item, then lets the system settle if there were any */
 async function recoverAll(world: World, model: Model, trace: string[], act: typeof retryItem): Promise<void> {
   let hasActed = false
@@ -1380,7 +1363,7 @@ async function recoverAll(world: World, model: Model, trace: string[], act: type
  */
 async function settleQuarantines(world: World, model: Model, trace: string[]): Promise<void> {
   for (const device of world.devices) {
-    const undamaged = (await listQuarantined(world, device)).filter(itemId => !world.damagedItems.has(itemId))
+    const undamaged = (await device.quarantined()).filter(itemId => !world.damagedItems.has(itemId))
     expect(undamaged, `${device.name}: quarantined, though nothing of them was damaged`).toEqual([])
   }
   if (world.damagedItems.size === 0) return
@@ -1510,7 +1493,7 @@ export async function assertConverged(world: World, model: Model, observers: Dev
   for (const other of views.slice(1)) expectSameAs(reference, other)
 
   for (const device of world.devices) {
-    expect(await listQuarantined(world, device), `${device.name}: quarantined`).toEqual([])
+    expect(await device.quarantined(), `${device.name}: quarantined`).toEqual([])
     expect(device.owedSnapshots(), `${device.name}: snapshots still owed`).toEqual([])
   }
   for (const deviceView of views) {

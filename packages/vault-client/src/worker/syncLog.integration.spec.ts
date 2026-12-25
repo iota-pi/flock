@@ -93,6 +93,21 @@ describe('sync log', () => {
     expect(await b.tombstoneIds()).toContain(itemId)
   })
 
+  it('clears an item\'s quarantine once the log brings its delete, whatever its kind', async () => {
+    const a = await startDevice('device-a')
+    const b = await startDevice('device-b')
+    const itemId = await a.create('item-1')
+    await a.poll()
+    await b.poll()
+    await b.services.recoveryManager.quarantine(itemId, 'pushRefused', { code: 'pushRefused' })
+
+    await a.edit(itemId, { deleted: true })
+    await a.poll()
+    await b.poll()
+
+    expect(await b.quarantined()).toEqual([])
+  })
+
   it('keeps an item pulled from the log indexed across a crash after the pull', async () => {
     const a = await startDevice('device-a')
     const b = await startDevice('device-b')

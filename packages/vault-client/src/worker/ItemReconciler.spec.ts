@@ -169,6 +169,7 @@ describe('ItemReconciler', () => {
       indexManager: { addItemIds: vi.fn().mockResolvedValue(undefined), removeItemIds: vi.fn().mockResolvedValue(undefined) },
       itemSyncState: state,
       onItemApplied: vi.fn(),
+      onItemsDeleted: vi.fn().mockResolvedValue(undefined),
     })
     reconciler = createReconciler({ incoming: realIncoming, itemSyncState: state })
     await reconciler.park(entry(1), 'missingDeps')
@@ -270,6 +271,30 @@ describe('ItemReconciler', () => {
     expect(onWorkDue).toHaveBeenCalled()
     expect(incoming.apply).toHaveBeenCalledTimes(1)
     expect(await parked()).toEqual([])
+  })
+
+  it.each([
+    ['lacks earlier changes', () => incoming.apply.mockResolvedValue(false)],
+    ['won\'t apply', () => incoming.apply.mockRejectedValue(new Error('cannot load'))],
+  ])('fetches the snapshot before telling the user of a row that waited for its key and then %s', async (_, fail) => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    try {
+      keys.hasKey.mockReturnValue(false)
+      await reconciler.park(entry(1, '2'), 'missingKey')
+      vi.advanceTimersByTime(SYNC_TIMEOUTS.missingChangesQuarantine)
+      keys.hasKey.mockReturnValue(true)
+      fail()
+
+      await reconciler.runDue()
+      expect(fetchSnapshots).not.toHaveBeenCalled()
+      expect(recoveryManager.quarantine).not.toHaveBeenCalled()
+
+      await reconciler.runDue()
+      expect(fetchSnapshots).toHaveBeenCalledExactlyOnceWith([ITEM], undefined)
+      expect(recoveryManager.quarantine).toHaveBeenCalledExactlyOnceWith(ITEM, 'missingChanges', expect.anything())
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('keeps rows while dependencies are missing, and retries on backoff', async () => {
