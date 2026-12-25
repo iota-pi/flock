@@ -425,7 +425,8 @@ export class ItemSyncState {
    * merged, but not one from a build that doesn't say what it has merged, so the client has two rules:
    *
    * - **S1, log before snapshot:** this check lets a snapshot be built only when everything in it is
-   *   already in the log.
+   *   already in the log. `recordMerged` relies on it too: it counts a merged snapshot's changes as
+   *   logged, so a push never sends them.
    * - **S2, backstop at manifest sync:** a device holding changes newer than the server's snapshot
    *   uploads them if nobody else does. `ManifestSyncManager` runs the check, with the unconfirmed
    *   pulls kept here.
