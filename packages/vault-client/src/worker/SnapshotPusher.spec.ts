@@ -242,6 +242,35 @@ describe('SnapshotPusher', () => {
     expect(mockRecoveryManager.resolveQuarantines).toHaveBeenCalledWith(['item-1'], expect.any(Function))
   })
 
+  it('finishes clearing the stored items\' quarantines before the push ends', async () => {
+    let finishClearing = () => {}
+    mockRecoveryManager.resolveQuarantines.mockReturnValue(new Promise<void>(resolve => { finishClearing = resolve }))
+    let hasEnded = false
+
+    const pushing = push().then(() => { hasEnded = true })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(mockRecoveryManager.resolveQuarantines).toHaveBeenCalledTimes(1)
+    expect(hasEnded).toBe(false)
+
+    finishClearing()
+    await pushing
+    expect(hasEnded).toBe(true)
+  })
+
+  it('fails the push when clearing a quarantine fails, but keeps the snapshot recorded as stored', async () => {
+    const failure = new DOMException('The disk is full', 'QuotaExceededError')
+    mockRecoveryManager.resolveQuarantines.mockRejectedValue(failure)
+
+    for (let i = 0; i < MAX_CONSECUTIVE_SNAPSHOT_FAILURES; i += 1) {
+      await expect(push()).rejects.toBe(failure)
+    }
+
+    expectStored('item-1', 1, 2)
+    expect(mockOnSnapshotStored).toHaveBeenCalledWith(expect.objectContaining({ itemId: 'item-1' }))
+    expect(pusher['consecutiveFailures']['count']('item-1' as ItemId)).toBe(0)
+    expect(mockRecoveryManager.quarantine).not.toHaveBeenCalled()
+  })
+
   it('stores the docs before their snapshots are uploaded', async () => {
     await push()
 

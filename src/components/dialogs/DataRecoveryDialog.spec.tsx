@@ -30,7 +30,6 @@ describe('DataRecoveryDialog', () => {
       handleForceDeleteCorruptedItem: vi.fn(),
       handleRecreateItem: vi.fn(),
       handleReplaceFromServer: vi.fn(),
-      handleCompactItem: vi.fn(),
     })
 
     render(<DataRecoveryDialog open={true} onClose={onClose} />)
@@ -69,7 +68,6 @@ describe('DataRecoveryDialog', () => {
       handleForceDeleteCorruptedItem: vi.fn(),
       handleRecreateItem: vi.fn(),
       handleReplaceFromServer: vi.fn(),
-      handleCompactItem: vi.fn(),
     })
 
     const deleteItemsSpy = vi.spyOn(itemMutations, 'deleteItems').mockResolvedValue(['error-item-1' as ItemId])
@@ -116,7 +114,6 @@ describe('DataRecoveryDialog', () => {
       handleForceDeleteCorruptedItem: vi.fn(),
       handleRecreateItem,
       handleReplaceFromServer: vi.fn(),
-      handleCompactItem: handleRecreateItem,
     })
 
     render(<DataRecoveryDialog open={true} onClose={onClose} />)
@@ -149,7 +146,6 @@ describe('DataRecoveryDialog', () => {
       handleForceDeleteCorruptedItem: vi.fn(),
       handleRecreateItem: vi.fn(),
       handleReplaceFromServer: vi.fn(),
-      handleCompactItem: vi.fn(),
     })
 
     render(<DataRecoveryDialog open={true} onClose={onClose} />)
@@ -180,7 +176,6 @@ describe('DataRecoveryDialog', () => {
       handleForceDeleteCorruptedItem: vi.fn(),
       handleRecreateItem: vi.fn(),
       handleReplaceFromServer,
-      handleCompactItem: vi.fn(),
     })
 
     render(<DataRecoveryDialog open={true} onClose={onClose} />)
@@ -216,7 +211,6 @@ describe('DataRecoveryDialog', () => {
       handleForceDeleteCorruptedItem: vi.fn(),
       handleRecreateItem: vi.fn(),
       handleReplaceFromServer: vi.fn(),
-      handleCompactItem: vi.fn(),
     })
 
     render(<DataRecoveryDialog open={true} onClose={onClose} />)

@@ -253,6 +253,21 @@ describe('SnapshotPusher in a poll', () => {
     expect(snapshots.state.listDirty()).toContain('item-1')
   })
 
+  it("doesn't send a stored snapshot again when clearing its quarantine failed", async () => {
+    mockPutSnapshots.mockResolvedValue({ success: true, persisted: 1 })
+    const failure = new DOMException('The disk is full', 'QuotaExceededError')
+    vi.spyOn(context.recoveryManager, 'resolveQuarantines').mockRejectedValueOnce(failure)
+    snapshots.schedule.markItemDirty('item-1' as ItemId)
+    elapse()
+
+    await expect(snapshots.pusher.pushDue(new AbortController().signal)).rejects.toBe(failure)
+    expect(snapshots.state.dirtyCount).toBe(0)
+
+    elapse()
+    await poll(snapshots)
+    expect(mockPutSnapshots).toHaveBeenCalledTimes(1)
+  })
+
   it('does not run a poll to flush when nothing is dirty', async () => {
     const runPollNow = vi.fn().mockResolvedValue(undefined)
     const idle = createSnapshots(context as any, records.db, { runPollNow })
