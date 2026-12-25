@@ -426,6 +426,8 @@ Inside the worker, components call each other through plain callbacks that `Sync
 
 `SyncWorkerHealthMonitor` only notices that a ready worker crashed or hung. `transitionLifecycle` (`workerLifecycleState.ts`) decides what happens next, for failed starts too, and `WorkerLifecycleManager` carries it out.
 
+**One worker runs one session.** Every start, retry, restart and account switch creates a new worker and calls `initRepo` on it once, and closing terminates it. So nothing in the worker is reset for a next session, and a second `initRepo` rejects. The page reports the tab's visibility only once the session is ready, so a tab that starts hidden counts as visible until then.
+
 **Noticing.** The monitor calls the worker's `ping` every 15s, except while the tab is hidden, and treats 30s of silence as a timeout. `ping` doesn't wait for the session, so only a blocked worker fails to answer. Two timeouts in a row mean the worker is hung, unless it showed other activity or the system slept. A ping that rejects, as when the worker closes, isn't a timeout.
 
 **What each failure leads to:**

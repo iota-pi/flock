@@ -75,10 +75,6 @@ export interface SyncSessionConfig {
 export interface SyncWorkerContextConfig extends SyncSessionConfig {
   accountId: string
   clientEventHub: ClientEventHub
-  /** Whether the device is online when the session starts (default true) */
-  isOnline?: boolean
-  /** Whether this tab is visible when the session starts (default true) */
-  isVisible?: boolean
   /**
    * Called once another tab has taken over the account and this session has stopped (see "One active
    * tab" in docs/sync-design.md). The context has already emitted `displaced` to the app.
@@ -126,7 +122,7 @@ export class SyncWorkerContext {
   public readonly apiClient: SyncApiClient
   public readonly domain: SyncDomain
   /** Online and shutdown state, shared by every component of this session */
-  public readonly session: SyncSessionState
+  public readonly session = new SyncSessionState()
   /** Works out the sync status the app shows */
   public readonly statusManager: SyncStatusManager
   public readonly lifecycle = new ServiceLifecycleManager<{ clearLocalData?: boolean }>('SyncWorkerContext')
@@ -136,8 +132,6 @@ export class SyncWorkerContext {
   private _services: SyncWorkerServices | null = null
   private isStopped = false
   private hasLocalDataAtStart = false
-  /** Whether this tab is visible, which the foreground tracker starts from */
-  private isVisible: boolean
   /** Documents whose sealed records failed to decrypt this session (see AutomergeDocStore.isLocallyUnreadable) */
   private readonly unreadableDocuments = new Set<string>()
   /** The sealed database, whose `meta` store holds the wrapped device storage key */
@@ -151,8 +145,6 @@ export class SyncWorkerContext {
     const domain = config.domain ?? DEFAULT_SYNC_DOMAIN
     this.domain = { ...domain, codec: withSettingsDocPassthrough(domain.codec, config.accountId) }
     this.apiClient = config.apiClient
-    this.session = new SyncSessionState({ isOnline: config.isOnline })
-    this.isVisible = config.isVisible ?? true
     this.statusManager = new SyncStatusManager(config.clientEventHub, this.session)
   }
 
@@ -195,7 +187,8 @@ export class SyncWorkerContext {
 
     const activeTabLock = new ActiveTabLock(accountId, { onDisplaced: () => this.onDisplaced() })
     const foregroundTracker = new ForegroundTracker({
-      isVisible: this.isVisible,
+      // The page reports a hidden tab once the session is ready
+      isVisible: true,
       onActivity: () => signals.raise.activity(),
     })
     const syncProgress = new SyncProgressTracker({
@@ -633,7 +626,6 @@ export class SyncWorkerContext {
    * visible or got focus), so the session polls now if its last poll is stale.
    */
   setVisibility(visible: boolean, returned = false): void {
-    this.isVisible = visible
     if (!this._services) return
     this._services.foregroundTracker.setVisible(visible)
     if (returned) {

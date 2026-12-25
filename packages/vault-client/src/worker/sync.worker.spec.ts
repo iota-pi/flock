@@ -48,7 +48,6 @@ beforeEach(() => {
   spyOnExports(keyring, {
     Keyring: class {
       load = vi.fn().mockResolvedValue(undefined)
-      forgetVersionHistory = vi.fn()
     },
   })
   spyOnExports(docStoreModule, {
@@ -137,7 +136,7 @@ beforeEach(() => {
   })
 })
 
-describe('SyncWorker initRepo cleanup on re-init', () => {
+describe('SyncWorker session', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     mockIndexManagerListItemIds.mockResolvedValue([])
@@ -145,26 +144,53 @@ describe('SyncWorker initRepo cleanup on re-init', () => {
     mockContextShutdown.mockResolvedValue(undefined)
   })
 
-  it('shuts down previous context when initRepo is called a second time', async () => {
+  it.each([
+    { state: 'while the first session starts', isReady: false },
+    { state: 'once the first session is ready', isReady: true },
+  ])('refuses a second initRepo $state, leaving the first session running', async ({ isReady }) => {
     const worker = new SyncWorker(workerConfig)
+    const first = worker.initRepo('account-1', 'vault-key-1')
+    if (isReady) await first
 
-    // First init
-    await worker.initRepo('account-1', 'vault-key-1')
+    await expect(worker.initRepo('account-2', 'vault-key-2')).rejects.toThrow('only one session')
+
+    await first
+    expect(mockContextInitialize).toHaveBeenCalledTimes(1)
     expect(mockContextShutdown).not.toHaveBeenCalled()
-
-    // Second init (e.g. account switch)
-    await worker.initRepo('account-2', 'vault-key-2')
-    expect(mockContextShutdown).toHaveBeenCalledTimes(1)
+    await expect(worker.flushSync()).resolves.toBeUndefined()
   })
 
-  it('shuts down context and clears listeners on shutdown', async () => {
+  it('refuses initRepo after a shutdown', async () => {
+    const worker = new SyncWorker(workerConfig)
+    await worker.initRepo('account-1', 'vault-key-1')
+    await worker.shutdown()
+
+    await expect(worker.initRepo('account-1', 'vault-key-1')).rejects.toThrow('only one session')
+    expect(mockContextInitialize).toHaveBeenCalledTimes(1)
+  })
+
+  it('takes no more calls once another tab has taken over', async () => {
+    const worker = new SyncWorker(workerConfig)
+    await worker.initRepo('account-1', 'vault-key-1')
+    const refresh = worker.requestAuthTokenRefresh()
+
+    contextConfig(worker).onDisplaced?.()
+
+    await expect(refresh).resolves.toBeNull()
+    await expect(worker.flushSync()).rejects.toThrow('SyncWorker not initialized')
+    // The context has already stopped, so late index updates mustn't bind listeners again
+    contextConfig(worker).onIndexUpdated?.(['item-late' as ItemId])
+    expect((worker as any).subscriptions.has('item-late')).toBe(false)
+  })
+
+  it('shuts down the context and takes no more calls after a shutdown', async () => {
     const worker = new SyncWorker(workerConfig)
     await worker.initRepo('account-1', 'vault-key-1')
 
     await worker.shutdown()
 
     expect(mockContextShutdown).toHaveBeenCalledTimes(1)
-    expect(() => (worker as any).context).toThrow('SyncWorker not initialized')
+    await expect(worker.flushSync()).rejects.toThrow('SyncWorker not initialized')
   })
 
   it('delegates initialize to SyncWorkerContext.initialize', async () => {
@@ -175,10 +201,14 @@ describe('SyncWorker initRepo cleanup on re-init', () => {
 
 })
 
+/** The settings the worker gave its context, whose callbacks tests call as the context would */
+function contextConfig(worker: SyncWorker): SyncWorkerContextConfig {
+  return ((worker as any)._context as { config: SyncWorkerContextConfig }).config
+}
+
 /** Replaces an item's handle, as the context's doc store does */
 function replaceHandle(worker: SyncWorker, itemId: string, handle: unknown): void {
-  const config = ((worker as any)._context as { config: SyncWorkerContextConfig }).config
-  config.onDocHandleReplaced?.(itemId as ItemId, handle as DocHandle<RepoDoc>)
+  contextConfig(worker).onDocHandleReplaced?.(itemId as ItemId, handle as DocHandle<RepoDoc>)
 }
 
 describe('SyncWorker handle replacement / change listener rebinding', () => {
@@ -304,11 +334,6 @@ describe('SyncWorker handle replacement / change listener rebinding', () => {
     const worker = new SyncWorker(workerConfig)
     const clientEvents: any[] = []
     ;(worker as any).clientEventHub.subscribe((evt: any) => clientEvents.push(evt))
-    const originalInitState = (worker as any).initWorkerState.bind(worker)
-    ;(worker as any).initWorkerState = () => {
-      originalInitState()
-      ;(worker as any).clientEventHub.subscribe((evt: any) => clientEvents.push(evt))
-    }
     await worker.initRepo('account-1', 'vault-key-1')
 
     expect(clientEvents).toContainEqual({ type: 'indexUpdated', itemIds: ['item-1'] })
@@ -422,6 +447,39 @@ describe('SyncWorker shutdown during initialization', () => {
     await expect(initPromise).rejects.toThrow('shut down during initialization')
     await shutdownPromise
     expect(mockIndexManagerListItemIds).not.toHaveBeenCalled()
+  })
+
+  it('creates no context when shut down before there is one', async () => {
+    const wasm = createDeferred<void>()
+    vi.mocked(Automerge.initializeWasm).mockImplementationOnce(() => wasm.promise)
+    const worker = new SyncWorker(workerConfig)
+    const initPromise = worker.initRepo('account-1', 'vault-key-1')
+    await vi.waitFor(() => expect(Automerge.initializeWasm).toHaveBeenCalled())
+
+    await worker.shutdown()
+    wasm.resolve()
+
+    await expect(initPromise).rejects.toThrow('shut down during initialization')
+    expect(mockContextInitialize).not.toHaveBeenCalled()
+  })
+
+  it.each(['initializes', 'lists its items'])('stops initRepo when another tab takes over while the context %s', async step => {
+    const held = createDeferred<any>()
+    const heldStep = step === 'initializes' ? mockContextInitialize : mockIndexManagerListItemIds
+    mockContextInitialize.mockResolvedValue(undefined)
+    heldStep.mockImplementationOnce(() => held.promise)
+    const worker = new SyncWorker(workerConfig)
+    const initPromise = worker.initRepo('account-1', 'vault-key-1')
+    const queued = worker.flushSync()
+    queued.catch(() => {})
+    await vi.waitFor(() => expect(heldStep).toHaveBeenCalled())
+
+    contextConfig(worker).onDisplaced?.()
+    held.resolve(['item-1'])
+
+    await expect(initPromise).rejects.toThrow('shut down during initialization')
+    await expect(queued).rejects.toThrow('SyncWorker not initialized')
+    expect((worker as any).subscriptions.has('item-1')).toBe(false)
   })
 
   it("doesn't leave an unhandled rejection when initRepo fails with nothing waiting", async () => {
@@ -597,32 +655,6 @@ describe('SyncWorker readiness and queueing before initialization', () => {
     await expect(worker.mutateItem('item-1' as any, {})).rejects.toThrow(
       'SyncWorker not initialized. Call initRepo first.'
     )
-  })
-
-  it('queues API calls during second initRepo (account switch) until new context is ready', async () => {
-    const worker = new SyncWorker(workerConfig)
-    await worker.initRepo('account-1', 'vault-key-1')
-
-    // Second init begins with delayed initialization
-    const secondInitDeferred = createDeferred<void>()
-    mockContextInitialize.mockImplementation(() => secondInitDeferred.promise)
-
-    const secondInitPromise = worker.initRepo('account-2', 'vault-key-2')
-
-    let mutateDone = false
-    const mutatePromise = worker.mutateItem('item-switch' as any, { name: 'Switch' }).then(() => {
-      mutateDone = true
-    })
-
-    await new Promise(resolve => setTimeout(resolve, 5))
-    expect(mutateDone).toBe(false)
-
-    secondInitDeferred.resolve()
-    await secondInitPromise
-    await mutatePromise
-
-    expect(mutateDone).toBe(true)
-    expect(mockItemOperationsMutateItem).toHaveBeenCalledWith('item-switch', { name: 'Switch' })
   })
 
   describe('Auth token refresh and progress events without Comlink proxies', () => {
