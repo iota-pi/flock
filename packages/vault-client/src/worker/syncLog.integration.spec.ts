@@ -934,6 +934,28 @@ describe('sync log', () => {
       expect(server.items.has(itemId)).toBe(true)
     })
 
+    // As while a release that raises the minimum protocol version is deployed under a running client
+    it.each(['pollLog', 'putSnapshots'] as const)('keeps its changes while the server says it\'s outdated for %s, and syncs them once updated', async procedure => {
+      const a = await startDevice('device-a')
+      const itemId = await a.create('item-1', { title: 'first' })
+      const letThrough = answerWith(procedure, () => new Response(
+        JSON.stringify({ error: { message: 'CLIENT_OUTDATED', code: -32012, data: { code: 'PRECONDITION_FAILED', httpStatus: 412 } } }),
+        { status: 412, headers: { 'content-type': 'application/json' } },
+      ))
+
+      for (let i = 0; i < MORE_POLLS_THAN_QUARANTINE_AN_ITEM; i += 1) {
+        a.services.snapshotSchedule.requestNow()
+        expect(await a.poll()).toBe('failure')
+      }
+      expect(await a.quarantined()).toEqual([])
+
+      letThrough()
+      await a.restart()
+      await a.sync()
+      expect(await a.pending()).toEqual([])
+      expect(server.items.has(itemId)).toBe(true)
+    })
+
     it('reports a rejected session on a 401 for snapshot uploads, quarantining nothing', async () => {
       const a = await startDevice('device-a')
       await a.create('item-1', { title: 'first' })

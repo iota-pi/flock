@@ -70,7 +70,7 @@ Read [docs/sync-design.md](docs/sync-design.md) before changing or reviewing any
 
 ## Intentional designs (don't "fix" or flag these)
 
-- The server refuses a live snapshot built on an older server version than the one it has (`baseVersion`), and the client then merges the newer one and uploads again. A conflict isn't a failure. Clients that don't send `baseVersion` still overwrite whatever is there (last write wins), and deletes are never checked. Hydration is a CRDT merge, so stale snapshots never harm a local doc.
+- The server refuses a live snapshot built on an older server version than the one it has (`baseVersion`), and the client then merges the newer one and uploads again. A conflict isn't a failure. Every live snapshot must have a `baseVersion`, and deletes are never checked. Hydration is a CRDT merge, so stale snapshots never harm a local doc.
 - Pull queries are strictly `seq > after` with no lookback window. A lookback previously caused infinite re-downloads.
 - Password change invalidates all other sessions.
 - A deleted item the server has uploads a payload-less tombstone snapshot, as does an oversized deleted item. Manifest sync doesn't push a locally tombstoned item that the manifest lacks.

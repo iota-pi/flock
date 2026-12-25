@@ -26,8 +26,10 @@ import { CLIENT_OUTDATED_MESSAGE, CURRENT_SALT_VERSION, getDefaultKdf, PROTOCOL_
  * - At 6, `items.fetchSnapshotsByIds` requires `maxResponseChars` and always answers with
  *   `deferred`, and no tab of a build with leader election (all of which send 5) is left to need
  *   the `takeover` message.
+ * - At 7, `items.putSnapshots` requires a `baseVersion` on every live snapshot, so no build can replace
+ *   a newer snapshot it hasn't merged, and no longer answers with `success`, `persisted` and `total`.
  */
-export const MIN_PROTOCOL_VERSION = 6
+export const MIN_PROTOCOL_VERSION = 7
 
 /** Lets a local server answer unknown accounts like real ones without any setup */
 const DEV_UNKNOWN_ACCOUNT_SECRET = 'flock-local-unknown-account-secret'

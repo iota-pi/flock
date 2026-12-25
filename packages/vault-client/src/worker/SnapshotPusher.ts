@@ -393,7 +393,6 @@ export class SnapshotPusher {
       const versions = new Map(response.results.map(r => [r.itemId, r.version]))
       stored = batch.filter(item => versions.has(item.snapshot.itemId))
       if (stored.length > 0) this.recordStoredSnapshots(stored, versions)
-      // Older servers don't send it
       conflicts = response.conflicts ?? []
       const refused = new Set(conflicts.map(conflict => conflict.itemId))
       rejected = batch.filter(({ snapshot: { itemId } }) => !versions.has(itemId) && !refused.has(itemId))

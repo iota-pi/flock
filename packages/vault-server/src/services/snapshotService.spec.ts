@@ -43,9 +43,6 @@ describe('snapshotService.persistSnapshots', () => {
     const result = await persistSnapshots(vault, input, ROOM)
 
     expect(result).toEqual({
-      success: true,
-      persisted: 2,
-      total: 2,
       results: [
         { itemId: 'item-1', version: 1 },
         { itemId: 'item-2', version: 1 },
@@ -124,9 +121,6 @@ describe('snapshotService.persistSnapshots', () => {
     const result = await persistSnapshots(vault, input, ROOM)
 
     expect(result).toEqual({
-      success: false,
-      persisted: 1,
-      total: 2,
       results: [
         { itemId: 'item-1', version: 1 },
       ],
@@ -159,9 +153,6 @@ describe('snapshotService.persistSnapshots', () => {
     const result = await persistSnapshots(vault, input, ROOM)
 
     expect(result).toEqual({
-      success: false,
-      persisted: 0,
-      total: 1,
       results: [],
     })
 
@@ -180,9 +171,6 @@ describe('snapshotService.persistSnapshots', () => {
     const result = await persistSnapshots(vault, input, ROOM)
 
     expect(result).toEqual({
-      success: true,
-      persisted: 0,
-      total: 0,
       results: [],
     })
 
@@ -332,7 +320,7 @@ describe('snapshotService.persistSnapshots storage quota', () => {
       snapshots: [{ itemId: 'item-1' as ItemId, deleted: true, snapshot, heads: snapshot }],
     }, full)
 
-    expect(result).toEqual({ success: true, persisted: 1, total: 1, results: [{ itemId: 'item-1', version: 3 }] })
+    expect(result).toEqual({ results: [{ itemId: 'item-1', version: 3 }] })
     expect(vault.set).toHaveBeenCalledWith(
       { account: 'acct-1', item: 'item-1', metadata: { iv: '', deleted: true } },
       { baseVersion: undefined },
@@ -373,6 +361,6 @@ describe('snapshotService.persistSnapshots storage quota', () => {
       snapshots: [{ itemId: 'item-1' as ItemId, deleted: true }],
     }, full)
 
-    expect(result.success).toBe(true)
+    expect(result.results).toEqual([{ itemId: 'item-1', version: 1 }])
   })
 })

@@ -1,6 +1,6 @@
 # Signed Writes
 
-**Status:** decided against (2026-11-11). Nothing here is built. The full design, with the signing format, enforcement table, rollout and test plan, is in git history: `git show f6bb4115:docs/signed-writes.md`. Its version numbers are out of date, because data level 4 and protocol 6 have since been used for other things.
+**Status:** decided against (2026-11-11). Nothing here is built. The full design, with the signing format, enforcement table, rollout and test plan, is in git history: `git show f6bb4115:docs/signed-writes.md`. Its version numbers are out of date, because data level 4 and protocols 6 and 7 have since been used for other things.
 
 ## The problem
 

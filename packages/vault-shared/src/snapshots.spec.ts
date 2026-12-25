@@ -4,6 +4,7 @@ import { PollLogSchema } from './api'
 describe('VaultSnapshotSchema', () => {
   const base = {
     itemId: 'item-1',
+    baseVersion: 0,
   }
   const cipher = { cipher: 'abc', iv: '123', kver: '1' }
 
@@ -12,12 +13,17 @@ describe('VaultSnapshotSchema', () => {
   })
 
   it('accepts a deleted tombstone without a payload', () => {
-    expect(VaultSnapshotSchema.safeParse({ ...base, deleted: true }).success).toBe(true)
+    expect(VaultSnapshotSchema.safeParse({ itemId: 'item-1', deleted: true }).success).toBe(true)
   })
 
   it('accepts a snapshot without the fields the server ignores', () => {
-    const parsed = VaultSnapshotSchema.parse({ itemId: 'item-1', snapshot: cipher, version: 4 })
-    expect(parsed).toEqual({ itemId: 'item-1', snapshot: cipher })
+    const parsed = VaultSnapshotSchema.parse({ ...base, snapshot: cipher, version: 4 })
+    expect(parsed).toEqual({ ...base, snapshot: cipher })
+  })
+
+  it('rejects a snapshot without a base version unless it is deleted', () => {
+    expect(VaultSnapshotSchema.safeParse({ itemId: 'item-1', snapshot: cipher }).success).toBe(false)
+    expect(VaultSnapshotSchema.safeParse({ itemId: 'item-1', snapshot: cipher, deleted: true }).success).toBe(true)
   })
 
   it('rejects a payload-less snapshot that is not deleted', () => {

@@ -6,11 +6,7 @@ import { QuotaExceededError } from '../errors'
 export type PutSnapshotInput = z.infer<typeof PutSnapshotBatchSchema>
 
 export interface PersistSnapshotsResult {
-  /** Whether no write failed. A conflict isn't a failure, so only `results` says what was stored. */
-  success: boolean
-  /** How many of the `total` snapshots were stored, which is how many `results` there are */
-  persisted: number
-  total: number
+  /** The snapshots that were stored. One in neither this nor `conflicts` failed. */
   results: Array<{ itemId: ItemId; version: number }>
   /**
    * The snapshots refused because the item has a newer version than their `baseVersion`, with what is
@@ -97,12 +93,8 @@ export async function persistSnapshots(
     // Not in the same transaction as the writes: if this fails, usage drifts low until a recount
     await vault.addStorageUsage({ account: input.account, bytes: storageDelta })
   }
-  const persisted = persistedResults.length
 
   return {
-    success: completed.length === input.snapshots.length,
-    persisted,
-    total: input.snapshots.length,
     results: persistedResults.map(({ itemId, version }) => ({ itemId, version })),
     ...(conflicts.length > 0 ? { conflicts } : {}),
   }

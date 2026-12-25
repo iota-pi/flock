@@ -121,7 +121,7 @@ describe('SyncApiClient', () => {
         if (tokensSent.length === 1) {
           throw { data: { httpStatus: 401 }, message: 'UNAUTHORIZED' }
         }
-        return { success: true, persisted: 1 }
+        return { results: [{ itemId: 'item-1', version: 1 }] }
       })
 
       const result = await client.putSnapshots({
@@ -129,7 +129,7 @@ describe('SyncApiClient', () => {
         snapshots: [{ itemId: 'item-1' } as any],
       })
 
-      expect(result).toEqual({ success: true, persisted: 1 })
+      expect(result).toEqual({ results: [{ itemId: 'item-1', version: 1 }] })
       expect(tokensSent).toEqual(['stale-token', 'new-token'])
       expect(refreshAuthToken).toHaveBeenCalledTimes(1)
     })
@@ -144,14 +144,14 @@ describe('SyncApiClient', () => {
 
       mockPutSnapshots
         .mockRejectedValueOnce({ status: 401 })
-        .mockResolvedValueOnce({ success: true, persisted: 2 })
+        .mockResolvedValueOnce({ results: [{ itemId: 'item-1', version: 2 }] })
 
       const result = await client.putSnapshots({
         account: 'test-account',
         snapshots: [{ itemId: 'item-1' } as any],
       })
 
-      expect(result).toEqual({ success: true, persisted: 2 })
+      expect(result).toEqual({ results: [{ itemId: 'item-1', version: 2 }] })
       expect(mockPutSnapshots).toHaveBeenCalledTimes(2)
     })
 
@@ -279,7 +279,7 @@ describe('SyncApiClient', () => {
     })
 
     it('passes through putSnapshots with its options', async () => {
-      mockPutSnapshots.mockResolvedValue({ success: true, persisted: 0 })
+      mockPutSnapshots.mockResolvedValue({ results: [{ itemId: 'item-1', version: 0 }] })
       const client = new SyncApiClient()
       const signal = new AbortController().signal
 

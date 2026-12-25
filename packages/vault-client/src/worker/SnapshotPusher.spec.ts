@@ -85,8 +85,6 @@ describe('SnapshotPusher', () => {
 
     mockApiClient = {
       putSnapshots: vi.fn().mockResolvedValue({
-        success: true,
-        persisted: 1,
         results: [{ itemId: 'item-1', version: 2 }],
       }),
     }
@@ -186,7 +184,7 @@ describe('SnapshotPusher', () => {
 
   describe('a snapshot the server refuses for a newer one', () => {
     const conflict = { itemId: 'item-1' as ItemId, version: 5 }
-    const refusal = { success: true, persisted: 0, total: 1, results: [], conflicts: [conflict] }
+    const refusal = { results: [], conflicts: [conflict] }
 
     it('stays dirty for the next poll, counting no failure, while it\'s unsettled', async () => {
       mockApiClient.putSnapshots.mockResolvedValue(refusal)
@@ -447,8 +445,6 @@ describe('SnapshotPusher', () => {
         }
       })
       mockApiClient.putSnapshots.mockResolvedValue({
-        success: true,
-        persisted: 2,
         results: [{ itemId: 'item-1', version: 3 }, { itemId: 'item-2', version: 4 }],
       })
 
@@ -494,7 +490,7 @@ describe('SnapshotPusher', () => {
 
 
   it('leaves items the server did not store to the next poll', async () => {
-    mockApiClient.putSnapshots.mockResolvedValue({ success: false, persisted: 0, results: [] })
+    mockApiClient.putSnapshots.mockResolvedValue({ results: [] })
 
     await push()
 
@@ -606,7 +602,7 @@ describe('SnapshotPusher', () => {
       heads: ['h'],
     }))
     mockApiClient.putSnapshots
-      .mockResolvedValueOnce({ success: true, persisted: 1, results: [{ itemId: 'item-1', version: 2 }] })
+      .mockResolvedValueOnce({ results: [{ itemId: 'item-1', version: 2 }] })
       .mockRejectedValueOnce(quotaError())
 
     await push()
@@ -641,8 +637,6 @@ describe('SnapshotPusher', () => {
       })
       mockTracker.listDirty.mockReturnValue(['item-1' as ItemId, 'item-2' as ItemId])
       mockApiClient.putSnapshots.mockResolvedValue({
-        success: true,
-        persisted: 1,
         results: [{ itemId: 'item-2', version: 2 }],
       })
 
@@ -731,16 +725,14 @@ describe('SnapshotPusher', () => {
 
     /**
      * The server always lists the stored items in `results`. A mocked response that leaves them out stores
-     * the whole batch when it persisted every item and nothing otherwise.
+     * the whole batch.
      */
     async function withSnapshotResults(input: any, response: any) {
       const resolved = await response
       if (!resolved || resolved.results) {
         return resolved
       }
-      const results = resolved.persisted === input.snapshots.length
-        ? input.snapshots.map((s: any) => ({ itemId: s.itemId, version: 1 }))
-        : []
+      const results = input.snapshots.map((s: any) => ({ itemId: s.itemId, version: 1 }))
       return { ...resolved, results }
     }
 
@@ -822,10 +814,7 @@ describe('SnapshotPusher', () => {
 
     describe('retries', () => {
       it('successfully pushes snapshots', async () => {
-        mockPutSnapshots.mockResolvedValue({
-          success: true,
-          persisted: 1,
-        })
+        mockPutSnapshots.mockResolvedValue({})
 
         tracker.markItemDirty('item-1' as ItemId)
         await uploadNow()
@@ -835,7 +824,7 @@ describe('SnapshotPusher', () => {
       })
 
       it('uploads once the debounce has passed, at the next poll', async () => {
-        mockPutSnapshots.mockResolvedValue({ success: true, persisted: 1 })
+        mockPutSnapshots.mockResolvedValue({})
         vi.setSystemTime(1000)
         tracker.markItemDirty('item-1' as ItemId)
 
@@ -848,11 +837,7 @@ describe('SnapshotPusher', () => {
       })
 
       it('clears the dirty flag and records the version on a successful push', async () => {
-        mockPutSnapshots.mockResolvedValue({
-          success: true,
-          persisted: 1,
-          total: 1,
-        })
+        mockPutSnapshots.mockResolvedValue({})
 
         tracker.markItemDirty('item-1' as ItemId)
         await uploadNow()
@@ -875,10 +860,7 @@ describe('SnapshotPusher', () => {
 
         // When the handle is ready at the next poll
         mockHandle.isReady.mockReturnValue(true)
-        mockPutSnapshots.mockResolvedValue({
-          success: true,
-          persisted: 1,
-        })
+        mockPutSnapshots.mockResolvedValue({})
 
         await push()
 
@@ -888,10 +870,7 @@ describe('SnapshotPusher', () => {
       })
 
       it('retries at the next poll when some items succeed but another is not ready', async () => {
-        mockPutSnapshots.mockResolvedValue({
-          success: true,
-          persisted: 1,
-        })
+        mockPutSnapshots.mockResolvedValue({})
 
         // item-1 is ready, item-2 is not ready
         mockRepo.find.mockImplementation((url: string) => {
@@ -928,11 +907,9 @@ describe('SnapshotPusher', () => {
         expect(tracker.isDue()).toBe(true)
       })
 
-      it('retains dirty items for the next poll when putSnapshots returns persisted: 0 even if success is true', async () => {
+      it('keeps items the server didn\'t store dirty for the next poll', async () => {
         mockPutSnapshots.mockResolvedValue({
-          success: true,
-          persisted: 0,
-          total: 1,
+          results: [],
         })
 
         tracker.markItemDirty('item-1' as ItemId)
@@ -940,31 +917,11 @@ describe('SnapshotPusher', () => {
 
         expect(mockPutSnapshots).toHaveBeenCalledTimes(1)
         expect(state.listDirty()).toContain('item-1' as ItemId)
-        expect(tracker.isDue()).toBe(true)
-      })
-
-      it('retains dirty items for the next poll when putSnapshots returns persisted less than batch length', async () => {
-        mockPutSnapshots.mockResolvedValue({
-          success: false,
-          persisted: 1,
-          total: 2,
-        })
-
-        tracker.markItemDirty('item-1' as ItemId)
-        tracker.markItemDirty('item-2' as ItemId)
-        await uploadNow()
-
-        expect(mockPutSnapshots).toHaveBeenCalledTimes(1)
-        expect(state.listDirty()).toContain('item-1' as ItemId)
-        expect(state.listDirty()).toContain('item-2' as ItemId)
         expect(tracker.isDue()).toBe(true)
       })
 
       it('records the items a partly stored batch did persist, and retries only the rest', async () => {
         mockPutSnapshots.mockResolvedValue({
-          success: false,
-          persisted: 1,
-          total: 2,
           results: [{ itemId: 'item-1', version: 7 }],
         })
 
@@ -981,9 +938,6 @@ describe('SnapshotPusher', () => {
 
       it('quarantines an item the server keeps leaving out of its results', async () => {
         mockPutSnapshots.mockResolvedValue({
-          success: false,
-          persisted: 0,
-          total: 1,
           results: [],
         })
 
@@ -1013,7 +967,7 @@ describe('SnapshotPusher', () => {
         expect(tracker.nextDueAt).toBe(1000 + SYNC_TIMEOUTS.outboundQuotaRetry)
 
         vi.setSystemTime(1000 + SYNC_TIMEOUTS.outboundQuotaRetry)
-        mockPutSnapshots.mockResolvedValue({ success: true, persisted: 2 })
+        mockPutSnapshots.mockResolvedValue({})
         await push()
 
         expect(mockPutSnapshots).toHaveBeenCalledTimes(2)
@@ -1025,7 +979,7 @@ describe('SnapshotPusher', () => {
         tracker.markItemDirty('item-1' as ItemId)
         await uploadNow()
 
-        mockPutSnapshots.mockResolvedValue({ success: true, persisted: 1 })
+        mockPutSnapshots.mockResolvedValue({})
         await uploadNow()
 
         expect(mockPutSnapshots).toHaveBeenCalledTimes(2)
@@ -1035,10 +989,7 @@ describe('SnapshotPusher', () => {
 
     describe('Adaptive Size Batching', () => {
       it('splits batches when the count reaches 25', async () => {
-        mockPutSnapshots.mockImplementation(async (input: any) => ({
-          success: true,
-          persisted: input.snapshots.length,
-        }))
+        mockPutSnapshots.mockResolvedValue({})
 
         // Mark 30 documents dirty
         for (let i = 1; i <= 30; i += 1) {
@@ -1056,10 +1007,7 @@ describe('SnapshotPusher', () => {
       it('splits batches when total estimated payload bytes exceed maxPayloadBytes', async () => {
         createPusher({ maxPayloadBytes: 200 })
 
-        mockPutSnapshots.mockResolvedValue({
-          success: true,
-          persisted: 1,
-        })
+        mockPutSnapshots.mockResolvedValue({})
 
         tracker.markItemDirty('item-1' as ItemId)
         tracker.markItemDirty('item-2' as ItemId)
@@ -1075,10 +1023,7 @@ describe('SnapshotPusher', () => {
       it('skips a single snapshot if it is too large to sync', async () => {
         createPusher({ maxPayloadBytes: 10 })
 
-        mockPutSnapshots.mockResolvedValue({
-          success: true,
-          persisted: 1,
-        })
+        mockPutSnapshots.mockResolvedValue({})
 
         tracker.markItemDirty('item-1' as ItemId)
         await uploadNow()
@@ -1106,10 +1051,7 @@ describe('SnapshotPusher', () => {
         tracker.markItemDirty('item-1' as ItemId)
 
         // Complete the in-flight upload
-        resolveUpload!({
-          success: true,
-          persisted: 1,
-        })
+        resolveUpload!({})
         await run
 
         // item-1 should still be dirty because it was modified after batch preparation
@@ -1119,10 +1061,7 @@ describe('SnapshotPusher', () => {
       })
 
       it('clears dirty status if item was not modified during in flight upload', async () => {
-        mockPutSnapshots.mockResolvedValue({
-          success: true,
-          persisted: 1,
-        })
+        mockPutSnapshots.mockResolvedValue({})
 
         tracker.markItemDirty('item-1' as ItemId)
         await uploadNow()
@@ -1132,10 +1071,7 @@ describe('SnapshotPusher', () => {
       })
 
       it('clears dirty status when item is re-dirtied after push begins but before its snapshot is built', async () => {
-        mockPutSnapshots.mockResolvedValue({
-          success: true,
-          persisted: 2,
-        })
+        mockPutSnapshots.mockResolvedValue({})
 
         tracker.markItemDirty('item-1' as ItemId)
         tracker.markItemDirty('item-2' as ItemId)
@@ -1260,10 +1196,7 @@ describe('SnapshotPusher', () => {
 
       it('clears manual recovery entry when snapshot upload subsequently succeeds', async () => {
         mockReadManualRecoveryCount.mockResolvedValueOnce(1)
-        mockPutSnapshots.mockResolvedValue({
-          success: true,
-          persisted: 1,
-        })
+        mockPutSnapshots.mockResolvedValue({})
 
         tracker.markItemDirty('item-1' as ItemId)
         await uploadNow()
@@ -1278,7 +1211,7 @@ describe('SnapshotPusher', () => {
       })
 
       it('announces nothing when a stored item was not quarantined', async () => {
-        mockPutSnapshots.mockResolvedValue({ success: true, persisted: 1 })
+        mockPutSnapshots.mockResolvedValue({})
 
         tracker.markItemDirty('item-1' as ItemId)
         await uploadNow()
@@ -1340,10 +1273,7 @@ describe('SnapshotPusher', () => {
 
       it('does not treat batch as failed or retry when an oversized item is skipped alongside normal items', async () => {
         const { encryptBytes } = vault
-        mockPutSnapshots.mockResolvedValue({
-          success: true,
-          persisted: 1,
-        })
+        mockPutSnapshots.mockResolvedValue({})
 
         // item-1 oversized (> 200 bytes), item-2 normal (< 200 bytes)
         vi.mocked(encryptBytes)
@@ -1374,10 +1304,7 @@ describe('SnapshotPusher', () => {
 
       it('allows previously oversized item to sync once compacted below maxPayloadBytes', async () => {
         const { encryptBytes } = vault
-        mockPutSnapshots.mockResolvedValue({
-          success: true,
-          persisted: 1,
-        })
+        mockPutSnapshots.mockResolvedValue({})
 
         createPusher({ maxPayloadBytes: 200 })
 
@@ -1444,7 +1371,7 @@ describe('SnapshotPusher', () => {
       it('uploads the item at the next poll if it has stopped failing', async () => {
         mockHandle.doc.mockReturnValue(undefined)
         mockUpsertManualRecoveryEntry.mockRejectedValueOnce(new Error('store failed'))
-        mockPutSnapshots.mockResolvedValue({ success: true, persisted: 1 })
+        mockPutSnapshots.mockResolvedValue({})
         tracker.markItemDirty(itemId)
         for (let i = 0; i < 5; i += 1) await uploadNow()
 
@@ -1472,7 +1399,7 @@ describe('SnapshotPusher', () => {
       })
 
       it('still uploads the other items', async () => {
-        mockPutSnapshots.mockResolvedValue({ success: true, persisted: 1 })
+        mockPutSnapshots.mockResolvedValue({})
         vault.encryptBytes.mockResolvedValueOnce({ iv: 'mock-iv', cipher: OVERSIZED_CIPHER, kver: '1' })
         createPusher({ maxPayloadBytes: 1000 })
         mockUpsertManualRecoveryEntry.mockRejectedValueOnce(new Error('store failed'))
@@ -1525,7 +1452,7 @@ describe('SnapshotPusher', () => {
         const tokensSent: string[] = []
         mockPutSnapshots.mockImplementation(async () => {
           tokensSent.push(getApiAuthToken())
-          return { success: true, persisted: 1 }
+          return { }
         })
 
         tracker.markItemDirty('item-1' as ItemId)
@@ -1569,10 +1496,7 @@ describe('SnapshotPusher', () => {
         await vi.advanceTimersByTimeAsync(1000)
         expect(records.get('item-1')).toEqual({ itemId: 'item-1', dirty: true })
 
-        mockPutSnapshots.mockResolvedValue({
-          success: true,
-          persisted: 1,
-        })
+        mockPutSnapshots.mockResolvedValue({})
 
         // The poll after the debounce runs
         vi.setSystemTime(1000 + SYNC_TIMEOUTS.snapshotDebounce)
@@ -1604,10 +1528,7 @@ describe('SnapshotPusher', () => {
         tracker.markItemDirty('item-1' as ItemId)
 
         // Upload completes for the snapshot built before the edit
-        resolveUpload!({
-          success: true,
-          persisted: 1,
-        })
+        resolveUpload!({})
         await run
         await vi.advanceTimersByTimeAsync(1000)
 
@@ -1627,10 +1548,7 @@ describe('SnapshotPusher', () => {
           return { iv: 'mock-iv', cipher: 'mock-cipher', kver: '1' }
         })
 
-        mockPutSnapshots.mockResolvedValueOnce({
-          success: true,
-          persisted: 1,
-        })
+        mockPutSnapshots.mockResolvedValueOnce({})
 
         // The poll after the debounce runs
         vi.setSystemTime(1000 + SYNC_TIMEOUTS.snapshotDebounce)

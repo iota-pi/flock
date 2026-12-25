@@ -76,11 +76,13 @@ function base64(text: string): string {
   return btoa(text)
 }
 
+/** A live snapshot the server stores whatever it has, unless `overrides` gives a base version */
 function snapshot(itemId: ItemId, content: string, overrides: Partial<VaultSnapshotInput> = {}): VaultSnapshotInput {
   return {
     itemId,
     snapshot: { iv: 'snapshot-iv', cipher: base64(content), kver: '2', format: 2 },
     heads: { iv: 'heads-iv', cipher: base64(`heads of ${content.slice(0, 20)}`), kver: '2', format: 2 },
+    baseVersion: Number.MAX_SAFE_INTEGER,
     ...overrides,
   }
 }
@@ -289,7 +291,7 @@ describe.each([
       const first = await put(snapshot(itemId, 'one'))
       const second = await put(snapshot(itemId, 'two'))
 
-      expect(first).toEqual({ success: true, persisted: 1, total: 1, results: [{ itemId, version: 1 }] })
+      expect(first).toEqual({ results: [{ itemId, version: 1 }] })
       expect(second.results).toEqual([{ itemId, version: 2 }])
       expect(await fetchOne(itemId)).toEqual([{
         item: itemId,
@@ -318,7 +320,7 @@ describe.each([
 
       const result = await put(snapshot(small, 'one'), snapshot(large, 'x'.repeat(MAX_ITEM_SIZE_BYTES + 1024)))
 
-      expect(result).toEqual({ success: false, persisted: 1, total: 2, results: [{ itemId: small, version: 1 }] })
+      expect(result).toEqual({ results: [{ itemId: small, version: 1 }] })
       expect(await manifestEntry(large)).toBeUndefined()
     })
 
@@ -358,9 +360,6 @@ describe.each([
       const result = await put(snapshot(itemId, 'stale', { baseVersion: 1 }))
 
       expect(result).toEqual({
-        success: true,
-        persisted: 0,
-        total: 1,
         results: [],
         conflicts: [{ itemId, version: 2, heads: snapshot(itemId, 'two').heads }],
       })
@@ -382,9 +381,9 @@ describe.each([
       const second = await put(snapshot(itemId, 'two', { baseVersion: 1 }))
       const third = await put(snapshot(itemId, 'three', { baseVersion: 9 }))
 
-      expect(first).toEqual({ success: true, persisted: 1, total: 1, results: [{ itemId, version: 1 }] })
-      expect(second).toEqual({ success: true, persisted: 1, total: 1, results: [{ itemId, version: 2 }] })
-      expect(third).toEqual({ success: true, persisted: 1, total: 1, results: [{ itemId, version: 3 }] })
+      expect(first).toEqual({ results: [{ itemId, version: 1 }] })
+      expect(second).toEqual({ results: [{ itemId, version: 2 }] })
+      expect(third).toEqual({ results: [{ itemId, version: 3 }] })
     })
 
     it('deletes over a newer version, with or without a payload', async () => {
@@ -398,9 +397,6 @@ describe.each([
       )
 
       expect(result).toEqual({
-        success: true,
-        persisted: 2,
-        total: 2,
         results: [{ itemId: withPayload, version: 3 }, { itemId: without, version: 3 }],
       })
       expect(await manifestEntry(withPayload)).toEqual({ itemId: withPayload, version: 3, isDeleted: true })
@@ -414,31 +410,37 @@ describe.each([
 
       const result = await put(snapshot(itemId, 'late', { baseVersion }))
 
-      expect(result).toEqual({ success: true, persisted: 1, total: 1, results: [{ itemId, version: 3 }] })
+      expect(result).toEqual({ results: [{ itemId, version: 3 }] })
       expect(await manifestEntry(itemId)).toEqual({ itemId, version: 3, isDeleted: true })
     })
 
     it('judges each item of a batch on its own', async () => {
-      const [stale, current, unchecked, large] = [newItemId(), newItemId(), newItemId(), newItemId()]
-      await put(snapshot(stale, 'one'), snapshot(current, 'one'), snapshot(unchecked, 'one'), snapshot(large, 'one'))
+      const [stale, current, large] = [newItemId(), newItemId(), newItemId()]
+      await put(snapshot(stale, 'one'), snapshot(current, 'one'), snapshot(large, 'one'))
 
       const batch = [
         snapshot(stale, 'two', { baseVersion: 0 }),
         snapshot(current, 'two', { baseVersion: 1 }),
-        snapshot(unchecked, 'two'),
       ]
       const conflicts = [{ itemId: stale, version: 1, heads: snapshot(stale, 'one').heads }]
       expect(await put(...batch)).toEqual({
-        success: true,
-        persisted: 2,
-        total: 3,
-        results: [{ itemId: current, version: 2 }, { itemId: unchecked, version: 2 }],
+        results: [{ itemId: current, version: 2 }],
         conflicts,
       })
 
       // Too large to store, which is a failure whichever version it was built on
       const tooLarge = snapshot(large, 'x'.repeat(MAX_ITEM_SIZE_BYTES + 1024), { baseVersion: 0 })
-      expect(await put(batch[0], tooLarge)).toEqual({ success: false, persisted: 0, total: 2, results: [], conflicts })
+      expect(await put(batch[0], tooLarge)).toEqual({ results: [], conflicts })
+    })
+
+    it('rejects a live snapshot that doesn\'t say, but not a delete', async () => {
+      const itemId = newItemId()
+      await put(snapshot(itemId, 'one'))
+
+      await expect(put(snapshot(itemId, 'two', { baseVersion: undefined }))).rejects.toThrow()
+
+      expect(await manifestEntry(itemId)).toMatchObject({ version: 1 })
+      expect((await put(tombstone(itemId))).results).toEqual([{ itemId, version: 2 }])
     })
 
     it('rejects a base version that is not a version', async () => {
@@ -474,7 +476,7 @@ describe.each([
 
       const result = await put(tombstone(itemId))
 
-      expect(result).toMatchObject({ success: true, results: [{ itemId, version: 0 }] })
+      expect(result).toEqual({ results: [{ itemId, version: 0 }] })
       expect(await manifestEntry(itemId)).toBeUndefined()
       expect(await fetchOne(itemId)).toEqual([])
     })
