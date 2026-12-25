@@ -194,7 +194,7 @@ Deleting a database under a live old-build tab is unsafe: it reconnects to a fre
 - **The device gate** (`MIN_DEVICE_DATA_VERSION`, at or above `SEALED_DATA_VERSION` 3) sends a device with plaintext data to `/migrate/` before its worker starts. `hasLegacyLocalData` also reports the plaintext Automerge and WAL databases.
 - **Both workers seal, but only the migration app copies plaintext data.** If it didn't seal, then once the plaintext stores were retired it would find them empty and download everything into plaintext again.
 - **`DataVersionTracker` records at most level 2** (`sealedDataVersion`) until the session is sealed with no plaintext stores left. So a device that fell back to plaintext (over quota, or an account still on v1) goes to the migration app at its next start.
-- **Retiring the level:** the server can't see device levels, so there's no scan to wait for. Keep the upgrade, or replace it with "discard local data and download from the server" (losing unsynced changes) once that's accepted.
+- **Retiring the level:** the server can't see device levels, so there's no scan to wait for, and the level retires on the date in "Retire when" in [vault-extraction.md](vault-extraction.md). Keep the upgrade until then. After that it can be replaced with "discard local data and download from the server", which loses unsynced changes.
 
 ### Cleanup paths
 
