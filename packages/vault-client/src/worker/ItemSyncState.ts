@@ -484,7 +484,7 @@ export class ItemSyncState {
    * Marks the items pending, so their changes are pushed, and resolves once the marks are stored. Each
    * gets a new tick, keeping when the item first had changes waiting and why a push last skipped it.
    * It writes after the session has stopped too: an edit can still land while it shuts down, and the
-   * Repo stores its doc as it closes. Once the database has closed, the write rejects. A mark whose
+   * docs are stored as they close. Once the database has closed, the write rejects. A mark whose
    * write fails, such as while storage is full, stays in memory, so this session still pushes it.
    */
   async markPending(itemIds: ItemId[]): Promise<void> {

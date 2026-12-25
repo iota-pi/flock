@@ -121,7 +121,7 @@ export class ItemOperations {
         await this.deps.markDocumentDirty(id)
         if (changes.deleted === true) {
           // As in `createDocumentOrThrow`, the doc reaches storage before the index records it. A
-          // crash before the Repo's throttled save would otherwise leave a tombstone over a live doc,
+          // crash before the throttled save would otherwise leave a tombstone over a live doc,
           // whose snapshot every manifest sync would push to undo a deletion it doesn't hold.
           await this.deps.docStore.flushToStorage([id])
           await this.deps.indexManager.removeItemIds([id])
@@ -148,7 +148,7 @@ export class ItemOperations {
     if (result !== 'applied') {
       throw new DocumentCreateRefusedError(`Failed to create document ${item.id}`)
     }
-    // The doc must be in storage before the index lists it. Otherwise a crash before the Repo's
+    // The doc must be in storage before the index lists it. Otherwise a crash before the
     // throttled save leaves an indexed item with no doc, which can never be pushed (rule 1).
     await this.deps.docStore.flushToStorage([item.id])
     await this.deps.indexManager.addItemIds([item.id])

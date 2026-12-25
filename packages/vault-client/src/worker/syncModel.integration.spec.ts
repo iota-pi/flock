@@ -354,8 +354,7 @@ describe('sync model', () => {
       recordStoredEdit(setup.model, itemId, 'e1')
 
       // B's doc store fails (a full disk, say) while it pulls the edit and its cursor save comes due
-      const saveDoc = vi.spyOn(b.services.repoManager.repo.storageSubsystem!, 'saveDoc')
-        .mockRejectedValue(new Error('disk full'))
+      const saveDoc = vi.spyOn(b.services.repoManager.storage, 'save').mockRejectedValue(new Error('disk full'))
       await b.poll()
       expect(await b.read(itemId)).toMatchObject({ e1: 1 })
       await new Promise(resolve => setTimeout(resolve, LOG_CURSOR_SAVE_DELAY_MS))

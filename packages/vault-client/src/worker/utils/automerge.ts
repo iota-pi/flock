@@ -5,7 +5,6 @@ import {
   stringifyAutomergeUrl,
   type AutomergeUrl,
   type BinaryDocumentId,
-  type DocHandle,
 } from '@automerge/automerge-repo/slim'
 import * as Automerge from '@automerge/automerge/slim'
 import type { $brand } from 'zod'
@@ -22,7 +21,7 @@ export function isIndexDocument(id: string): boolean {
 }
 
 export function readObjectSnapshot<TDoc extends object>(
-  handle: DocHandle<TDoc>,
+  handle: { isReady(): boolean; doc(): unknown },
 ): TDoc | null {
   try {
     if (!handle.isReady()) {

@@ -71,7 +71,7 @@ For each entry of a page, in seq order: check contiguity, skip an own echo, decr
 - **Own echoes** aren't applied and don't count as "another device" for clearing a `pullDecryption` quarantine, including when a page is read again. The cursor still waits for their docs: if the acknowledgement couldn't store the doc, the row brings the changes back after a crash.
 - **Decryption always comes first.** `loadIncremental` applies what it can of truncated or garbage bytes rather than throwing, so AES-GCM authentication is what rejects a damaged row.
 - **A doc that isn't loaded** never becomes an empty one: a row with missing dependencies parks, and the rest goes through `hydrateAutomergeDocumentBinary`, which merges into stored data and refuses to create a doc over it (rule 2).
-  - **A doc counts as loaded only once it has changes** (`AutomergeDocStore.getReadyHandle`). The Repo lists an empty handle while a doc loads, and keeps it if the load fails, and `isReady` is true for both. Taken for the doc, it would have nothing to push, so its pending mark would clear, and an edit to it would start a second history. So reads, pushes and edits wait for the load. If it failed, they're refused until the next start.
+  - **A doc counts as loaded only once it has changes** (`LocalDocs.find`, `AutomergeDocStore.getReadyHandle`). An empty doc taken for one that's loading would have nothing to push, so its pending mark would clear, and an edit to it would start a second history. So reads, pushes and edits wait for the load. If it fails, they're refused, and the next one reads the doc again.
 - **Applying never marks an item pending.** Server heads follow the doc only if the item isn't pending and the doc matched them before the row. Otherwise the doc has changes of its own, and moving the heads past them would mean they're never pushed.
 
 ### Gaps
@@ -402,11 +402,23 @@ Items that can't be synced are quarantined in `manualRecoveryStore` and shown to
 - **Sync metadata and manual recovery use localforage, with a patch** (`.yarn/patches`) that adds the `failIfDeleted` option. Unpatched, it recreates a missing database whenever it reconnects, even after a `versionchange`, and an item index or log cursor saved to that would be there at the next start without the rest. localforage does close and reopen for a `versionchange`, unlike the databases above, but its reopen has the same check. `clearAccountStore` leaves the option off, because the page clears data and outlives the sessions: it has to work after a deletion, and clear what a later session saved.
 - **Older layouts** are migrated by the `migrateLocalData` hook, which runs before any store is read. If it fails, so does initialization, because starting would create an empty index that a later migration would keep over the old one.
 
+## Doc storage (`LocalDocs`)
+
+`LocalDocs` loads, saves and compacts the docs. It holds the only copy of edits that haven't synced (rule 1), so `docStorage.integration.spec.ts` crashes it at every write.
+
+- **Chunks.** A doc is one or more chunks in the `documents` store: whole snapshots at `[documentId, 'snapshot', hash of the heads]`, and the changes since the last save at `[documentId, 'incremental', hash of the bytes]`. A load merges every chunk, in any order.
+- **The format is automerge-repo's**, which builds before `LocalDocs` used. Either can open what the other wrote, so a release can be rolled back. `LocalDocs.spec.ts` checks both directions. Don't change the keys or hashes without a migration.
+- **Compaction** saves the doc whole once its incremental chunks are as large as its snapshot, or while the snapshot is under 1 KB. The old chunks are removed only once the new snapshot is stored. A crash part way leaves chunks that repeat what the snapshot has, which the next compaction removes.
+- **Only chunks that were loaded or saved here are removed.** Another tab, frozen and then thawed, may have written one this tab never read.
+- **A load is all or nothing.** One chunk that can't be read or decrypted fails it, since a doc without that chunk could compact it away. Nothing is kept from a failed load, and the next `find` tries again.
+- **A doc's loads, saves and removals run one at a time.** A load during a compaction could otherwise miss a chunk that moved, and a save during a delete could put one back.
+- **Saves** are at least 100 ms apart for each doc. `flush` stores a doc at once, and callers use it wherever something else must not be recorded before the doc is.
+
 ## Shutdown order (`ServiceLifecycleManager`)
 
 - `SyncWorkerContext.shutdown` marks the session shut down first, so no component starts new work. The lifecycle then stops each component exactly once, in reverse registration order. Don't stop a component anywhere else: a second stop with other options could save state during a data clear.
 - `ActiveTabLock` is registered first, so nothing starts unless this tab is the active one, and it's released last.
-- **The Repo shuts down before IndexedDB is cleared.** Otherwise pending saves write data back into the cleared database. Local data is cleared only by `clearAccountLocalData`, on the main thread, after the worker has closed, since an open connection blocks `deleteDatabase`.
+- **The docs are stored and shut down before IndexedDB is cleared.** Otherwise pending saves write data back into the cleared database. Local data is cleared only by `clearAccountLocalData`, on the main thread, after the worker has closed, since an open connection blocks `deleteDatabase`.
 
 ## Event hub concurrency
 

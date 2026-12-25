@@ -335,7 +335,7 @@ export class ItemReconciler {
   /**
    * Deletes the rows that healed their items, once their docs and `pulledAt` records are stored.
    * Applying a row changes the doc only in memory, and the cursor has moved past the row, so deleting
-   * it first would leave a crash before the Repo's throttled save with neither the row nor its change,
+   * it first would leave a crash before the throttled save with neither the row nor its change,
    * or with the change but no S2 record of it. If either save fails, the rows stay parked and are
    * applied again (a no-op) at the next run.
    */

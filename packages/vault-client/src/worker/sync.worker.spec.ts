@@ -12,8 +12,7 @@ import * as comlinkModule from 'comlink'
 import * as Automerge from '@automerge/automerge/slim'
 import * as syncWorkerContext from './SyncWorkerContext'
 import type { SyncWorkerContextConfig } from './SyncWorkerContext'
-import type { DocHandle } from '@automerge/automerge-repo/slim'
-import type { RepoDoc } from './docStore/AutomergeDocStore'
+import type { LocalDocHandle } from './LocalDocs'
 import { SyncSessionState } from './SyncSessionState'
 import { SyncStatusManager } from './SyncStatusManager'
 
@@ -208,7 +207,7 @@ function contextConfig(worker: SyncWorker): SyncWorkerContextConfig {
 
 /** Replaces an item's handle, as the context's doc store does */
 function replaceHandle(worker: SyncWorker, itemId: string, handle: unknown): void {
-  contextConfig(worker).onDocHandleReplaced?.(itemId as ItemId, handle as DocHandle<RepoDoc>)
+  contextConfig(worker).onDocHandleReplaced?.(itemId as ItemId, handle as LocalDocHandle)
 }
 
 describe('SyncWorker handle replacement / change listener rebinding', () => {

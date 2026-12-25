@@ -180,7 +180,7 @@ export class Device {
 
   /**
    * Makes every write of a doc to storage fail, as a full disk does, while the device's other storage
-   * carries on. The Repo's throttled saves fail with them, so the docs hold edits only in memory.
+   * carries on. The throttled saves fail with them, so the docs hold edits only in memory.
    * Returns a function that lets the writes through again.
    */
   failDocWrites(): () => void {
@@ -245,7 +245,7 @@ export class Device {
     return this.services.indexManager.listTombstoneIds()
   }
 
-  /** Writes these items' docs to storage now, rather than on the Repo's throttle */
+  /** Writes these items' docs to storage now, rather than on the throttle */
   async flushDocs(ids: ItemId[]): Promise<void> {
     await this.services.docStore.flushToStorage(ids)
   }

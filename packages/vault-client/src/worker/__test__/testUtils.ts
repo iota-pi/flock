@@ -3,8 +3,9 @@ import localforage from 'localforage'
 import { Keyring, type KeyProvider } from '../../keys/Keyring'
 import { generateVaultKey } from '../../keys/crypto'
 import { LocalCipher } from '../localEncryption/LocalCipher'
-import type { AutomergeUrl, DocHandle, DocumentId, Repo } from '@automerge/automerge-repo/slim'
-import { AutomergeDocStore, type AutomergeDocStoreOptions, type RepoDoc } from '../docStore/AutomergeDocStore'
+import type { AutomergeUrl, DocumentId, Repo } from '@automerge/automerge-repo/slim'
+import { AutomergeDocStore, type AutomergeDocStoreOptions } from '../docStore/AutomergeDocStore'
+import type { LocalDocHandle } from '../LocalDocs'
 import { toAutomergeUrlFromItemId } from '../utils/automerge'
 import { passthroughCodec } from '../domain'
 import * as vaultTrpcClientModule from '../../keys/vaultTrpcClient'
@@ -305,7 +306,8 @@ export function createMockKeyProvider(
  */
 export function createTestDocStore(repo: Repo, overrides?: Partial<AutomergeDocStoreOptions>): AutomergeDocStore {
   return new AutomergeDocStore({
-    repo,
+    // The doc store uses only what `LocalDocs` has in common with it
+    repo: repo as unknown as AutomergeDocStoreOptions['repo'],
     storageAdapter: {
       has: async ([documentId]) => {
         const data = await repo.storageSubsystem?.loadDocData(documentId as DocumentId)
@@ -327,7 +329,7 @@ export function docLookupFromRepo(
   return {
     findHandle: async itemId => {
       try {
-        const handle = await repo.find(toAutomergeUrlFromItemId(itemId)) as DocHandle<RepoDoc> | undefined
+        const handle = await repo.find(toAutomergeUrlFromItemId(itemId)) as LocalDocHandle | undefined
         return handle?.isReady() ? handle : undefined
       } catch {
         return undefined

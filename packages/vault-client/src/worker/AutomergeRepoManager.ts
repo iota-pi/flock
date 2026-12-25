@@ -1,10 +1,7 @@
-import {
-  Repo,
-  type StorageAdapterInterface,
-  type Chunk,
-} from '@automerge/automerge-repo/slim'
+import type { StorageAdapterInterface, Chunk } from '@automerge/automerge-repo/slim'
 
 import { runStorageOperation } from '../utils/storageManager'
+import { LocalDocs } from './LocalDocs'
 import type { VaultIndexedDBStorageAdapter } from './VaultIndexedDBStorageAdapter'
 import { createLogger } from '../utils/logger'
 
@@ -20,11 +17,8 @@ class QuotaHandlingStorageAdapter implements AutomergeStorageAdapter {
   constructor(private delegate: AutomergeStorageAdapter) {}
 
   /**
-   * Marks the Repo as shut down. `Repo.shutdown` saves every loaded doc, but leaves the throttled
-   * saves that edits and sync states queued, which run up to `saveDebounceRate` later, once the
-   * database has closed. Nothing handles their errors, so each would be an unhandled rejection.
-   * They're dropped instead: the shutdown already saved those docs whole, and a sync state only
-   * saves a peer some round trips.
+   * Marks the docs as shut down, which has saved each of them. Any save after that is dropped, since
+   * the database has closed.
    */
   markFlushed(): void {
     this.isFlushed = true
@@ -57,17 +51,16 @@ class QuotaHandlingStorageAdapter implements AutomergeStorageAdapter {
 }
 
 export interface AutomergeRepoManagerOptions {
-  /** How long the Repo waits after a doc changes to save it (Automerge's default otherwise) */
+  /** The least time between a doc's saves (`LocalDocs`' default otherwise) */
   saveDebounceRate?: number
 }
 
 /**
- * Owns the account's Repo and the storage it's built on, which it closes on stop. The Repo has no
- * network: only the active tab's engine runs, and it reaches the server through the sync log.
+ * Owns the account's docs and the storage they're kept in, which it closes on stop
  */
 export class AutomergeRepoManager {
-  readonly repo: Repo
-  /** The Repo's storage, with quota failures handled */
+  readonly repo: LocalDocs
+  /** The docs' storage, with quota failures handled */
   readonly storage: AutomergeStorageAdapter
   private readonly quotaStorage: QuotaHandlingStorageAdapter
   private isClosed = false
@@ -80,11 +73,7 @@ export class AutomergeRepoManager {
     this.quotaStorage = new QuotaHandlingStorageAdapter(indexedDbAdapter)
     this.storage = this.quotaStorage
 
-    this.repo = new Repo({
-      storage: this.storage,
-      network: [],
-      saveDebounceRate: options?.saveDebounceRate,
-    })
+    this.repo = new LocalDocs(this.storage, options?.saveDebounceRate)
   }
 
   async close(): Promise<void> {
@@ -94,7 +83,7 @@ export class AutomergeRepoManager {
     try {
       await this.repo.shutdown()
     } catch (err) {
-      log.error(`Error shutting down repo for ${this.accountId}:`, err)
+      log.error(`Error storing the docs of ${this.accountId}:`, err)
     }
     this.quotaStorage.markFlushed()
 
