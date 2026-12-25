@@ -9,10 +9,11 @@ import { SYNC_TIMEOUTS } from '../shared/syncConfig'
 export interface SnapshotDueState {
   /** A debounce after the latest edit, which each edit puts off again */
   debounceDueAt: number | undefined
-  /** A max wait after the first edit, which bounds the debounce for steady editing */
-  maxWaitDueAt: number | undefined
-  /** The earliest due time a request with its own delay asked for, which edits don't put off */
-  requestedDueAt: number | undefined
+  /**
+   * The latest the upload can be due, which edits don't put off: a max wait after the first edit, or
+   * sooner if a request asked for that
+   */
+  deadline: number | undefined
   /** An upload failed, so the next poll tries again without a poll being brought forward */
   retryAtNextPoll: boolean
 }
@@ -45,13 +46,12 @@ export interface SnapshotDueContext {
 
 export const INITIAL_SNAPSHOT_DUE_STATE: SnapshotDueState = {
   debounceDueAt: undefined,
-  maxWaitDueAt: undefined,
-  requestedDueAt: undefined,
+  deadline: undefined,
   retryAtNextPoll: false,
 }
 
 function clearDue(state: SnapshotDueState): SnapshotDueState {
-  return { ...state, debounceDueAt: undefined, maxWaitDueAt: undefined, requestedDueAt: undefined, retryAtNextPoll: false }
+  return { ...state, debounceDueAt: undefined, deadline: undefined, retryAtNextPoll: false }
 }
 
 /** The next state. Returns `state` itself when nothing changes. */
@@ -63,16 +63,15 @@ export function transitionSnapshotDue(
   const { now } = ctx
   switch (event.type) {
     case 'marked': {
-      const maxWaitDueAt = state.maxWaitDueAt ?? now + SYNC_TIMEOUTS.snapshotMaxWait
+      const deadline = state.deadline ?? now + SYNC_TIMEOUTS.snapshotMaxWait
       if (event.delayMs === undefined) {
-        return { ...state, debounceDueAt: now + SYNC_TIMEOUTS.snapshotDebounce, maxWaitDueAt }
+        return { ...state, debounceDueAt: now + SYNC_TIMEOUTS.snapshotDebounce, deadline }
       }
-      const requestedDueAt = Math.min(state.requestedDueAt ?? Number.POSITIVE_INFINITY, now + event.delayMs)
-      return { ...state, requestedDueAt, maxWaitDueAt }
+      return { ...state, deadline: Math.min(deadline, now + event.delayMs) }
     }
 
     case 'requestNow':
-      return state.requestedDueAt === now ? state : { ...state, requestedDueAt: now }
+      return state.deadline === now ? state : { ...state, deadline: now }
 
     case 'uploadStarted':
       return clearDue(state)
@@ -93,8 +92,7 @@ export function snapshotDueAt(state: SnapshotDueState, ctx: SnapshotDueContext):
   if (ctx.dirtyCount === 0) return undefined
   const dueAt = Math.min(
     state.debounceDueAt ?? Number.POSITIVE_INFINITY,
-    state.maxWaitDueAt ?? Number.POSITIVE_INFINITY,
-    state.requestedDueAt ?? Number.POSITIVE_INFINITY,
+    state.deadline ?? Number.POSITIVE_INFINITY,
   )
   return Number.isFinite(dueAt) ? Math.max(dueAt, ctx.notBefore ?? 0) : undefined
 }
