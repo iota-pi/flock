@@ -17,7 +17,7 @@ const MANUAL_RECOVERY_KINDS = [
 ] as const
 export type ManualRecoveryKind = typeof MANUAL_RECOVERY_KINDS[number]
 
-export type ManualRecoveryStage = 'build' | 'upload'
+type ManualRecoveryStage = 'build' | 'upload'
 
 /**
  * Why an item was quarantined, from a fixed set holding only codes and numbers. The store is unsealed
@@ -91,7 +91,7 @@ const UNSPECIFIED_DETAIL: ManualRecoveryDetail = { code: 'unspecified' }
  * Rebuilds a detail from only the fields its code allows, so nothing else stored alongside it survives.
  * Anything unrecognised becomes `unspecified`, including codes only older builds wrote.
  */
-export function sanitizeManualRecoveryDetail(value: unknown): ManualRecoveryDetail {
+function sanitizeManualRecoveryDetail(value: unknown): ManualRecoveryDetail {
   if (!value || typeof value !== 'object') return UNSPECIFIED_DETAIL
   const detail = value as Record<string, unknown>
   switch (detail.code) {
@@ -112,7 +112,7 @@ export function sanitizeManualRecoveryDetail(value: unknown): ManualRecoveryDeta
   }
 }
 
-export function describeManualRecoveryDetail(detail: ManualRecoveryDetail): string {
+function describeManualRecoveryDetail(detail: ManualRecoveryDetail): string {
   switch (detail.code) {
     case 'decryptionFailed':
       return 'Automated recovery is unavailable for this revision'
@@ -238,6 +238,11 @@ export async function upsertManualRecoveryEntry(
   const storage = getManualRecoveryStorage(accountId)
   return entryMutex.runExclusive(entryLockKey(accountId, input.itemId), async () => {
     const existing = normalizeManualRecoveryEntry(await storage.getItem<unknown>(input.itemId))
+    // A failure of an older version than the one recorded, such as from a stale read, says nothing about
+    // that one, whose kind has to stay with it
+    if (existing?.serverVersion !== undefined && (input.serverVersion ?? Infinity) < existing.serverVersion) {
+      return { entry: existing, changed: false }
+    }
     // Keep the newest failed server version across kinds, so manifest sync keeps waiting for a newer one
     const serverVersion = maxDefined(input.serverVersion, existing?.serverVersion)
     // A weaker quarantine must not replace a stronger one (e.g. oversized)

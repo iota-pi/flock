@@ -52,12 +52,13 @@ describe('ItemRecoveryService', () => {
     }
     mockOrchestrator = {
       pollNow: vi.fn().mockResolvedValue(true),
+      syncManifest: vi.fn().mockResolvedValue({ fetchedManifest: true }),
       runBetweenPolls: vi.fn((task: () => Promise<void>) => task()),
     }
     // The server's snapshot merges in the poll, unless a test says otherwise
     mockItemSyncState = {
       resetBaseVersion: vi.fn().mockResolvedValue(undefined),
-      isAwaitingSnapshot: vi.fn().mockReturnValue(false),
+      isHeld: vi.fn().mockReturnValue(false),
     }
     mockManifestSyncManager = { request: vi.fn() }
     onLocalCopyDiscarded = vi.fn()
@@ -157,7 +158,7 @@ describe('ItemRecoveryService', () => {
       { copy: 'was left from before', loaded: { title: 'leftover' } },
     ])('keeps the item quarantined when its copy $copy but the server\'s snapshot didn\'t merge', async ({ loaded }) => {
       mockDocStore.readLoadedDoc.mockReturnValue(loaded)
-      mockItemSyncState.isAwaitingSnapshot.mockReturnValue(true)
+      mockItemSyncState.isHeld.mockReturnValue(true)
 
       await expect(service.replaceFromServer('item-1' as ItemId)).rejects.toThrow(/could not be downloaded/)
 
@@ -165,7 +166,7 @@ describe('ItemRecoveryService', () => {
     })
 
     it('records that the copy is readable when the log restored it but the replace failed', async () => {
-      mockItemSyncState.isAwaitingSnapshot.mockReturnValue(true)
+      mockItemSyncState.isHeld.mockReturnValue(true)
       mockOrchestrator.pollNow.mockImplementation(async () => {
         mockDocStore.readLoadedDoc.mockReturnValue({ title: 'restored' })
         return true
@@ -256,6 +257,14 @@ describe('ItemRecoveryService', () => {
       expect(mockItemOperations.recreateOversizedItem).toHaveBeenCalledWith('item-big')
       expect(mockOversizedItems.clear).toHaveBeenCalledWith('item-big')
       expect(mockSnapshotSchedule.markItemDirty).toHaveBeenCalledWith('item-big', 0)
+    })
+
+    it('needs a manifest, to know whether the server has anything the copy would lack', async () => {
+      mockOrchestrator.syncManifest.mockResolvedValue({ fetchedManifest: false })
+
+      await expect(service.recreateOversizedItem('item-big' as ItemId)).rejects.toThrow(/while sync is working/)
+
+      expect(mockItemOperations.recreateOversizedItem).not.toHaveBeenCalled()
     })
   })
 })

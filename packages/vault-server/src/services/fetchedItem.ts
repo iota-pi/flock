@@ -2,7 +2,7 @@ import type { FetchedVaultItem } from '../drivers/vaultDriver'
 import type { FetchedItem, ItemId } from '@vault/shared'
 
 /** Roughly how many characters an item adds to a response: its ciphertexts, which dominate */
-export function fetchedItemChars(item: FetchedItem): number {
+function fetchedItemChars(item: FetchedItem): number {
   const { cipher, snapshot } = item as FetchedItem & { cipher?: string }
   return (cipher?.length ?? 0) + (snapshot?.cipher.length ?? 0)
 }
