@@ -3,7 +3,6 @@ import { debounce } from 'lodash-es'
 import type { ItemId } from '@vault/shared'
 import type { SyncLogDatabase } from './stores/SyncLogDatabase'
 import {
-  createTick,
   readItemSyncRecords,
   renewPendingMark,
   updateItemSyncRecords,
@@ -21,15 +20,13 @@ import { createLogger } from '../utils/logger'
 
 const log = createLogger('ItemSyncState')
 
-/**
- * A field of an item's sync record, which a save writes only if this tab changed it. The pending and
- * awaiting marks aren't: they're written at once (`markPending`, `resetBaseVersion`, `awaitSnapshots`),
- * and a save clears only the awaiting marks it's given (`recordMerged`, `stopAwaitingSnapshots`,
- * `replaceServerSnapshot`).
- */
-type ItemSyncField = Exclude<keyof ItemSyncRecord, 'itemId' | 'pending' | 'awaitingSnapshot'>
+type ItemState = Omit<ItemSyncRecord, 'itemId' | 'awaitingSnapshot'>
 
-type ItemState = Omit<ItemSyncRecord, 'itemId'>
+/**
+ * A field of an item's sync record, which a save writes only if this tab changed it. The pending mark
+ * isn't one: it's written at once (`markPending`).
+ */
+type ItemSyncField = Exclude<keyof ItemState, 'pending'>
 
 export interface ItemSyncStateDeps {
   db: Pick<SyncLogDatabase, 'getAll' | 'update'>
@@ -53,11 +50,10 @@ export interface MergedSnapshot {
 /**
  * What this device knows of each item's copy on the server, kept in each item's sync record: its
  * server heads, its base version, whether it owes the server a snapshot (`dirty`), when it
- * first pulled changes no snapshot has confirmed (`pulledAt`), whether its snapshot waits for the
- * server's to merge first (`awaitingSnapshot`), and whether it may have changes the server lacks (its pending mark, which
- * `ChangeOutbox` pushes). It also holds the session's queue of items owing a snapshot, with a tick
- * for each, which the stored `dirty` flag follows (`markDirty`, `clearDirty`). `SnapshotSchedule`
- * decides only when their uploads are due.
+ * first pulled changes no snapshot has confirmed (`pulledAt`), and whether it may have changes the
+ * server lacks (its pending mark, which `ChangeOutbox` pushes). It also holds the session's queue of
+ * items owing a snapshot, with a tick for each, which the stored `dirty` flag follows (`markDirty`,
+ * `clearDirty`). `SnapshotSchedule` decides only when their uploads are due.
  *
  * Only the account's active tab runs an engine, but a tab that was frozen when another took over can
  * still save after the new session loaded, before it learns it was displaced (see "One active tab" in
@@ -85,14 +81,14 @@ export class ItemSyncState {
   private readonly dirtyTicks = new Map<ItemId, number>()
   private lastDirtyTick = 0
   /**
-   * The newest snapshot version the server is known to have of an item that this device couldn't merge
-   * (`noteServerVersion`). Kept for the session only: after a restart the server refuses an upload again.
+   * The newest snapshot version the server is known to have of each item (`noteServerVersion`). Kept for
+   * the session only: before a manifest shows it again, the server refuses an upload that would replace it.
    */
-  private readonly unmergedVersions = new Map<ItemId, number>()
+  private readonly serverVersions = new Map<ItemId, number>()
   /** The newest version of each item's snapshot found not to decrypt, which an upload may replace */
   private readonly undecryptableVersions = new Map<ItemId, number>()
-  /** Items whose server snapshot the user chose to replace while its version wasn't known */
-  private readonly replacingUnknown = new Set<ItemId>()
+  /** Items this session knows had their base version reset, so it may save a newer one over the reset */
+  private readonly knownResets = new Set<ItemId>()
   private stopped = false
 
   private readonly saveMutex = new AsyncMutex()
@@ -128,7 +124,10 @@ export class ItemSyncState {
     this.assertUnchanged()
 
     const loaded = new Map<ItemId, ItemState>()
-    for (const { itemId, ...state } of records) {
+    for (const { itemId, awaitingSnapshot, ...state } of records) {
+      // Marked by an older build. With no base version, it had given up its local copy (`resetBaseVersion`).
+      if (awaitingSnapshot !== undefined) state.baseVersion ??= 0
+      if (state.baseVersion === 0) this.knownResets.add(itemId)
       loaded.set(itemId, state)
     }
     this.items = loaded
@@ -220,59 +219,53 @@ export class ItemSyncState {
 
   /**
    * The server version a live upload may replace, which it sends for the server to check: the one this
-   * device has merged, or a newer one that no device could read. 0 when there's neither.
+   * device has merged, or a newer one that no device could read. 0 when there's neither, or when this
+   * device gave up its local copy and nothing has merged since (`resetBaseVersion`): the item may lack
+   * what that copy had, so it mustn't replace any snapshot, readable or not.
    */
   getReplaceableVersion(itemId: ItemId): number {
-    return Math.max(this.getBaseVersion(itemId), this.undecryptableVersions.get(itemId) ?? 0)
+    const baseVersion = this.items.get(itemId)?.baseVersion
+    if (baseVersion === 0) return 0
+    return Math.max(baseVersion ?? 0, this.undecryptableVersions.get(itemId) ?? 0)
   }
 
   /** Lets the item's uploads replace this version of the server's snapshot, which won't decrypt, but no newer one */
   allowReplacing(itemId: ItemId, version: number): void {
     if (this.stopped) return
     this.undecryptableVersions.set(itemId, Math.max(version, this.undecryptableVersions.get(itemId) ?? 0))
+    this.serverVersions.set(itemId, Math.max(version, this.serverVersions.get(itemId) ?? 0))
   }
 
   /**
-   * Records that the server has a snapshot this device hasn't merged, so that the item's uploads are held
-   * until it has (`isHeld`). Returns whether they are. They aren't if the user chose to replace the
-   * server's snapshot before its version was known: this is that version.
+   * Records the version of the server's snapshot, so that the item's uploads are held if this device
+   * hasn't merged it (`isHeld`). Returns whether they are.
    */
   noteServerVersion(itemId: ItemId, version: number): boolean {
     if (this.stopped) return false
-    if (this.replacingUnknown.has(itemId)) {
-      this.raiseBaseVersion(itemId, version)
-    } else {
-      this.unmergedVersions.set(itemId, Math.max(version, this.unmergedVersions.get(itemId) ?? 0))
-    }
-    return this.isBehindServer(itemId)
-  }
-
-  private isBehindServer(itemId: ItemId): boolean {
-    return (this.unmergedVersions.get(itemId) ?? 0) > this.getReplaceableVersion(itemId)
+    this.serverVersions.set(itemId, Math.max(version, this.serverVersions.get(itemId) ?? 0))
+    return this.isHeld(itemId)
   }
 
   /**
-   * Whether the item's snapshot mustn't go up yet, as the local doc may lack what the server's holds: it
-   * awaits that one (`isAwaitingSnapshot`), or the server is known to have a newer one than this device
-   * has merged. The item stays dirty, and its log pushes carry on.
+   * Whether the item's snapshot mustn't go up yet, as the server is known to have a newer one than this
+   * device has merged, which may hold what the local doc lacks. The item stays dirty, and its log pushes
+   * carry on.
    */
   isHeld(itemId: ItemId): boolean {
-    return this.isAwaitingSnapshot(itemId) || this.isBehindServer(itemId)
+    return (this.serverVersions.get(itemId) ?? 0) > this.getReplaceableVersion(itemId)
   }
 
   /** Raises the item's base version, which goes down only in `resetBaseVersion` (sync rule 8) */
   raiseBaseVersion(itemId: ItemId, version: number): void {
     if (this.stopped || version <= this.getBaseVersion(itemId)) return
     this.entry(itemId).baseVersion = version
-    this.replacingUnknown.delete(itemId)
     this.markUnsaved(itemId, 'baseVersion')
   }
 
   /**
    * Records snapshots as merged: their heads are on the server, they raise the items' base versions,
-   * the items no longer wait for them, and they may confirm pulled changes. One transaction writes it
-   * all, after the docs are in storage (rule 1). A failure is logged: the items then go on waiting,
-   * and the next save writes the rest.
+   * which ends any hold, and they may confirm pulled changes. One transaction writes it all, after the
+   * docs are in storage (rule 1). A failure is logged, and the next save writes it.
    */
   async recordMerged(merged: MergedSnapshot[]): Promise<void> {
     if (this.stopped) return
@@ -288,86 +281,42 @@ export class ItemSyncState {
       this.raiseBaseVersion(itemId, version)
       if (isPullConfirmed) this.forgetPulledChange(itemId)
     }
-    await this.persist(this.awaitingTicks(merged.map(({ itemId }) => itemId)))
+    await this.persist()
   }
 
   /**
-   * Forgets the item's base version, because its local copy is about to be replaced and may no longer
-   * hold that snapshot, and marks the item as awaiting the server's in the same write. Manifest sync
-   * then fetches it again, in a later session too, until one has merged, and until then this device
-   * uploads no snapshot of the item (`isAwaitingSnapshot`). Throws if it can't be stored.
+   * Sets the item's base version back to 0, because its local copy is about to be replaced and may no
+   * longer hold that snapshot. Manifest sync then fetches the server's again, in a later session too, and
+   * until one has merged this device replaces none (`getReplaceableVersion`). Only this stores a 0: an
+   * item this device has merged nothing of has no base version. Throws if it can't be stored.
    */
   async resetBaseVersion(itemId: ItemId): Promise<void> {
     // Not during a save, which could write back the version it read before this
     await this.saveMutex.runExclusive(async () => {
-      const awaitingSnapshot = createTick()
-      await updateItemSyncRecords(this.deps.db, [itemId], ({ baseVersion: _, ...rest }) => ({ ...rest, awaitingSnapshot }))
+      await updateItemSyncRecords(this.deps.db, [itemId], record => ({ ...record, baseVersion: 0 }))
       if (this.stopped) return
-      const entry = this.entry(itemId)
-      delete entry.baseVersion
-      entry.awaitingSnapshot = awaitingSnapshot
-      this.undecryptableVersions.delete(itemId)
-      this.replacingUnknown.delete(itemId)
+      this.entry(itemId).baseVersion = 0
+      this.knownResets.add(itemId)
     })
   }
 
   /**
-   * Marks items as awaiting the server's snapshot, after a manifest sync found one it couldn't merge.
-   * Their local copies stay, so unlike `resetBaseVersion` it keeps their base versions. Throws if it
-   * can't be stored, but the marks then stay in memory, so this session still holds the uploads.
-   */
-  async awaitSnapshots(itemIds: ItemId[]): Promise<void> {
-    if (itemIds.length === 0 || this.stopped) return
-    const awaitingSnapshot = createTick()
-    for (const itemId of itemIds) {
-      this.entry(itemId).awaitingSnapshot = awaitingSnapshot
-    }
-    await updateItemSyncRecords(this.deps.db, itemIds, record => ({ ...record, awaitingSnapshot }))
-  }
-
-  /**
-   * Whether the local doc may lack what only the server's snapshot holds, such as a change
-   * whose log row is gone. The builder holds the item's snapshot (`isHeld`) until the server's has merged,
-   * a manifest shows that it has none, or the user chooses to replace it.
-   */
-  isAwaitingSnapshot(itemId: ItemId): boolean {
-    return this.items.get(itemId)?.awaitingSnapshot !== undefined
-  }
-
-  /** The items whose snapshots wait for the server's */
-  listAwaitingSnapshot(): ItemId[] {
-    return Array.from(this.items.keys()).filter(itemId => this.isAwaitingSnapshot(itemId))
-  }
-
-  /**
-   * Clears the items' awaiting marks, once the server turns out to have no snapshot of them
-   * (`recordMerged` clears them when one has merged). If the write fails, the items go on waiting, and
-   * the next manifest sync tries again. One still dirty goes up with the next upload: hydration makes
-   * that due now if the doc holds more than the snapshot, and a manifest sync makes it due in its own poll.
-   */
-  async stopAwaitingSnapshots(itemIds: ItemId[]): Promise<void> {
-    const ticks = this.awaitingTicks(itemIds)
-    if (ticks.size > 0) await this.persist(ticks)
-  }
-
-  /**
-   * Marks the item dirty and stops it waiting for the server's snapshot, because the user chose to replace
-   * that one with this device's. The version the user gave up on, `failedVersion` or a newer one this
-   * session knows of, then counts as merged, so that the server lets the upload replace it. One
-   * transaction writes it all, so a crash can't end the wait with no upload owed, or with one the server
-   * would refuse. Throws if it can't be stored, and the item then goes on waiting.
+   * Marks the item dirty and ends any hold on it, because the user chose to replace the server's snapshot
+   * with this device's. The version the user gave up on, `failedVersion` or a newer one this session
+   * knows of, then counts as merged, so that the server lets the upload replace it. One transaction
+   * writes both, so a crash can't leave a version merged with no upload owed, or an upload the server
+   * would refuse. Throws if it can't be stored, and the item is then held as before.
    *
-   * If no version newer than the one merged is known, the first this session learns of counts as merged.
+   * A version learnt of only later isn't one the user gave up on, so it's merged first like any other.
    */
   async replaceServerSnapshot(itemId: ItemId, failedVersion = 0): Promise<void> {
     if (this.stopped) throw new Error('Item sync state is shut down')
     const previous = this.items.get(itemId)?.baseVersion
-    const replaced = Math.max(failedVersion, this.unmergedVersions.get(itemId) ?? 0)
-    const isUnknown = replaced <= (previous ?? 0)
+    const replaced = Math.max(failedVersion, this.serverVersions.get(itemId) ?? 0)
     this.raiseBaseVersion(itemId, replaced)
     this.markDirty(itemId)
     try {
-      await this.save(this.awaitingTicks([itemId]))
+      await this.save()
     } catch (error) {
       // Or the item's upload could replace the snapshot after all. Nothing newer has been merged since.
       const entry = this.items.get(itemId)
@@ -377,17 +326,6 @@ export class ItemSyncState {
       }
       throw error
     }
-    if (isUnknown) this.replacingUnknown.add(itemId)
-  }
-
-  /** The ticks of the items' awaiting marks, for those that have one */
-  private awaitingTicks(itemIds: ItemId[]): Map<ItemId, number> {
-    const ticks = new Map<ItemId, number>()
-    for (const itemId of itemIds) {
-      const tick = this.items.get(itemId)?.awaitingSnapshot
-      if (tick !== undefined) ticks.set(itemId, tick)
-    }
-    return ticks
   }
 
   /** Every item's base version that's known */
@@ -636,9 +574,9 @@ export class ItemSyncState {
   }
 
   /** Like `save`, but logs a failure */
-  private async persist(endedWaits?: ReadonlyMap<ItemId, number>): Promise<void> {
+  private async persist(): Promise<void> {
     try {
-      await this.save(endedWaits)
+      await this.save()
     } catch (error) {
       log.error('Failed to save item sync records', error)
     }
@@ -647,14 +585,11 @@ export class ItemSyncState {
   /**
    * Writes the fields this tab changed, in one transaction, keeping the stored values of the rest.
    * Throws a failure, for callers that must know the records were saved, and the fields stay unsaved.
-   *
-   * The same transaction clears the awaiting marks in `endedWaits`, given as each item's tick. One that
-   * has been set again since, here or by another session, stays.
    */
-  async save(endedWaits: ReadonlyMap<ItemId, number> = new Map()): Promise<void> {
+  async save(): Promise<void> {
     this.saveDebounced.cancel()
     await this.saveMutex.runExclusive(async () => {
-      if (this.unsaved.size === 0 && endedWaits.size === 0) return
+      if (this.unsaved.size === 0) return
       const changed = new Map(this.unsaved)
       this.unsaved.clear()
       // The values as they are now, which a change during the write can't alter
@@ -663,13 +598,10 @@ export class ItemSyncState {
       try {
         await updateItemSyncRecords(
           this.deps.db,
-          Array.from(new Set([...changed.keys(), ...endedWaits.keys()])),
+          Array.from(changed.keys()),
           stored => {
             const { itemId } = stored
-            const fields = changed.get(itemId)
-            const record = fields ? withChanges(stored, values.get(itemId)!, fields) : { ...stored }
-            if (record.awaitingSnapshot === endedWaits.get(itemId)) delete record.awaitingSnapshot
-            return record
+            return withChanges(stored, values.get(itemId)!, changed.get(itemId)!, this.knownResets.has(itemId))
           },
         )
       } catch (error) {
@@ -680,10 +612,6 @@ export class ItemSyncState {
         throw error
       } finally {
         this.saving = new Map()
-      }
-      for (const [itemId, tick] of endedWaits) {
-        const entry = this.items.get(itemId)
-        if (entry?.awaitingSnapshot === tick) delete entry.awaitingSnapshot
       }
     })
   }
@@ -699,9 +627,9 @@ export class ItemSyncState {
     this.items.clear()
     this.unsaved.clear()
     this.dirtyTicks.clear()
-    this.unmergedVersions.clear()
+    this.serverVersions.clear()
     this.undecryptableVersions.clear()
-    this.replacingUnknown.clear()
+    this.knownResets.clear()
   }
 }
 
@@ -714,11 +642,18 @@ function copyField(target: ItemState, source: ItemState, field: ItemSyncField): 
   }
 }
 
-/** The stored record with this tab's changed fields written over it */
-function withChanges(stored: ItemSyncRecord, mine: ItemState, fields: ReadonlySet<ItemSyncField>): ItemSyncRecord {
+/** The stored record with this tab's changed fields written over it. `knowsReset` says whether it knows the base version was reset. */
+function withChanges(
+  stored: ItemSyncRecord,
+  mine: ItemState,
+  fields: ReadonlySet<ItemSyncField>,
+  knowsReset: boolean,
+): ItemSyncRecord {
   const record: ItemSyncRecord = { ...stored }
   for (const field of fields) {
     if (field === 'baseVersion') {
+      // The newer session has given up the copy that this (frozen) one merged into
+      if (stored.baseVersion === 0 && !knowsReset) continue
       // Never lowered: a displaced (frozen) session can save after this one raised it
       const baseVersion = Math.max(stored.baseVersion ?? 0, mine.baseVersion ?? 0)
       if (baseVersion > 0) record.baseVersion = baseVersion

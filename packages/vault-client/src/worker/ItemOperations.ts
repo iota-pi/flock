@@ -25,8 +25,8 @@ export interface ItemOperationsDeps {
    * to merge. Resolves once what the item owes is stored, or rejects if it can't be.
    */
   replaceServerSnapshot: (itemId: ItemId) => Promise<void>
-  /** Whether the server's snapshot may hold what the local doc lacks (`ItemSyncState.isAwaitingSnapshot`) */
-  isAwaitingSnapshot: (itemId: ItemId) => boolean
+  /** Whether the server's snapshot may hold what the local doc lacks (`ItemSyncState.isHeld`) */
+  isHeld: (itemId: ItemId) => boolean
   recoveryManager: RecoveryManager
   hooks?: SyncDomainHooks
   mergedTextFields?: readonly string[]
@@ -340,7 +340,7 @@ export class ItemOperations {
     }
 
     // The copy would lack whatever only the server's snapshot holds, and deleting the item drops that
-    if (this.deps.isAwaitingSnapshot(oldItemId)) {
+    if (this.deps.isHeld(oldItemId)) {
       throw new Error(
         "This device hasn't merged the server's copy of this item yet, so recreating it could lose changes. Try again once sync has finished.",
       )

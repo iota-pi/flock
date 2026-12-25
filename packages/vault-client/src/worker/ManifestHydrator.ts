@@ -141,12 +141,12 @@ export class ManifestHydrator {
       this.deps.indexManager.listItemIds(),
       this.deps.indexManager.listTombstoneIds(),
     ])
-    const { unmerged, quarantined } = await this.fetchAndHydrateRemoteItems({
+    const { unmerged } = await this.fetchAndHydrateRemoteItems({
       missingIds: itemIds,
       knownSet: new Set(knownItemIds),
       tombstoneSet: new Set(tombstoneItemIds),
     }, signal)
-    return difference(unmerged, quarantined)
+    return unmerged
   }
 
   /**
@@ -155,14 +155,13 @@ export class ManifestHydrator {
    * hydrated only set `hasFailures`.
    *
    * `unmerged` lists the items whose snapshot didn't reach their doc in storage, such as one whose key
-   * hasn't come or that the server left out. It leaves out a snapshot that won't decrypt: that one is
-   * quarantined, and no device could read it, so an upload may replace it. `quarantined` lists the
-   * items whose snapshot it quarantined, for that or for repeated errors.
+   * hasn't come or that the server left out. It leaves out those whose snapshot it quarantined, because
+   * it won't decrypt or for repeated errors.
    */
   async fetchAndHydrateRemoteItems(
     params: FetchAndHydrateParams,
     signal?: AbortSignal,
-  ): Promise<{ added: ItemId[]; unmerged: ItemId[]; quarantined: ItemId[]; hasFailures: boolean }> {
+  ): Promise<{ added: ItemId[]; unmerged: ItemId[]; hasFailures: boolean }> {
     const queue = [...params.missingIds]
     const fetchedItems: FetchedItem[] = []
     let hasBatchFailures = false
@@ -213,7 +212,6 @@ export class ManifestHydrator {
     const merged: Array<Pick<MergedSnapshot, 'itemId' | 'version' | 'heads'>> = []
     /** The items whose server copy merged, or is deleted */
     const settled: ItemId[] = []
-    const undecryptable: ItemId[] = []
     const quarantined: ItemId[] = []
     // Run last, so a recovery store that can't be written doesn't keep the other items from being stored
     const failureReports: Array<() => Promise<void>> = []
@@ -252,7 +250,6 @@ export class ManifestHydrator {
           break
         case 'decryption_failure':
           hasHydrationFailures = true
-          undecryptable.push(result.itemId)
           quarantined.push(result.itemId)
           log.warn(
             `Item ${result.itemId} could not be decrypted; quarantining to manual recovery`,
@@ -313,7 +310,7 @@ export class ManifestHydrator {
     } catch (error) {
       log.error('Failed to store hydrated docs; will fetch them again at the next sync', { error })
       await runInOrder(failureReports)
-      return { added: [], unmerged: difference(params.missingIds, undecryptable), quarantined, hasFailures: true }
+      return { added: [], unmerged: difference(params.missingIds, quarantined), hasFailures: true }
     }
 
     if (hydratedIds.length > 0) {
@@ -335,8 +332,7 @@ export class ManifestHydrator {
 
     return {
       added: hydratedIds,
-      unmerged: difference(params.missingIds, settled, undecryptable),
-      quarantined,
+      unmerged: difference(params.missingIds, settled, quarantined),
       hasFailures: hasBatchFailures || hasHydrationFailures,
     }
   }

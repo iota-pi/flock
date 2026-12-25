@@ -219,7 +219,7 @@ describe('holding a snapshot until the server\'s has merged', () => {
       await a.manifestSync()
 
       expect(await a.liveIds()).toEqual([])
-      expect(a.services.itemSyncState.listAwaitingSnapshot()).toEqual([])
+      expect(a.services.itemSyncState.isHeld(itemId)).toBe(false)
     })
   })
 
@@ -259,7 +259,7 @@ describe('holding a snapshot until the server\'s has merged', () => {
         await a.poll()
 
         expect(await a.read(itemId)).toMatchObject({ title: 'second', blob })
-        expect(a.services.itemSyncState.isAwaitingSnapshot(itemId)).toBe(false)
+        expect(a.services.itemSyncState.isHeld(itemId)).toBe(false)
 
         // And it's done with once merged
         await pollThroughBackoff(a)
@@ -295,7 +295,7 @@ describe('holding a snapshot until the server\'s has merged', () => {
 
       expect(await a.quarantined()).toEqual([itemId])
       expect(fetchSnapshots).toHaveBeenCalledTimes(REPEATED_ERROR_LIMIT)
-      expect(a.services.itemSyncState.isAwaitingSnapshot(itemId)).toBe(true)
+      expect(a.services.itemSyncState.isHeld(itemId)).toBe(true)
     })
   })
 
@@ -333,7 +333,7 @@ describe('holding a snapshot until the server\'s has merged', () => {
       expect((await a.read(itemId))?.title).toBe('third')
       await uploadAll(a)
       expect(server.items.get(itemId)!.version).toBe(version)
-      expect(a.services.itemSyncState.isAwaitingSnapshot(itemId)).toBe(true)
+      expect(a.services.itemSyncState.isHeld(itemId)).toBe(true)
 
       restoreFetches()
       await a.services.itemRecoveryService.retryRecoveryItem(itemId)
@@ -345,7 +345,7 @@ describe('holding a snapshot until the server\'s has merged', () => {
       const { a, itemId, blob } = await itemWithHiddenEdit()
 
       expect(await recover(a, itemId, 'replace')).toBe('replaced')
-      expect(a.services.itemSyncState.isAwaitingSnapshot(itemId)).toBe(false)
+      expect(a.services.itemSyncState.isHeld(itemId)).toBe(false)
       await uploadAll(a)
       // It lacks the edits still to come, but nothing the server's snapshot held
       expect(await readFromServer(itemId)).toMatchObject({ title: 'first', blob })
@@ -372,10 +372,10 @@ describe('holding a snapshot until the server\'s has merged', () => {
     await a.manifestSync()
 
     expect(await a.liveIds()).toEqual([])
-    expect(a.services.itemSyncState.listAwaitingSnapshot()).toEqual([])
+    expect(a.services.itemSyncState.isHeld(itemId)).toBe(false)
   })
 
-  it('stores the mark before it removes the local copy', async () => {
+  it('stores the reset base version before it removes the local copy', async () => {
     const { a, itemId } = await itemWithServerOnlyChange()
     // The app dies as the removal starts
     vi.spyOn(a.services.repoManager.storage, 'removeRange').mockRejectedValue(new Error('closed'))
@@ -384,9 +384,9 @@ describe('holding a snapshot until the server\'s has merged', () => {
     await a.crash()
     await a.start()
 
-    expect(a.services.itemSyncState.isAwaitingSnapshot(itemId)).toBe(true)
+    expect(a.services.itemSyncState.getReplaceableVersion(itemId)).toBe(0)
     await a.manifestSync()
-    expect(a.services.itemSyncState.isAwaitingSnapshot(itemId)).toBe(false)
+    expect(a.services.itemSyncState.getReplaceableVersion(itemId)).toBe(server.items.get(itemId)!.version)
   })
 
   it('keeps holding through Retry while the snapshot won\'t decrypt, until a newer one comes', async () => {
@@ -406,7 +406,7 @@ describe('holding a snapshot until the server\'s has merged', () => {
     expect(server.items.get(itemId)!.version).toBeGreaterThan(version)
     await a.manifestSync()
     expect(await a.read(itemId)).toMatchObject({ title: 'second', note: 'newer', blob })
-    expect(a.services.itemSyncState.isAwaitingSnapshot(itemId)).toBe(false)
+    expect(a.services.itemSyncState.isHeld(itemId)).toBe(false)
   })
 
   describe('overwriting the server\'s copy with this device\'s', () => {
@@ -429,14 +429,14 @@ describe('holding a snapshot until the server\'s has merged', () => {
 
       expect(await a.quarantined()).toEqual([itemId])
       expect(await a.pending()).toEqual([])
-      expect(a.services.itemSyncState.isAwaitingSnapshot(itemId)).toBe(isHeld)
+      expect(a.services.itemSyncState.isHeld(itemId)).toBe(isHeld)
       return { a, itemId, version: stored.version }
     }
 
     async function expectReplaced(a: Device, itemId: ItemId, version: number): Promise<void> {
       expect(server.items.get(itemId)!.version).toBe(version + 1)
       expect(await a.quarantined()).toEqual([])
-      expect(a.services.itemSyncState.isAwaitingSnapshot(itemId)).toBe(false)
+      expect(a.services.itemSyncState.isHeld(itemId)).toBe(false)
       expect(await readFromServer(itemId)).toMatchObject({ title: 'first' })
     }
 
@@ -480,7 +480,7 @@ describe('holding a snapshot until the server\'s has merged', () => {
 
         await expect(a.services.itemOperations.forceOverwriteRecoveryItem(itemId)).rejects.toThrow('The disk is full')
         expect(await a.quarantined()).toEqual([itemId])
-        expect(a.services.itemSyncState.isAwaitingSnapshot(itemId)).toBe(isHeld)
+        expect(a.services.itemSyncState.isHeld(itemId)).toBe(isHeld)
 
         await a.services.itemOperations.forceOverwriteRecoveryItem(itemId)
         await a.poll()
@@ -500,18 +500,6 @@ describe('holding a snapshot until the server\'s has merged', () => {
     expect(server.items.get(itemId)!.version).toBe(version)
   })
 
-  it('fetches the snapshot though the base version says this device has it, as an older build\'s upload leaves it', async () => {
-    const { a, itemId, blob, version, restoreFetches } = await heldItem()
-    await a.services.recoveryManager.unquarantine(itemId)
-    a.services.itemSyncState.raiseBaseVersion(itemId, version)
-    restoreFetches()
-
-    await a.manifestSync()
-
-    expect(await a.read(itemId)).toMatchObject({ title: 'second', blob })
-    expect(a.services.itemSyncState.isAwaitingSnapshot(itemId)).toBe(false)
-  })
-
   it('stops holding an item whose doc turns out to contain the snapshot, without a fetch', async () => {
     const a = await startDevice('device-a')
     const itemId = await a.create('item-1', { title: 'first' })
@@ -521,7 +509,7 @@ describe('holding a snapshot until the server\'s has merged', () => {
     await recover(a, itemId, 'restoreMissing')
     await a.manifestSync()
 
-    expect(a.services.itemSyncState.isAwaitingSnapshot(itemId)).toBe(false)
+    expect(a.services.itemSyncState.isHeld(itemId)).toBe(false)
     expect((await a.read(itemId))?.title).toBe('first')
   })
 
@@ -549,7 +537,7 @@ describe('holding a snapshot until the server\'s has merged', () => {
     const restoreFetches = failFetches(a, 'left out')
     a.services.manifestSyncManager.request('force')
     await a.poll()
-    expect(a.services.itemSyncState.isAwaitingSnapshot(itemId)).toBe(true)
+    expect(a.services.itemSyncState.isHeld(itemId)).toBe(true)
 
     await expect(a.services.itemRecoveryService.recreateOversizedItem(itemId)).rejects.toThrow(/hasn't merged the server's copy/)
     expect(await a.liveIds()).toEqual([itemId])
@@ -564,6 +552,57 @@ describe('holding a snapshot until the server\'s has merged', () => {
     expect(copy?.title).toBe('second')
     // Copied as JSON, which turns bytes into an object
     expect(Object.values(copy!.blob as object)).toEqual(Array.from(blob))
+  })
+
+  it('refuses to recreate one after a restart too, before anything has shown the server\'s version', async () => {
+    const { a, itemId } = await heldItem()
+    await a.services.recoveryManager.quarantine(itemId, 'oversized', { code: 'oversized', sizeKb: 400 })
+    await a.crash()
+    await a.start()
+    expect(a.services.itemSyncState.isHeld(itemId)).toBe(false)
+
+    await expect(a.services.itemRecoveryService.recreateOversizedItem(itemId)).rejects.toThrow(/hasn't merged the server's copy/)
+    expect(await a.liveIds()).toEqual([itemId])
+
+    // Nor can it tell without a manifest
+    await a.restart()
+    vi.spyOn(server, 'fetchManifest').mockImplementation(() => { throw new TypeError('Failed to fetch') })
+    await expect(a.services.itemRecoveryService.recreateOversizedItem(itemId)).rejects.toThrow()
+    expect(await a.liveIds()).toEqual([itemId])
+  })
+
+  describe('when the server\'s snapshot won\'t decrypt', () => {
+    it('doesn\'t replace it just after giving up the local copy, even after a restart', async () => {
+      const { a, itemId, version } = await heldItem('undecryptable')
+      await a.crash()
+      await a.start()
+      await a.edit(itemId, { title: 'third' })
+      await uploadAll(a)
+      await uploadAll(a)
+
+      expect(await a.quarantined()).toEqual([itemId])
+      expect(server.items.get(itemId)!.version).toBe(version)
+    })
+
+    it('doesn\'t replace one that decrypts but won\'t merge, though an older one didn\'t decrypt', async () => {
+      const { a, itemId, blob } = await itemWithServerOnlyChange()
+      const { version } = server.items.get(itemId)!
+      failFetches(a, 'unmergeable')
+      for (let syncs = 0; syncs < REPEATED_ERROR_LIMIT; syncs += 1) await a.manifestSync()
+      expect(await a.quarantined()).toEqual([itemId])
+      // A stale read of the version before it, reported late
+      await a.services.recoveryManager.quarantine(
+        itemId, 'snapshotDecryption', { code: 'decryptionFailed' }, { serverVersion: version - 1 },
+      )
+
+      await a.restart()
+      failFetches(a, 'unmergeable')
+      await a.edit(itemId, { title: 'third' })
+      await uploadAll(a)
+
+      expect(server.items.get(itemId)!.version).toBe(version)
+      expect((await readFromServer(itemId)).blob).toEqual(blob)
+    })
   })
 
   it('reports a held item as not rewritten, and rewrites it once it has merged', async () => {
@@ -723,7 +762,7 @@ describe('holding a snapshot until the server\'s has merged', () => {
       a.services.manifestSyncManager.request('force')
       await a.poll()
 
-      expect(a.services.itemSyncState.isAwaitingSnapshot(itemId)).toBe(false)
+      expect(a.services.itemSyncState.isHeld(itemId)).toBe(false)
     })
 
     it('holds an item the device didn\'t have, which the log created without all the snapshot holds', async () => {

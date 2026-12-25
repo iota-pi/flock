@@ -165,11 +165,26 @@ describe('manualRecoveryStore', () => {
       })
       await upsertManualRecoveryEntry(accountId, { itemId: 'item-1', detail: { code: 'unspecified' }, kind: 'unknown' })
       await upsertManualRecoveryEntry(accountId, {
-        itemId: 'item-1', detail: { code: 'hydrationFailed' }, kind: 'snapshotDecryption', serverVersion: 3,
+        itemId: 'item-1', detail: { code: 'hydrationFailed' }, kind: 'unknown', serverVersion: 4,
       })
 
       const entries = await readManualRecoveryEntries(accountId)
       expect(entries[0]).toEqual(expect.objectContaining({ detail: { code: 'hydrationFailed' }, serverVersion: 4 }))
+    })
+
+    // Or a readable snapshot would count as one that won't decrypt, which an upload may replace
+    it('ignores a failure of an older version, whatever its kind', async () => {
+      await upsertManualRecoveryEntry(accountId, {
+        itemId: 'item-1', detail: { code: 'hydrationFailed' }, kind: 'unknown', serverVersion: 4,
+      })
+
+      const { changed } = await upsertManualRecoveryEntry(accountId, {
+        itemId: 'item-1', detail: { code: 'decryptionFailed' }, kind: 'snapshotDecryption', serverVersion: 3,
+      })
+
+      expect(changed).toBe(false)
+      const entries = await readManualRecoveryEntries(accountId)
+      expect(entries[0]).toEqual(expect.objectContaining({ kind: 'unknown', serverVersion: 4 }))
     })
 
     it('records a newer failed version on a stronger entry without replacing it', async () => {
