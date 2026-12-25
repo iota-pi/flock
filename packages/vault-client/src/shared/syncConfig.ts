@@ -35,15 +35,10 @@ export const SYNC_TIMEOUTS = {
   /** A tab coming back into view polls only if the last poll finished at least this long ago */
   foregroundPollMinGap: 10_000,
   /**
-   * The poll runs a manifest sync at most this often unasked, counting from the last sync that
-   * fetched the manifest, so one with item failures retries hourly rather than at every poll
+   * The poll runs a manifest sync this often unasked, counting from the last clean one, or the last
+   * this session, so one with item failures retries hourly rather than at every poll
    */
   manifestSyncInterval: 60 * 60 * 1000,
-  /**
-   * A `due` manifest sync is skipped this soon after the last clean one, unless the device has no
-   * items. `now` and `force` syncs ignore it.
-   */
-  manifestSyncMinGap: 50 * 60 * 1000,
   /** Delay before auto-restarting worker after crash */
   workerRestartDelay: 1000,
   /** Timeout for graceful worker shutdown before forcing termination */

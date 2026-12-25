@@ -136,10 +136,10 @@ export interface LegacyHooks {
    */
   migrateLocalData?: (accountId: string) => Promise<void>
   /**
-   * Fetches the manifest on every sync, rather than at most every `manifestSyncMinGap` on a device
-   * that has items, so every row on the server is seen and none in a legacy format is missed
+   * Fetches the manifest as every session starts, even if a sync ran within `manifestSyncInterval`, so
+   * every row on the server is seen and none in a legacy format is missed
    */
-  fetchManifestEverySync?: boolean
+  fetchManifestEverySession?: boolean
   /**
    * The app's data version (`SyncDomain.dataVersion`) at which a device that synced before the log
    * has reset its sync state for it (see `resetSyncState`). Below `minDataVersion` the session runs

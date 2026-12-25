@@ -173,7 +173,7 @@ beforeEach(() => {
       onActivity = vi.fn()
       onSnapshotDue = vi.fn()
       pollNow = vi.fn().mockResolvedValue(undefined)
-      syncManifest = vi.fn().mockResolvedValue({ success: true, fetchedManifest: true })
+      syncManifest = vi.fn().mockResolvedValue({ success: true })
       isAuthPaused = false
     },
   })
@@ -569,32 +569,58 @@ describe('SyncWorkerContext', () => {
   })
 
   describe('loading from the server', () => {
-    it('loads items at session start', async () => {
+    const holdItems = (itemIds: string[]) => {
+      Object.assign(context.services.indexManager, { listItemIds: vi.fn().mockResolvedValue(itemIds as ItemId[]) })
+    }
+
+    it('polls at session start, leaving manifest syncs to their schedule on a device with items', async () => {
+      holdItems(['item-1'])
+
       await context.bootstrapItems()
 
-      expect(context.services.orchestrator.syncManifest).toHaveBeenCalledWith('due')
+      expect(context.services.orchestrator.pollNow).toHaveBeenCalledTimes(1)
+      expect(context.services.orchestrator.syncManifest).not.toHaveBeenCalled()
+    })
+
+    it('asks for a manifest sync if the device still has no items after that', async () => {
+      holdItems([])
+
+      await context.bootstrapItems()
+
+      expect(context.services.orchestrator.syncManifest).toHaveBeenCalledWith('now')
+    })
+
+    it('needs no second manifest sync when the poll loaded the items', async () => {
+      holdItems([])
+      vi.mocked(context.services.orchestrator.pollNow).mockImplementation(async () => {
+        holdItems(['item-1'])
+        return true
+      })
+
+      await context.bootstrapItems()
+
+      expect(context.services.orchestrator.syncManifest).not.toHaveBeenCalled()
     })
 
     describe('when the manifest could not be fetched at session start', () => {
       beforeEach(() => {
-        vi.mocked(context.services.orchestrator.syncManifest)
-          .mockResolvedValue({ success: false, fetchedManifest: false })
+        vi.mocked(context.services.orchestrator.syncManifest).mockResolvedValue(null)
       })
 
       it('fails so that starting up is retried, on a device with no items', async () => {
-        Object.assign(context.services.indexManager, { listItemIds: vi.fn().mockResolvedValue([]) })
+        holdItems([])
 
         await expect(context.bootstrapItems()).rejects.toThrow(/Could not load/)
       })
 
       it('carries on with the items a device already has', async () => {
-        Object.assign(context.services.indexManager, { listItemIds: vi.fn().mockResolvedValue(['item-1' as ItemId]) })
+        holdItems(['item-1'])
 
         await expect(context.bootstrapItems()).resolves.toBeUndefined()
       })
 
       it('leaves an expired session to the sign-in prompt', async () => {
-        Object.assign(context.services.indexManager, { listItemIds: vi.fn().mockResolvedValue([]) })
+        holdItems([])
         Object.assign(context.services.orchestrator, { isAuthPaused: true })
 
         await expect(context.bootstrapItems()).resolves.toBeUndefined()
@@ -1200,7 +1226,6 @@ describe('SyncWorkerContext', () => {
       const ctx = await createContext('test-account-legacy', {
         decodeLegacyItem,
         legacySettings,
-        fetchManifestEverySync: true,
         uploadHeadlessSnapshots: true,
         reapplyLostDeletes: true,
       })
@@ -1209,7 +1234,6 @@ describe('SyncWorkerContext', () => {
 
       expect(depsOf<ManifestHydratorDeps>(ctx.services.manifestHydrator).decodeLegacyItem).toBe(decodeLegacyItem)
       expect(depsOf<AccountSettingsDeps>(ctx.services.accountSettings).legacySettings).toBe(legacySettings)
-      expect(manifestSync?.fetchManifestEverySync).toBe(true)
       expect(manifestSync?.level4).toBe(ctx.services.level4Migration)
       expect(depsOf<Level4MigrationDeps>(ctx.services.level4Migration).hooks).toMatchObject({
         uploadHeadlessSnapshots: true,
@@ -1217,6 +1241,15 @@ describe('SyncWorkerContext', () => {
       })
       await manifestSync?.migrateSettings?.()
       expect(migrate).toHaveBeenCalledTimes(1)
+    })
+
+    it('fetches the manifest as every session starts with `fetchManifestEverySession`, even with items', async () => {
+      const ctx = await createContext('test-account-legacy-manifest', { fetchManifestEverySession: true })
+      Object.assign(ctx.services.indexManager, { listItemIds: vi.fn().mockResolvedValue(['item-1' as ItemId]) })
+
+      await ctx.bootstrapItems()
+
+      expect(ctx.services.orchestrator.syncManifest).toHaveBeenCalledWith('now')
     })
 
     it('records no device level while synced keys are left in local metadata', async () => {

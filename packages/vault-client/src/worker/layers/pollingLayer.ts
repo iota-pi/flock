@@ -67,7 +67,6 @@ export function buildPollingLayer(context: LayerContext, deps: PollingLayerDeps)
     hydrator: manifestHydrator,
     applyServerDeletes: itemIds => itemOperations.applyServerDeletes(itemIds),
     legacy: {
-      fetchManifestEverySync: legacy.fetchManifestEverySync,
       // Without a legacy source there is nothing to move: the main app's device gate keeps out the
       // local layouts that held synced keys (a device with keys left is never recorded as migrated,
       // see `SyncWorkerContext.maxDeviceVersion`), and `AccountSettings.mutate` never writes them locally

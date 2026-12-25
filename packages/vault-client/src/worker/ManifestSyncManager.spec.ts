@@ -74,7 +74,7 @@ function createManager(deps: any): ManifestSyncManager {
 }
 
 /** A sync at `mode`, as a poll runs one that's requested */
-function sync(manager: ManifestSyncManager, mode: ManifestMode = 'due', signal = new AbortController().signal) {
+function sync(manager: ManifestSyncManager, mode: ManifestMode = 'now', signal = new AbortController().signal) {
   manager.request(mode)
   return manager.runDue(signal)
 }
@@ -197,24 +197,24 @@ describe('ManifestSyncManager', () => {
 
     it('runs nothing while nothing is requested and the periodic sync is not due', async () => {
       mockListItemIds.mockResolvedValue(['item-1'])
-      mockGetLastManifestSyncTime.mockResolvedValue(Date.now() - 49 * MINUTE)
+      mockGetLastManifestSyncTime.mockResolvedValue(Date.now() - 59 * MINUTE)
 
       expect(await manifestSyncManager.runDue(signal())).toBeNull()
 
       expect(mockFetchManifest).not.toHaveBeenCalled()
     })
 
-    it('runs the periodic sync once the minimum gap since the last clean one has passed', async () => {
+    it('runs the periodic sync an hour after the last clean one, from any session', async () => {
       mockListItemIds.mockResolvedValue(['item-1'])
-      mockGetLastManifestSyncTime.mockResolvedValue(Date.now() - 51 * MINUTE)
+      mockGetLastManifestSyncTime.mockResolvedValue(Date.now() - 60 * MINUTE)
       mockFetchManifest.mockResolvedValue({ manifest: [] })
 
-      expect(await manifestSyncManager.runDue(signal())).toMatchObject({ success: true, fetchedManifest: true })
+      expect(await manifestSyncManager.runDue(signal())).toMatchObject({ success: true })
 
       expect(mockFetchManifest).toHaveBeenCalledTimes(1)
     })
 
-    it('waits the interval, not the minimum gap, after a sync in which items failed', async () => {
+    it('waits the interval after a sync in which items failed', async () => {
       vi.useFakeTimers({ toFake: ['Date'] })
       mockListItemIds.mockResolvedValue(['item-1'])
       mockGetLastManifestSyncTime.mockResolvedValue(0)
@@ -223,7 +223,7 @@ describe('ManifestSyncManager', () => {
       })
       mockFetchSnapshotsByIds.mockResolvedValue({ items: [], deferred: ['item-2'] })
 
-      expect(await manifestSyncManager.runDue(signal())).toMatchObject({ success: false, fetchedManifest: true })
+      expect(await manifestSyncManager.runDue(signal())).toMatchObject({ success: false })
       expect(mockUpdateLastManifestSyncTime).not.toHaveBeenCalled()
       expect(manifestSyncManager.getDueAt()).toBe(Date.now() + SYNC_TIMEOUTS.manifestSyncInterval)
       expect(await manifestSyncManager.runDue(signal())).toBeNull()
@@ -250,7 +250,7 @@ describe('ManifestSyncManager', () => {
       mockGetLastManifestSyncTime.mockResolvedValue(Date.now() + 365 * 24 * 60 * MINUTE)
       mockFetchManifest.mockResolvedValue({ manifest: [] })
 
-      expect(await manifestSyncManager.runDue(signal())).toMatchObject({ success: true, fetchedManifest: true })
+      expect(await manifestSyncManager.runDue(signal())).toMatchObject({ success: true })
 
       expect(mockUpdateLastManifestSyncTime).toHaveBeenCalledWith(Date.now())
       expect(manifestSyncManager.getDueAt()).toBe(Date.now() + SYNC_TIMEOUTS.manifestSyncInterval)
@@ -267,7 +267,7 @@ describe('ManifestSyncManager', () => {
       vi.setSystemTime(realTime)
 
       expect(manifestSyncManager.getDueAt()).toBeLessThanOrEqual(realTime)
-      expect(await manifestSyncManager.runDue(signal())).toMatchObject({ fetchedManifest: true })
+      expect(await manifestSyncManager.runDue(signal())).toMatchObject({ success: true })
       expect(await manifestSyncManager.runDue(signal())).toBeNull()
     })
 
@@ -278,19 +278,19 @@ describe('ManifestSyncManager', () => {
       mockFetchManifest.mockResolvedValue({ manifest: [{ itemId: 'item-2', version: 1 }] })
       mockFetchSnapshotsByIds.mockResolvedValue({ items: [], deferred: ['item-2'] })
 
-      expect(await manifestSyncManager.runDue(signal())).toMatchObject({ success: false, fetchedManifest: true })
+      expect(await manifestSyncManager.runDue(signal())).toMatchObject({ success: false })
 
       expect(manifestSyncManager.getDueAt()).toBe(Date.now() + SYNC_TIMEOUTS.manifestSyncInterval)
       expect(await manifestSyncManager.runDue(signal())).toBeNull()
     })
 
     it('is due now while a sync is requested', async () => {
-      manifestSyncManager.request('due')
+      manifestSyncManager.request('now')
 
       expect(manifestSyncManager.getDueAt(1234)).toBe(1234)
     })
 
-    it('runs inside the minimum gap when one is requested now, and says it fetched the manifest', async () => {
+    it('runs soon after a clean sync when one is requested', async () => {
       mockListItemIds.mockResolvedValue(['item-1'])
       mockGetLastManifestSyncTime.mockResolvedValue(Date.now())
       mockFetchManifest.mockResolvedValue({
@@ -300,20 +300,20 @@ describe('ManifestSyncManager', () => {
       const onManifestSynced = vi.fn()
       const manager = createManager({ ...depsObj, onManifestSynced } as any)
 
-      expect(await sync(manager, 'now')).toMatchObject({ fetchedManifest: true })
+      await sync(manager, 'now')
 
       expect(mockFetchManifest).toHaveBeenCalledTimes(1)
       expect(onManifestSynced.mock.calls).toEqual([[{ serverItemIds: ['item-1'], unmerged: ['item-1'] }]])
     })
 
-    it('runs one sync for several requests, at the strongest mode', async () => {
+    it('runs one sync for several requests', async () => {
       mockListItemIds.mockResolvedValue(['item-1'])
       mockGetLastManifestSyncTime.mockResolvedValue(Date.now())
       mockFetchManifest.mockResolvedValue({ manifest: [] })
       manifestSyncManager.request('now')
-      manifestSyncManager.request('due')
+      manifestSyncManager.request('now')
 
-      expect(await manifestSyncManager.runDue(signal())).toMatchObject({ fetchedManifest: true })
+      expect(await manifestSyncManager.runDue(signal())).toMatchObject({ success: true })
       expect(await manifestSyncManager.runDue(signal())).toBeNull()
 
       expect(mockFetchManifest).toHaveBeenCalledTimes(1)
@@ -329,7 +329,7 @@ describe('ManifestSyncManager', () => {
 
       mockGetLastManifestSyncTime.mockResolvedValue(Date.now())
       mockFetchManifest.mockResolvedValue({ manifest: [] })
-      expect(await manifestSyncManager.runDue(signal())).toMatchObject({ fetchedManifest: true })
+      expect(await manifestSyncManager.runDue(signal())).toMatchObject({ success: true })
     })
 
     it('throws when the manifest cannot be fetched on a device with no items', async () => {
@@ -339,13 +339,13 @@ describe('ManifestSyncManager', () => {
       await expect(sync(manifestSyncManager)).rejects.toThrow('Network offline')
     })
 
-    it('counts a sync that merged only some items as having fetched the manifest', async () => {
+    it('doesn\'t count a sync that merged only some items as a success', async () => {
       mockFetchManifest.mockResolvedValue({
         manifest: [{ itemId: 'item-1', version: 1 }],
       })
       mockFetchSnapshotsByIds.mockResolvedValue({ items: [], deferred: ['item-1'] })
 
-      expect(await sync(manifestSyncManager, 'now')).toMatchObject({ success: false, fetchedManifest: true })
+      expect(await sync(manifestSyncManager, 'now')).toMatchObject({ success: false })
     })
 
     it('fails when a snapshot request fails as a whole, so the poll backs off (rule 4)', async () => {
@@ -370,25 +370,20 @@ describe('ManifestSyncManager', () => {
       /** Whether a sync is requested. The periodic one is never due at this time. */
       const isRequested = (manager = manifestSyncManager) => manager.getDueAt(1234) === 1234
 
-      it.each<[ManifestMode, 'fetches' | 'skips']>([
-        ['due', 'skips'],
-        ['now', 'fetches'],
-        ['force', 'fetches'],
-      ])('uses up a `%s` request with a sync that %s the manifest', async (mode, outcome) => {
+      it.each<ManifestMode>(['now', 'force'])('uses up a `%s` request with one sync', async mode => {
         manifestSyncManager.request(mode)
         expect(isRequested()).toBe(true)
 
         const result = await manifestSyncManager.runDue(signal())
 
-        const fetchedManifest = outcome === 'fetches'
-        expect(result).toEqual({ success: true, fetchedManifest })
-        expect(mockFetchManifest).toHaveBeenCalledTimes(fetchedManifest ? 1 : 0)
+        expect(result).toEqual({ success: true })
+        expect(mockFetchManifest).toHaveBeenCalledTimes(1)
         expect(isRequested()).toBe(false)
         expect(await manifestSyncManager.runDue(signal())).toBeNull()
       })
 
       it('uses up the request with a sync the poll runs itself, so nothing is left for later', async () => {
-        manifestSyncManager.request('due')
+        manifestSyncManager.request('now')
 
         await manifestSyncManager.sync('now', signal())
 
@@ -419,7 +414,7 @@ describe('ManifestSyncManager', () => {
 
         it('never weakens a request, whichever comes first', async () => {
           manifestSyncManager.request('force')
-          manifestSyncManager.request('due')
+          manifestSyncManager.request('now')
 
           await manifestSyncManager.runDue(signal())
 
@@ -428,7 +423,7 @@ describe('ManifestSyncManager', () => {
 
         it('keeps the stronger mode when a sync throws after a weaker request came in', async () => {
           mockFetchManifest.mockImplementationOnce(async () => {
-            manifestSyncManager.request('due')
+            manifestSyncManager.request('now')
             throw new TypeError(FETCH_FAILED)
           })
           manifestSyncManager.request('force')
@@ -450,7 +445,7 @@ describe('ManifestSyncManager', () => {
         await manifestSyncManager.runDue(signal())
         expect(isRequested()).toBe(true)
 
-        expect(await manifestSyncManager.runDue(signal())).toMatchObject({ fetchedManifest: true })
+        expect(await manifestSyncManager.runDue(signal())).toMatchObject({ success: true })
         expect(isRequested()).toBe(false)
         expect(mockFetchManifest).toHaveBeenCalledTimes(2)
       })
@@ -521,44 +516,6 @@ describe('ManifestSyncManager', () => {
   })
 
   describe('gating & lifecycle', () => {
-
-    it('skips sync if known items exist and the last sync was within the minimum gap', async () => {
-      mockListItemIds.mockResolvedValue(['item-1'])
-      mockGetLastManifestSyncTime.mockResolvedValue(Date.now() - 49 * 60 * 1000)
-
-      const result = await sync(manifestSyncManager)
-
-      expect(result).toEqual({ success: true, fetchedManifest: false })
-      expect(mockFetchManifest).not.toHaveBeenCalled()
-    })
-
-    it('forces sync when force=true even within the minimum gap', async () => {
-      mockListItemIds.mockResolvedValue(['item-1'])
-      mockGetLastManifestSyncTime.mockResolvedValue(Date.now() - 3600 * 1000)
-      mockFetchManifest.mockResolvedValue({ manifest: [{ itemId: 'item-1' }] })
-
-      await sync(manifestSyncManager, 'force')
-
-      expect(mockFetchManifest).toHaveBeenCalledWith({ account: 'acc-123' }, { signal: expect.any(AbortSignal) })
-    })
-
-    it('does not skip a due sync when the last one was recorded by a clock that was ahead', async () => {
-      mockListItemIds.mockResolvedValue(['item-1'])
-      mockGetLastManifestSyncTime.mockResolvedValue(Date.now() + 365 * 24 * 60 * 60 * 1000)
-      mockFetchManifest.mockResolvedValue({ manifest: [] })
-
-      expect(await sync(manifestSyncManager)).toMatchObject({ fetchedManifest: true })
-    })
-
-    it('syncs once the minimum gap has passed', async () => {
-      mockListItemIds.mockResolvedValue(['item-1'])
-      mockGetLastManifestSyncTime.mockResolvedValue(Date.now() - 51 * 60 * 1000)
-      mockFetchManifest.mockResolvedValue({ manifest: [{ itemId: 'item-1' }] })
-
-      await sync(manifestSyncManager)
-
-      expect(mockFetchManifest).toHaveBeenCalledWith({ account: 'acc-123' }, { signal: expect.any(AbortSignal) })
-    })
 
     // The poll classifies it, and pauses for sign-in
     it('throws when there is no session to fetch the manifest with', async () => {
@@ -805,19 +762,6 @@ describe('ManifestSyncManager', () => {
     })
   })
 
-  describe('fetchManifestEverySync', () => {
-    it('fetches the manifest even when a sync ran within the day', async () => {
-      mockListItemIds.mockResolvedValue(['item-1' as ItemId])
-      mockGetLastManifestSyncTime.mockResolvedValue(Date.now() - 1000)
-      mockFetchManifest.mockResolvedValue({ manifest: [] })
-      const manager = createManager({ ...depsObj, legacy: { fetchManifestEverySync: true } } as any)
-
-      await sync(manager)
-
-      expect(mockFetchManifest).toHaveBeenCalledTimes(1)
-    })
-  })
-
   describe('onSyncedWithoutFailures', () => {
     it('is called after a sync in which every item hydrated', async () => {
       const onSyncedWithoutFailures = vi.fn()
@@ -826,17 +770,6 @@ describe('ManifestSyncManager', () => {
       mockListItemIds.mockResolvedValue([])
 
       await expect(sync(manager)).resolves.toMatchObject({ success: true })
-      expect(onSyncedWithoutFailures).toHaveBeenCalledTimes(1)
-    })
-
-    it('is called when the sync is skipped because a clean sync ran recently', async () => {
-      const onSyncedWithoutFailures = vi.fn()
-      const manager = createManager({ ...depsObj, onSyncedWithoutFailures } as any)
-      mockListItemIds.mockResolvedValue(['item-1'])
-      mockGetLastManifestSyncTime.mockResolvedValue(Date.now() - 1000)
-
-      await expect(sync(manager)).resolves.toMatchObject({ success: true })
-      expect(mockFetchManifest).not.toHaveBeenCalled()
       expect(onSyncedWithoutFailures).toHaveBeenCalledTimes(1)
     })
 
@@ -1562,7 +1495,7 @@ describe('ManifestSyncManager', () => {
       const result = await sync(manifestSyncManager)
 
       expect(depsObj.itemSyncState.recordMerged).toHaveBeenCalledWith([{ itemId: 'item-ok', version: 2 }])
-      expect(result).toMatchObject({ success: false, fetchedManifest: true })
+      expect(result).toMatchObject({ success: false })
       expect(mockUpdateLastManifestSyncTime).not.toHaveBeenCalled()
     })
 
