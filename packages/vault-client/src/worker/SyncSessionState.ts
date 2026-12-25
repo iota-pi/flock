@@ -6,14 +6,10 @@ import { OutboundQuota } from './OutboundQuota'
  * online state, and the context marks the session shut down before stopping its components.
  */
 export class SyncSessionState {
-  private online: boolean
+  private online = true
   private shutDown = false
   /** One deferral for pushes and snapshot uploads alike, after the server refused one for a quota */
   readonly outboundQuota = new OutboundQuota()
-
-  constructor(options: { isOnline?: boolean } = {}) {
-    this.online = options.isOnline ?? true
-  }
 
   get isOnline(): boolean {
     return this.online
