@@ -1,0 +1,155 @@
+import { IDBFactory, IDBKeyRange } from 'fake-indexeddb'
+import * as Automerge from '@automerge/automerge/slim'
+import type { DocHandle, DocumentId } from '@automerge/automerge-repo/slim'
+import type { ItemId } from '@vault/shared'
+import type { RepoDoc } from '../docStore/AutomergeDocStore'
+import { AutomergeRepoManager, type AutomergeStorageAdapter } from '../AutomergeRepoManager'
+import type { LocalCipher } from '../localEncryption/LocalCipher'
+import { createSealedRecordCodec } from '../localEncryption/sealedRecordCodec'
+import { toDocumentIdFromItemId } from '../utils/automerge'
+import { VaultIndexedDBStorageAdapter } from '../VaultIndexedDBStorageAdapter'
+import { createTestLocalCipher, seededRandom } from './testUtils'
+
+/** Long enough that a doc is stored only when a test flushes it */
+export const NEVER_SAVE_MS = 60_000
+
+export type Handle = Pick<DocHandle<RepoDoc>, 'doc' | 'change' | 'on' | 'off'>
+
+/** What the engine needs from whatever loads and saves its docs */
+export interface DocStorage {
+  find(id: DocumentId): Promise<Handle>
+  import(binary: Uint8Array, id: DocumentId): Handle
+  /** The doc if it's loaded */
+  peek(id: DocumentId): Handle | undefined
+  flush(ids?: DocumentId[]): Promise<void>
+  /** Drops the doc and its stored chunks */
+  delete(id: DocumentId): Promise<void>
+  close(): Promise<void>
+}
+
+export type OpenDocStorage = (adapter: VaultIndexedDBStorageAdapter, saveDelayMs: number) => DocStorage
+
+/** Storage as the engine sets it up */
+export const openEngineDocs: OpenDocStorage = (adapter, saveDelayMs) => {
+  const manager = new AutomergeRepoManager('account', adapter, { saveDebounceRate: saveDelayMs })
+  const { repo, storage } = manager
+  let closing: Promise<void> | undefined
+  return {
+    find: id => repo.find<RepoDoc>(id),
+    import: (binary, docId) => repo.import<RepoDoc>(binary, { docId }),
+    peek: id => repo.handles[id] as Handle | undefined,
+    flush: ids => repo.flush(ids),
+    delete: async id => {
+      repo.delete(id)
+      await storage.removeRange([id])
+    },
+    close: () => {
+      // The Repo stores an ID of its own as it starts, and doesn't handle finding the storage closed
+      closing ??= repo.storageId().then(() => manager.close())
+      return closing
+    },
+  }
+}
+
+/** The local database of a test's one device, sealed as the app's is */
+export class TestDisk {
+  private constructor(private readonly cipher: LocalCipher) {}
+
+  static async create(): Promise<TestDisk> {
+    vi.stubGlobal('indexedDB', new IDBFactory())
+    vi.stubGlobal('IDBKeyRange', IDBKeyRange)
+    return new TestDisk(await createTestLocalCipher())
+  }
+
+  openAdapter(cipher = this.cipher): VaultIndexedDBStorageAdapter {
+    return new VaultIndexedDBStorageAdapter('docs', { codec: createSealedRecordCodec(() => cipher) })
+  }
+
+  private async withAdapter<T>(task: (adapter: VaultIndexedDBStorageAdapter) => Promise<T>, cipher?: LocalCipher): Promise<T> {
+    const adapter = this.openAdapter(cipher)
+    try {
+      return await task(adapter)
+    } finally {
+      await adapter.close()
+    }
+  }
+
+  chunks(id: DocumentId): Promise<{ key: string[]; data: Uint8Array | undefined }[]> {
+    return this.withAdapter(adapter => adapter.loadRange([id]))
+  }
+
+  async keys(id: DocumentId): Promise<string[]> {
+    return (await this.chunks(id)).map(({ key }) => key.join('/'))
+  }
+
+  write(key: string[], data: Uint8Array): Promise<void> {
+    return this.withAdapter(adapter => adapter.save(key, data))
+  }
+
+  /** Stores a chunk that this device's key can't open */
+  async writeUnreadable(key: string[]): Promise<void> {
+    await this.withAdapter(adapter => adapter.save(key, new Uint8Array([1])), await createTestLocalCipher())
+  }
+
+  remove(key: string[]): Promise<void> {
+    return this.withAdapter(adapter => adapter.remove(key))
+  }
+
+  /** The doc held by the chunks on disk, read without the code under test. Null when there are none. */
+  async readDoc(id: DocumentId): Promise<Automerge.Doc<RepoDoc> | null> {
+    const chunks = await this.chunks(id)
+    if (chunks.length === 0) return null
+    return chunks.reduce(
+      (doc, { data }) => Automerge.loadIncremental(doc, data!),
+      Automerge.init<RepoDoc>(),
+    )
+  }
+}
+
+export type WriteMethod = 'save' | 'remove' | 'removeRange'
+const WRITE_METHODS: WriteMethod[] = ['save', 'remove', 'removeRange']
+
+/** Calls `before` ahead of each of the adapter's writes, which waits for it and fails if it throws */
+export function interceptWrites(
+  adapter: AutomergeStorageAdapter,
+  before: (method: WriteMethod, key: string[], write: () => Promise<void>) => Promise<void>,
+): void {
+  for (const method of WRITE_METHODS) {
+    const original = adapter[method].bind(adapter) as (key: string[], data?: Uint8Array) => Promise<void>
+    vi.spyOn(adapter, method).mockImplementation(async (key: string[], data?: Uint8Array) => {
+      await before(method, key, () => original(key, data))
+    })
+  }
+}
+
+/**
+ * Stops the adapter taking writes as a dying tab does, at its nth (from 0). With `reachesDisk` that
+ * write is stored, but its caller never hears.
+ */
+export function crashAtWrite(
+  adapter: AutomergeStorageAdapter,
+  n: number,
+  { reachesDisk }: { reachesDisk: boolean },
+): { hasCrashed: () => boolean } {
+  let count = 0
+  interceptWrites(adapter, async (_method, _key, write) => {
+    const index = count
+    count += 1
+    if (index < n || (index === n && reachesDisk)) await write()
+    if (index >= n) throw new DOMException('The device crashed', 'AbortError')
+  })
+  return { hasCrashed: () => count > n }
+}
+
+export const docIdOf = (id: string) => toDocumentIdFromItemId(id as ItemId)
+
+/** Text that doesn't compress to almost nothing, so chunk sizes follow the lengths of edits */
+export function randomText(length: number, seed: number): string {
+  const random = seededRandom(seed)
+  return Array.from({ length }, () => String.fromCharCode(33 + Math.floor(random() * 90))).join('')
+}
+
+/** A new doc large enough that its first edits are saved as incremental chunks */
+export function largeDocBinary(): Uint8Array {
+  return Automerge.save(Automerge.from<RepoDoc>({ body: randomText(4000, 1) }))
+}
