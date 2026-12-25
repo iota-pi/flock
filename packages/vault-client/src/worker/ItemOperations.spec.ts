@@ -31,6 +31,9 @@ describe('ItemOperations', () => {
   let replaceServerSnapshotMock: any
   let getAutomergeItemMock: any
   let flushToStorageMock: any
+  let hasDataInStorageMock: any
+  let isLocallyUnreadableMock: any
+  let forgetPendingChangesMock: any
 
   beforeEach(() => {
     vi.clearAllMocks()
@@ -46,6 +49,9 @@ describe('ItemOperations', () => {
     replaceServerSnapshotMock = vi.fn().mockResolvedValue(undefined)
     getAutomergeItemMock = vi.fn()
     flushToStorageMock = vi.fn().mockResolvedValue(undefined)
+    hasDataInStorageMock = vi.fn().mockResolvedValue(true)
+    isLocallyUnreadableMock = vi.fn().mockReturnValue(false)
+    forgetPendingChangesMock = vi.fn().mockResolvedValue(undefined)
 
     deps = {
       accountId: 'account-1',
@@ -53,6 +59,7 @@ describe('ItemOperations', () => {
         changeDocument: changeDocumentMock,
         getAutomergeItem: getAutomergeItemMock,
         flushToStorage: flushToStorageMock,
+        hasDataInStorage: hasDataInStorageMock,
         codec: { ...passthroughCodec, isCorrupt: (doc: VaultDoc) => doc.type === 'error' },
       } as any,
       indexManager: {
@@ -63,7 +70,9 @@ describe('ItemOperations', () => {
       eventHub: {
         emit: emitMock,
       } as any,
+      isLocallyUnreadable: isLocallyUnreadableMock,
       markDocumentDirty: markDocumentDirtyMock,
+      forgetPendingChanges: forgetPendingChangesMock,
       replaceServerSnapshot: replaceServerSnapshotMock,
       isHeld: () => false,
       recoveryManager: new RecoveryManager({ accountId: 'account-1', eventHub: { emit: emitMock } as any }),
@@ -552,6 +561,51 @@ describe('ItemOperations', () => {
       getAutomergeItemMock.mockResolvedValue(null)
 
       await expect(operations.recreateOversizedItem('missing-item' as ItemId)).rejects.toThrow('No local item found')
+    })
+  })
+
+  describe('applyServerDeletes', () => {
+    const id = 'item-1' as ItemId
+
+    it('stores the doc\'s delete before the index records it, without marking it for a push', async () => {
+      const doc: Record<string, unknown> = { id, name: 'Alice' }
+      changeDocumentMock.mockImplementation(async (_itemId: ItemId, change: (draft: any) => void) => {
+        change(doc)
+        return true
+      })
+
+      expect(await operations.applyServerDeletes([id])).toEqual([])
+
+      expect(doc.deleted).toBe(true)
+      expect(flushToStorageMock.mock.invocationCallOrder[0])
+        .toBeLessThan(removeItemIdsMock.mock.invocationCallOrder[0])
+      expect(removeItemIdsMock).toHaveBeenCalledWith([id])
+      expect(markDocumentDirtyMock).not.toHaveBeenCalled()
+    })
+
+    it.each([
+      { problem: 'won\'t decrypt', unreadable: true },
+      { problem: 'has no local data', unreadable: false },
+    ])('deletes an item from the index alone when its doc $problem', async ({ unreadable }) => {
+      changeDocumentMock.mockResolvedValue(false)
+      isLocallyUnreadableMock.mockReturnValue(unreadable)
+      hasDataInStorageMock.mockResolvedValue(unreadable)
+
+      expect(await operations.applyServerDeletes([id])).toEqual([])
+
+      expect(removeItemIdsMock).toHaveBeenCalledWith([id])
+      expect(forgetPendingChangesMock).toHaveBeenCalledWith(id)
+      expect(mockRemoveManualRecoveryEntryByItemId).toHaveBeenCalledWith('account-1', id)
+    })
+
+    it('leaves an item whose readable doc couldn\'t take the delete, such as one that loads too slowly', async () => {
+      changeDocumentMock.mockResolvedValue(false)
+
+      expect(await operations.applyServerDeletes([id])).toEqual([id])
+
+      expect(removeItemIdsMock).not.toHaveBeenCalled()
+      expect(forgetPendingChangesMock).not.toHaveBeenCalled()
+      expect(mockRemoveManualRecoveryEntryByItemId).not.toHaveBeenCalled()
     })
   })
 

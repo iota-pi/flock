@@ -89,6 +89,7 @@ function shutDownSession(): SyncSessionState {
 describe('ManifestSyncManager', () => {
   let manifestSyncManager: ManifestSyncManager
   let storeItemsSpy: any
+  let applyServerDeletesSpy: any
   let migrateLegacySettingsSpy: any
   let depsObj: {
     accountId: string
@@ -126,7 +127,8 @@ describe('ManifestSyncManager', () => {
       requestNow: vi.fn(),
     } as any
 
-    storeItemsSpy = vi.fn().mockResolvedValue(undefined)
+    storeItemsSpy = vi.fn().mockResolvedValue([])
+    applyServerDeletesSpy = vi.fn().mockResolvedValue([])
     migrateLegacySettingsSpy = vi.fn().mockResolvedValue(undefined)
 
     depsObj = {
@@ -137,6 +139,7 @@ describe('ManifestSyncManager', () => {
       snapshotSchedule: mockSnapshotSchedule,
       keys,
       storeItems: storeItemsSpy,
+      applyServerDeletes: applyServerDeletesSpy,
       legacy: { migrateSettings: migrateLegacySettingsSpy },
       recoveryManager: new RecoveryManager({ accountId: 'acc-123', eventHub: new ClientEventHub() }),
       apiClient: new SyncApiClient(),
@@ -151,6 +154,7 @@ describe('ManifestSyncManager', () => {
         confirmPulledChanges: vi.fn().mockResolvedValue(undefined),
         dirtyCount: 0,
         noteServerVersion: vi.fn().mockReturnValue(true),
+        listWithServerHeads: vi.fn().mockReturnValue([]),
       },
     } as any
 
@@ -617,7 +621,7 @@ describe('ManifestSyncManager', () => {
         expect.objectContaining({ item: 'item-legacy', cipher: 'legacy-cipher' }),
         expect.objectContaining({ ensureKey: expect.any(Function) }),
       )
-      expect(storeItemsSpy).toHaveBeenCalledWith([{ id: 'item-deleted', deleted: true }], { markDirty: false })
+      expect(applyServerDeletesSpy).toHaveBeenCalledWith(['item-deleted'])
       // Decoded legacy items upload a snapshot straight away
       expect(storeItemsSpy).toHaveBeenCalledWith(
         [{ id: 'item-legacy', type: 'person', name: 'Alice' }],
@@ -1519,11 +1523,8 @@ describe('ManifestSyncManager', () => {
       // Must NOT fetch snapshot payload for deleted item
       expect(mockFetchSnapshotsByIds).not.toHaveBeenCalled()
 
-      // Must store tombstone locally with markDirty: false
-      expect(storeItemsSpy).toHaveBeenCalledWith(
-        [{ id: 'item-local', deleted: true }],
-        { markDirty: false }
-      )
+      // Must apply the delete locally
+      expect(applyServerDeletesSpy).toHaveBeenCalledWith(['item-local'])
 
       // Must NOT push item-local upstream
       expect(depsObj.snapshotSchedule.markItemDirty).not.toHaveBeenCalled()
@@ -1537,6 +1538,23 @@ describe('ManifestSyncManager', () => {
       ])
 
       expect(result).toMatchObject({ added: [], success: true })
+    })
+
+    it('records no version for a delete it couldn\'t apply, and doesn\'t count the sync as complete', async () => {
+      mockListItemIds.mockResolvedValue(['item-ok', 'item-stuck'])
+      mockFetchManifest.mockResolvedValue({
+        manifest: [
+          { itemId: 'item-ok', version: 2, isDeleted: true },
+          { itemId: 'item-stuck', version: 3, isDeleted: true },
+        ],
+      })
+      applyServerDeletesSpy.mockResolvedValue(['item-stuck'])
+
+      const result = await sync(manifestSyncManager)
+
+      expect(depsObj.itemSyncState.recordMerged).toHaveBeenCalledWith([{ itemId: 'item-ok', version: 2 }])
+      expect(result).toMatchObject({ success: false, fetchedManifest: true })
+      expect(mockUpdateLastManifestSyncTime).not.toHaveBeenCalled()
     })
 
     it('does NOT fetch or resurrect locally tombstoned items during forced sync when server has older active snapshot (C5 fix)', async () => {
@@ -1681,16 +1699,14 @@ describe('ManifestSyncManager', () => {
         await manifestSyncManager['pushLocalUpdates']({
           missingIds: [],
           upstreamIds: ['item-up-1' as ItemId, 'item-up-2' as ItemId],
-          locallyTombstonedSnapshots: [{ id: 'item-tomb-1', deleted: true } as any],
+          serverDeletedIds: ['item-tomb-1' as ItemId],
           deletedVersionUpdates: [['item-tomb-1' as ItemId, 3]],
+          deletedQuarantinedIds: [],
           knownSet: new Set(),
           tombstoneSet: new Set(),
         })
 
-        expect(storeItemsSpy).toHaveBeenCalledWith(
-          [{ id: 'item-tomb-1', deleted: true }],
-          { markDirty: false },
-        )
+        expect(applyServerDeletesSpy).toHaveBeenCalledWith(['item-tomb-1'])
         expect(depsObj.snapshotSchedule.deleteDirtyItem).toHaveBeenCalledWith('item-tomb-1')
         expect(depsObj.itemSyncState.recordMerged).toHaveBeenCalledWith([
           { itemId: 'item-tomb-1', version: 3 },
@@ -1699,15 +1715,16 @@ describe('ManifestSyncManager', () => {
         expect(depsObj.snapshotSchedule.markItemDirty).toHaveBeenCalledWith('item-up-2', 0)
       })
 
-      it('calls deleteDirtyItem on server-deleted items even if storeItems throws', async () => {
-        storeItemsSpy.mockRejectedValueOnce(new Error('Storage failure'))
+      it('calls deleteDirtyItem on server-deleted items even if applying the deletes throws', async () => {
+        applyServerDeletesSpy.mockRejectedValueOnce(new Error('Storage failure'))
 
         await expect(
           manifestSyncManager['pushLocalUpdates']({
             missingIds: [],
             upstreamIds: [],
-            locallyTombstonedSnapshots: [{ id: 'item-fail-1', deleted: true } as any],
+            serverDeletedIds: ['item-fail-1' as ItemId],
             deletedVersionUpdates: [['item-fail-1' as ItemId, 3]],
+            deletedQuarantinedIds: [],
             knownSet: new Set(),
             tombstoneSet: new Set(),
           }),

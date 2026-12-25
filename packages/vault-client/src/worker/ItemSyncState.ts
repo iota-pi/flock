@@ -189,6 +189,10 @@ export class ItemSyncState {
     return this.items.get(itemId)?.serverHeads !== undefined
   }
 
+  listWithServerHeads(): ItemId[] {
+    return Array.from(this.items.keys()).filter(itemId => this.hasServerHeads(itemId))
+  }
+
   /** Records heads whose every ancestor is on the server */
   setServerHeads(itemId: ItemId, heads: string[]): void {
     if (this.stopped) return

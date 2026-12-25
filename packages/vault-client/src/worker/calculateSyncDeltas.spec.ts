@@ -3,7 +3,7 @@ import type { ItemId } from '@vault/shared'
 
 describe('calculateSyncDeltas', () => {
   describe('calculateSyncDeltas', () => {
-    it('partitions deltas correctly into missingIds, locallyTombstonedSnapshots, and upstreamIds', () => {
+    it('partitions deltas correctly into missingIds, serverDeletedIds, and upstreamIds', () => {
       const result = calculateSyncDeltas({
         manifest: [
           { itemId: 'item-new-remote' as ItemId, version: 1 },
@@ -22,7 +22,7 @@ describe('calculateSyncDeltas', () => {
       })
 
       expect(result.missingIds).toEqual(['item-new-remote'])
-      expect(result.locallyTombstonedSnapshots).toEqual([{ id: 'item-server-deleted', deleted: true }])
+      expect(result.serverDeletedIds).toEqual(['item-server-deleted'])
       expect(result.deletedVersionUpdates).toEqual([['item-server-deleted', 2]])
       expect(result.upstreamIds).toEqual(['item-local-only'])
       expect(result.knownSet.has('item-in-sync' as ItemId)).toBe(true)
@@ -142,7 +142,7 @@ describe('calculateSyncDeltas', () => {
       })
 
       expect(result.missingIds).toHaveLength(0)
-      expect(result.locallyTombstonedSnapshots).toHaveLength(0)
+      expect(result.serverDeletedIds).toHaveLength(0)
       expect(result.deletedVersionUpdates).toEqual([['item-server-del', 2]])
     })
 
@@ -159,6 +159,25 @@ describe('calculateSyncDeltas', () => {
 
       expect(result.missingIds).toEqual(['item-unindexed'])
       expect(result.tombstoneSet.has('item-unindexed' as ItemId)).toBe(false)
+      expect(result.upstreamIds).toEqual([])
+    })
+
+    it('applies a deletion to a quarantined item, even one whose version it has recorded', () => {
+      const result = calculateSyncDeltas({
+        manifest: [
+          { itemId: 'item-live' as ItemId, version: 2, isDeleted: true },
+          { itemId: 'item-gone' as ItemId, version: 2, isDeleted: true },
+        ],
+        force: false,
+        knownItemIds: ['item-live' as ItemId],
+        tombstoneItemIds: ['item-gone' as ItemId],
+        quarantinedMap: new Map([['item-live' as ItemId, {}], ['item-gone' as ItemId, {}]]),
+        baseVersions: new Map([['item-live' as ItemId, 2], ['item-gone' as ItemId, 2]]),
+      })
+
+      expect(result.serverDeletedIds).toEqual(['item-live'])
+      expect(result.deletedQuarantinedIds).toEqual(['item-gone'])
+      expect(result.missingIds).toEqual([])
       expect(result.upstreamIds).toEqual([])
     })
 
@@ -290,7 +309,7 @@ describe('calculateSyncDeltas', () => {
         ]),
       })
 
-      expect(result.locallyTombstonedSnapshots).toEqual([{ id: 'item-del', deleted: true }])
+      expect(result.serverDeletedIds).toEqual(['item-del'])
       expect(result.deletedVersionUpdates).toEqual([['item-del', 7]])
       expect(result.upstreamIds).toHaveLength(0)
     })

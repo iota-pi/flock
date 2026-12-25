@@ -168,6 +168,7 @@ Two rules (`ItemSyncState.isCovered`) keep every change in some snapshot, and ma
 - **S2. Backstop at manifest sync.** A device that holds a change must upload it if nobody else does. `ManifestSyncManager` marks an item dirty when its doc contains the server snapshot's heads and has others too. It checks:
   - snapshots newer than `baseVersion`. The dirty flag is set before the new base version is saved, so one save writes both: after a crash that kept only the version, nothing would look at the item until the grace period below ends;
   - items with pulled changes no snapshot has confirmed after a day (`pulledAt` in the sync record, `pulledChangesGrace`), which gives the author its chance first. A `pulledAt` later than now came from a clock that was ahead, and counts as past the day. Their server version equals `baseVersion`, so nothing else would look at them. `pulledAt` must be saved before the cursor passes the row, or a parked row is deleted.
+- **Edits that lost their mark.** Builds before 2026-12-25 could clear an item's mark while its doc was still loading, which left the edit only on that device. So once a manifest sync has merged what it could, `findStrandedEdits` marks each item pending whose doc has changes after its server heads and no mark. It leaves out items that are deleted, quarantined, held or didn't merge, and those the server's snapshot covers in full, so it marks nothing in normal use.
 
 **Why a stale snapshot can't stay stale.** The server refuses such an upload from a build that sends base versions, so this takes an older one. Say A and B upload snapshots that each lack the other's change, and B's, from an older build, wins. A's base version is now behind, so its next manifest sync looks at the item, finds changes B's snapshot lacks and uploads. If A never comes back, another device that pulled its change uploads once the grace period is over. So the server's snapshot can lack a change for up to an hour, or a day if A never returns. Only a device that hydrates without reading the log is affected, and a new or long-away device reads the whole retained log. If A never returns and every device that pulled the change stops syncing within the day, the log row is its only copy on the server, and it goes when the row expires.
 
@@ -273,12 +274,13 @@ Only a poll runs a manifest sync. Anything else that wants one calls `ManifestSy
 | Condition | Action |
 |---|---|
 | V_server > V_base | Fetch the snapshot and merge it into the local doc |
-| V_server > V_base and server deleted | Apply the tombstone locally |
+| Server deleted, and the item is live here | Apply the tombstone locally, quarantined or not |
+| Server deleted, not live here and V_server > V_base | Record the version |
 | V_server ≤ V_base | Do nothing |
 | Item missing from the server manifest | It was created offline, so push a snapshot |
 | Item missing from the server manifest and locally tombstoned | Don't push it (see "Tombstone uploads") |
-| Quarantined, V_server ≤ max(V_failed, V_base) | Skip (unless forced) |
-| Quarantined, V_server > max(V_failed, V_base) | Fetch the snapshot to retry recovery |
+| Quarantined and live on the server, V_server ≤ max(V_failed, V_base) | Skip (unless forced) |
+| Quarantined and live on the server, V_server > max(V_failed, V_base) | Fetch the snapshot to retry recovery |
 
 Dirty items aren't in the table, because the sync makes all of them due once it has merged what it could (see "Snapshot uploads").
 
@@ -303,6 +305,8 @@ An item whose hydration throws at `REPEATED_ERROR_LIMIT` (3) fetches in a row th
 - **`findOrCreateHandle` refuses to create a blank doc when `hasDataInStorage(itemId)`.** Without it, a handle-lookup timeout would overwrite an existing doc.
 - **Deleted content.** Every tombstone write removes the row's `snapshot`, legacy `cipher` and `heads`, keeping `metadata`, `version` and `modifiedAt`. Nothing reads a deleted item's content.
 - **The doc's delete is stored before the index tombstones it.** Otherwise a crash between the two leaves a tombstone over a live doc, which manifest sync would push as a live snapshot every round.
+- **A server's delete applies even if the doc can't take it** (`ItemOperations.applyServerDeletes`), because the doc won't decrypt or has no local data. The doc is left as it is, only the index is tombstoned, and the item's pending mark and quarantine are cleared. The order above doesn't matter here: the server already has the tombstone, so manifest sync pushes nothing over it, even if the doc becomes readable again. If a late log row then puts the item back in the index, the next manifest sync deletes the doc as well.
+- **A delete that fails for any other reason,** such as a doc that loads too slowly, leaves the item indexed and its server version unrecorded, and the next manifest sync tries again.
 
 ### Tombstone uploads
 
@@ -365,7 +369,7 @@ Snapshots and log rows are encrypted with `vault-doc:<itemId>` as AES-GCM associ
 Items that can't be synced are quarantined in `manualRecoveryStore` and shown to the user.
 
 - **The store is unsealed,** so `detail` (`ManualRecoveryDetail`) holds a fixed code plus at most a size or a stage. `quarantine` takes no error, because an error message can quote decrypted content; callers log it instead.
-- **What clears an entry.** A server-confirmed snapshot upload or an explicit user action clears any kind. `pullDecryption` also clears when an entry from another device applies, `missingChanges` when the item heals, and `snapshotDecryption` or `hydrationFailed` when the server copy merges.
+- **What clears an entry.** A server-confirmed snapshot upload, a delete from the server or an explicit user action clears any kind. `pullDecryption` also clears when an entry from another device applies, `missingChanges` when the item heals, and `snapshotDecryption` or `hydrationFailed` when the server copy merges.
 - **The inbound phases await the quarantines they record and clear,** so one that can't be written fails the poll and is tried again. Nothing that would stop the retry moves first: `ManifestHydrator` clears quarantines before recording base versions.
 - **`SnapshotPusher` and `ChangeOutbox` share `OversizedItems`,** so an item either finds too large is recorded and warned about once, until the user retries or recreates it.
 - **`SnapshotPusher` takes an item out of the queue only once its quarantine is stored.** If it can't be, the item stays dirty for the next poll, but the poll doesn't fail, so other items still upload. It clears the item by the tick it was built at, so an edit, retry or deletion made during the write stays queued.

@@ -27,7 +27,8 @@ export type HydrateItemResult =
     status: 'success'
     itemId: ItemId
     hydratedId?: ItemId
-    snapshot?: VaultDoc
+    /** Whether the server has the item deleted, which has to be applied here */
+    isServerDelete?: boolean
     /** Content decoded from a legacy format, which has to be uploaded as a snapshot */
     legacySnapshot?: VaultDoc
     /** What to record once the doc is stored */
@@ -77,7 +78,10 @@ export interface ManifestHydratorDeps {
   itemSyncState: Pick<ItemSyncState, 'recordMerged'>
   snapshotSchedule: Pick<SnapshotSchedule, 'markItemDirty'>
   keys: KeyProvider
-  storeItems: (items: VaultDoc[], options?: StoreItemsOptions) => Promise<unknown>
+  /** Stores decoded legacy items, returning the ones it couldn't store */
+  storeItems: (items: VaultDoc[], options?: StoreItemsOptions) => Promise<ItemId[]>
+  /** Applies deletes the server has, returning the items it couldn't (`ItemOperations.applyServerDeletes`) */
+  applyServerDeletes: (itemIds: ItemId[]) => Promise<ItemId[]>
   /**
    * Records an item whose snapshot didn't decrypt, with the version that failed. Awaited once the rest
    * of the batch is stored; a failure fails the fetch, so the poll fails and the item is fetched again.
@@ -206,17 +210,26 @@ export class ManifestHydrator {
 
     checkAlive(signal, () => this.isAlive())
 
-    const snapshots: VaultDoc[] = []
-    const legacySnapshots: VaultDoc[] = []
-    const hydratedIds: ItemId[] = []
-    const merged: Array<Pick<MergedSnapshot, 'itemId' | 'version' | 'heads'>> = []
-    /** The items whose server copy merged, or is deleted */
-    const settled: ItemId[] = []
+    const succeeded: Array<Extract<HydrateItemResult, { status: 'success' }>> = []
     const quarantined: ItemId[] = []
     // Run last, so a recovery store that can't be written doesn't keep the other items from being stored
     const failureReports: Array<() => Promise<void>> = []
     let hasHydrationFailures = false
     let hasMigrationRequired = false
+
+    const recordError = (itemId: ItemId, error: unknown, serverVersion: number) => {
+      hasHydrationFailures = true
+      log.error('Failed to hydrate fetched item envelope', { itemId, error })
+      const errors = (this.consecutiveErrors.get(itemId) ?? 0) + 1
+      this.consecutiveErrors.set(itemId, errors)
+      if (errors < REPEATED_ERROR_LIMIT) return
+      quarantined.push(itemId)
+      failureReports.push(async () => {
+        await this.deps.onRepeatedHydrationError?.(itemId, error, serverVersion)
+        // Only once it's recorded, so a report that failed is made again at the next failure
+        this.consecutiveErrors.delete(itemId)
+      })
+    }
 
     const results = await mapWithConcurrency(
       fetchedItems,
@@ -233,20 +246,11 @@ export class ManifestHydrator {
     )
 
     for (const result of results) {
-      if (result.status !== 'error') this.consecutiveErrors.delete(result.itemId)
+      // A success counts once it's stored, below
+      if (result.status !== 'error' && result.status !== 'success') this.consecutiveErrors.delete(result.itemId)
       switch (result.status) {
         case 'success':
-          settled.push(result.itemId)
-          if (result.hydratedId) {
-            hydratedIds.push(result.hydratedId)
-          }
-          if (result.snapshot) {
-            snapshots.push(result.snapshot)
-          }
-          if (result.legacySnapshot) {
-            legacySnapshots.push(result.legacySnapshot)
-          }
-          merged.push(result.merged)
+          succeeded.push(result)
           break
         case 'decryption_failure':
           hasHydrationFailures = true
@@ -258,24 +262,9 @@ export class ManifestHydrator {
             await this.deps.onDecryptionFailure?.(result.itemId, result.error, result.serverVersion)
           })
           break
-        case 'error': {
-          hasHydrationFailures = true
-          log.error('Failed to hydrate fetched item envelope', {
-            itemId: result.itemId,
-            error: result.error,
-          })
-          const errors = (this.consecutiveErrors.get(result.itemId) ?? 0) + 1
-          this.consecutiveErrors.set(result.itemId, errors)
-          if (errors >= REPEATED_ERROR_LIMIT) {
-            quarantined.push(result.itemId)
-            failureReports.push(async () => {
-              await this.deps.onRepeatedHydrationError?.(result.itemId, result.error, result.serverVersion)
-              // Only once it's recorded, so a report that failed is made again at the next failure
-              this.consecutiveErrors.delete(result.itemId)
-            })
-          }
+        case 'error':
+          recordError(result.itemId, result.error, result.serverVersion)
           break
-        }
         case 'key_unavailable':
           // Not quarantined, and this sync doesn't count as complete, so the next one fetches it again
           hasHydrationFailures = true
@@ -293,18 +282,36 @@ export class ManifestHydrator {
       this.deps.onMigrationRequired?.()
     }
 
-    if (snapshots.length > 0) {
-      await this.deps.storeItems(snapshots, { markDirty: false })
+    const notStored = new Set<ItemId>()
+    const deletedIds = succeeded.filter(result => result.isServerDelete).map(result => result.itemId)
+    if (deletedIds.length > 0) {
+      for (const itemId of await this.deps.applyServerDeletes(deletedIds)) notStored.add(itemId)
     }
 
+    const legacySnapshots = succeeded.flatMap(({ legacySnapshot }) => (legacySnapshot ? [legacySnapshot] : []))
     if (legacySnapshots.length > 0) {
-      await this.deps.storeItems(legacySnapshots, { markDirty: true })
+      for (const itemId of await this.deps.storeItems(legacySnapshots, { markDirty: true })) notStored.add(itemId)
     }
+
+    // Only what was stored counts as merged. The rest are fetched again, as after any other error.
+    const stored = succeeded.filter(({ merged }) => !notStored.has(merged.itemId))
+    for (const { itemId, merged } of succeeded) {
+      if (notStored.has(merged.itemId)) {
+        recordError(itemId, new Error('Failed to store the hydrated item'), merged.version)
+      } else {
+        this.consecutiveErrors.delete(itemId)
+      }
+    }
+    const merged = stored.map(result => result.merged)
+    const hydratedIds = stored.flatMap(({ hydratedId }) => (hydratedId ? [hydratedId] : []))
+    /** The items whose server copy merged, or is deleted */
+    const settled = stored.map(({ itemId }) => itemId)
 
     // The docs must be in storage before the index lists them, their base versions say this device
     // has the snapshot, or their server heads move. Otherwise a crash before the Repo's throttled save
     // leaves an item whose snapshot is never fetched again (rule 1), or heads whose changes it lacks.
-    const changedIds = [...new Set(merged.map(({ itemId }) => itemId))]
+    // Deletes are stored already, except for docs that can't be opened, which the Repo mustn't write.
+    const changedIds = [...new Set(stored.filter(result => !result.isServerDelete).map(result => result.merged.itemId))]
     try {
       await this.deps.docStore.flushToStorage(changedIds)
     } catch (error) {
@@ -350,7 +357,7 @@ export class ManifestHydrator {
         return {
           status: 'success',
           itemId,
-          snapshot: { id: item.item, deleted: true },
+          isServerDelete: true,
           merged: { itemId, version: serverVersion },
         }
       }

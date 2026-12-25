@@ -1220,7 +1220,7 @@ describe('sync log', () => {
       expect((await readFromSnapshots(itemId))?.title).toBe('second')
     })
 
-    /** Damages every stored sealed chunk of the item, so that none opens */
+    /** Damages every stored sealed chunk of the item, so that none opens. Doing it again undoes it. */
     async function damageSealedChunks(itemId: ItemId): Promise<void> {
       const documentId = toDocumentIdFromItemId(itemId)
       let damaged = 0
@@ -1240,7 +1240,7 @@ describe('sync log', () => {
               if (!cursor) return
               const { key, value } = cursor
               if (Array.isArray(key) && key[0] === documentId && value.ct) {
-                cursor.update({ ...value, ct: new Uint8Array(value.ct.length) })
+                cursor.update({ ...value, ct: new Uint8Array(value.ct).map(byte => byte ^ 0xff) })
                 damaged += 1
               }
               cursor.continue()
@@ -1308,6 +1308,130 @@ describe('sync log', () => {
       await a.replaceFromServer(itemId)
       expect(await a.quarantined()).toEqual([])
       expect((await readFromSnapshots(itemId))?.title).toBe('second')
+    })
+
+    describe('that another device deletes', () => {
+      /**
+       * A can't read its copy, which also holds an edit it never pushed, and B has deleted the item.
+       * With the log expired, A learns of that from the manifest alone.
+       */
+      async function deletedWhileUnreadable({ isLogExpired, beforeDelete }: {
+        isLogExpired: boolean
+        beforeDelete?: (itemId: ItemId) => Promise<void>
+      }) {
+        const a = await startDevice('device-a', { config: { localKeys: keys } })
+        const b = await startDevice('device-b')
+        const itemId = await a.create('item-1', { title: 'first' })
+        await a.sync()
+        await b.sync()
+        await beforeDelete?.(itemId)
+        await a.edit(itemId, { title: 'unpushed' })
+        await a.stop()
+        await damageSealedChunks(itemId)
+        await b.edit(itemId, { deleted: true })
+        await b.sync()
+        await b.stop()
+        if (isLogExpired) server.expireLog()
+        await a.start()
+        expect(await a.readDoc(itemId)).toBeUndefined()
+        await vi.waitFor(async () => expect(await a.quarantined()).toEqual([itemId]))
+        return { a, itemId, version: server.items.get(itemId)!.version }
+      }
+
+      async function readState(a: Device, itemId: ItemId) {
+        const { itemSyncState } = a.services
+        return {
+          live: await a.liveIds(),
+          tombstones: await a.tombstoneIds(),
+          quarantined: await a.quarantined(),
+          pending: await a.pending(),
+          isDirty: itemSyncState.isDirty(itemId),
+          version: itemSyncState.getBaseVersion(itemId),
+        }
+      }
+
+      /** The item is gone from A, with nothing left to push or recover */
+      const deleted = (itemId: ItemId, version: number) => (
+        { live: [], tombstones: [itemId], quarantined: [], pending: [], isDirty: false, version }
+      )
+
+      it.each([
+        { source: 'log row', isLogExpired: false },
+        { source: 'manifest entry', isLogExpired: true },
+      ])('is deleted by its $source, and stays deleted', async ({ isLogExpired }) => {
+        const { a, itemId, version } = await deletedWhileUnreadable({ isLogExpired })
+
+        await a.manifestSync()
+
+        expect(a.services.manifestSyncManager.lastResult?.success).toBe(true)
+        expect(await readState(a, itemId)).toEqual(deleted(itemId, version))
+        await a.restart()
+        await a.manifestSync()
+        expect(await readState(a, itemId)).toEqual(deleted(itemId, version))
+      })
+
+      it('is deleted though an older build recorded the delete\'s version without applying it', async () => {
+        const { a, itemId, version } = await deletedWhileUnreadable({ isLogExpired: true })
+        a.services.itemSyncState.raiseBaseVersion(itemId, version)
+
+        await a.manifestSync()
+
+        expect(await readState(a, itemId)).toEqual(deleted(itemId, version))
+      })
+
+      it('never pushes its live doc over the tombstone if the copy becomes readable again', async () => {
+        const { a, itemId, version } = await deletedWhileUnreadable({ isLogExpired: true })
+        await a.manifestSync()
+        await a.stop()
+        await damageSealedChunks(itemId)
+        await a.start()
+        const doc = await a.read(itemId)
+        expect(doc?.title).toBe('unpushed')
+        expect(doc?.deleted).toBeUndefined()
+        const { head } = server
+
+        await a.manifestSync()
+        await a.sync()
+
+        expect(server.head).toBe(head)
+        expect(server.items.get(itemId)).toEqual({ version, deleted: true })
+        expect(await readState(a, itemId)).toEqual(deleted(itemId, version))
+      })
+
+      it('is deleted again, doc and all, if a late log row reaches the copy once it\'s readable', async () => {
+        const c = await startDevice('device-c')
+        const { a, itemId } = await deletedWhileUnreadable({
+          isLogExpired: false,
+          beforeDelete: async id => {
+            await c.sync()
+            await c.edit(id, { late: true })
+          },
+        })
+        await a.manifestSync()
+        await a.stop()
+        await damageSealedChunks(itemId)
+        await a.start()
+        // C made the edit before the delete, but was offline until now
+        await c.poll()
+
+        await a.poll()
+        await a.manifestSync()
+
+        expect(await a.liveIds()).toEqual([])
+        expect(await a.quarantined()).toEqual([])
+        expect(server.items.get(itemId)?.deleted).toBe(true)
+        expect(await a.read(itemId)).toMatchObject({ deleted: true, late: true })
+      })
+
+      it('clears a quarantine reported again after the delete, such as for a late log row', async () => {
+        const { a, itemId, version } = await deletedWhileUnreadable({ isLogExpired: true })
+        await a.manifestSync()
+        await a.services.recoveryManager.reportDecryptionFailure(itemId, 'localDecryption', new Error('unreadable'))
+
+        await a.manifestSync()
+
+        expect(await readState(a, itemId)).toEqual(deleted(itemId, version))
+      })
     })
 
     it('stops reporting a restored copy as readable once it can\'t be decrypted either', async () => {

@@ -13,6 +13,7 @@ import { RecoveryManager } from '../RecoveryManager'
 import { SnapshotSchedule } from '../SnapshotSchedule'
 import { IndexStore } from '../stores/IndexStore'
 import { SyncLogDatabase } from '../stores/SyncLogDatabase'
+import { toDocumentIdFromItemId } from '../utils/automerge'
 import type { LayerContext } from './layerContext'
 
 export interface StorageLayerDeps {
@@ -89,9 +90,14 @@ export function buildStorageLayer(context: LayerContext, deps: StorageLayerDeps)
   const itemOperations = new ItemOperations({
     accountId,
     docStore,
+    isLocallyUnreadable: itemId => deps.isLocallyUnreadable(toDocumentIdFromItemId(itemId)),
     indexManager,
     eventHub: clientEventHub,
     markDocumentDirty,
+    forgetPendingChanges: async itemId => {
+      const tick = itemSyncState.getPendingTick(itemId)
+      if (tick !== undefined) await itemSyncState.clearPending(itemId, tick)
+    },
     replaceServerSnapshot: async itemId => {
       const entry = (await recoveryManager.listRecoveryItems()).find(({ itemId: id }) => id === itemId)
       await itemSyncState.replaceServerSnapshot(itemId, entry?.serverVersion)
