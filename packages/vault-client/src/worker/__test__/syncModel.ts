@@ -410,7 +410,7 @@ async function isHeldByServer(world: World, device: Device, itemId: ItemId): Pro
 
 /**
  * The user replaces the device's copy of an item with the server's, which must bring back everything
- * the server holds, in its snapshot or in the log. A healthy copy stands in for an unreadable one, and
+ * the server holds, in its snapshot or in the log. The copy counts as unreadable from a restart on, and
  * the item is left alone where the app would warn of a real loss (see `isHeldByServer`).
  */
 export class ReplaceFromServer extends DeviceCommand {
@@ -433,8 +433,7 @@ export class ReplaceFromServer extends DeviceCommand {
     world.clockOffset += FRESH_LOG_GAP_MS
     world.server.loseNextResponse = false
     await device.receiveKeys(world.keys)
-    // An unreadable copy never loads, so the device starts again with the doc not in memory
-    await device.restart()
+    await device.restart({ unreadable: [itemId] })
     markStored(model, this.device)
     await asDevice(model, world, this.device, active => active.replaceFromServer(itemId))
     const doc = await device.readDoc(itemId)
@@ -479,7 +478,7 @@ export class ReplaceWithFailedFetch extends DeviceCommand {
     world.clockOffset += FRESH_LOG_GAP_MS
     world.server.loseNextResponse = false
     await device.receiveKeys(world.keys)
-    await device.restart()
+    await device.restart({ unreadable: [itemId] })
     markStored(model, this.device)
 
     world.server.unfetchable = itemId

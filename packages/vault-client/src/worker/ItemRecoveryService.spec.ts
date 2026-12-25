@@ -28,6 +28,7 @@ describe('ItemRecoveryService', () => {
     mockDocStore = {
       hasDataInStorage: vi.fn().mockResolvedValue(true),
       readLoadedDoc: vi.fn().mockReturnValue(undefined),
+      readItemSnapshot: vi.fn(async () => mockDocStore.readLoadedDoc() ?? null),
       decodeSnapshot: vi.fn((_: ItemId, doc: unknown) => doc),
       codec: { isCorrupt: vi.fn().mockReturnValue(false) },
     }

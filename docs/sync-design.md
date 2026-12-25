@@ -71,6 +71,7 @@ For each entry of a page, in seq order: check contiguity, skip an own echo, decr
 - **Own echoes** aren't applied and don't count as "another device" for clearing a `pullDecryption` quarantine, including when a page is read again. The cursor still waits for their docs: if the acknowledgement couldn't store the doc, the row brings the changes back after a crash.
 - **Decryption always comes first.** `loadIncremental` applies what it can of truncated or garbage bytes rather than throwing, so AES-GCM authentication is what rejects a damaged row.
 - **A doc that isn't loaded** never becomes an empty one: a row with missing dependencies parks, and the rest goes through `hydrateAutomergeDocumentBinary`, which merges into stored data and refuses to create a doc over it (rule 2).
+  - **A doc counts as loaded only once it has changes** (`AutomergeDocStore.getReadyHandle`). The Repo lists an empty handle while a doc loads, and keeps it if the load fails, and `isReady` is true for both. Taken for the doc, it would have nothing to push, so its pending mark would clear, and an edit to it would start a second history. So reads, pushes and edits wait for the load. If it failed, they're refused until the next start.
 - **Applying never marks an item pending.** Server heads follow the doc only if the item isn't pending and the doc matched them before the row. Otherwise the doc has changes of its own, and moving the heads past them would mean they're never pushed.
 
 ### Gaps

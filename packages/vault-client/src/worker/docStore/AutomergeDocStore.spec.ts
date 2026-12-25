@@ -900,27 +900,17 @@ describe('AutomergeDocStore Unit Tests', () => {
       expect(waitFinished).toBe(true)
     })
 
-    it('findHandle coordinates with in-flight findOrCreateGuard promise', async () => {
+    it('waits for a doc being created elsewhere', async () => {
       const itemId = 'guard-coord-item' as ItemId
-      vi.spyOn(docStore, 'hasDataInStorage').mockResolvedValue(false)
+      const check = Promise.withResolvers<boolean>()
+      vi.spyOn(docStore, 'hasDataInStorage').mockReturnValueOnce(check.promise).mockResolvedValue(false)
 
-      let releaseCreate: () => void
-      const createPromise = docStore['findOrCreateHandle'](itemId).then(async handle => {
-        await new Promise<void>(res => { releaseCreate = res })
-        return handle
-      })
+      const created = docStore.changeDocument(itemId, draft => { draft.name = 'New' }, { createIfMissing: true })
+      const found = docStore.findHandle(itemId)
+      check.resolve(false)
 
-      // Yield microtasks so findOrCreateHandle starts and sets up the guard promise
-      await new Promise(res => setTimeout(res, 0))
-
-      // In parallel, findHandle for the same item should pick up the pending guard promise
-      const findPromise = docStore.findHandle(itemId)
-
-      releaseCreate!()
-      const [handleCreate, handleFind] = await Promise.all([createPromise, findPromise])
-
-      expect(handleCreate).toBeDefined()
-      expect(handleFind).toBe(handleCreate)
+      expect(await created).toBe(true)
+      expect((await found)?.doc()).toEqual({ name: 'New' })
     })
   })
 
