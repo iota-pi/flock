@@ -75,8 +75,6 @@ export interface ManifestSyncManagerDeps {
   onSyncedWithoutFailures?: () => void
 }
 
-export type SyncResult = { added: ItemId[], success: boolean }
-
 /**
  * How strongly a manifest sync is wanted, weakest first. `due` is skipped within `manifestSyncMinGap`
  * of the last clean sync (unless the device has no items), `now` ignores that gap, and `force` also
@@ -85,7 +83,7 @@ export type SyncResult = { added: ItemId[], success: boolean }
 export type ManifestMode = 'due' | 'now' | 'force'
 
 /** What a manifest sync came to, and whether it fetched the manifest (a skipped one didn't) */
-export type ManifestPhaseResult = SyncResult & { fetchedManifest: boolean }
+export type ManifestPhaseResult = { success: boolean, fetchedManifest: boolean }
 
 const MODE_STRENGTH: Record<ManifestMode, number> = { due: 0, now: 1, force: 2 }
 
@@ -267,7 +265,7 @@ export class ManifestSyncManager {
     if (gating.skip) {
       // Only a sync without failures records the time that lets later syncs be skipped
       this.deps.onSyncedWithoutFailures?.()
-      return { added: [], success: true, fetchedManifest: false }
+      return { success: true, fetchedManifest: false }
     }
 
     const manifest = await this.fetchRemoteManifest(signal)
@@ -297,7 +295,6 @@ export class ManifestSyncManager {
     let hasFailures = !await this.pushLocalUpdates(deltas)
     checkAlive(signal, this.isAlive)
 
-    let added: ItemId[] = []
     let unmerged: ItemId[] = []
 
     // Step 3: Fetch and hydrate remote items
@@ -310,7 +307,6 @@ export class ManifestSyncManager {
         },
         signal,
       )
-      added = hydrationResult.added
       unmerged = hydrationResult.unmerged
       hasFailures ||= hydrationResult.hasFailures
     }
@@ -339,7 +335,7 @@ export class ManifestSyncManager {
       this.deps.onSyncedWithoutFailures?.()
     }
 
-    return { added, success: !hasFailures, fetchedManifest: true }
+    return { success: !hasFailures, fetchedManifest: true }
   }
 
   /** Runs after the merge, which moves server heads, and after held items are known */

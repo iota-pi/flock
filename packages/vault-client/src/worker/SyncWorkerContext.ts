@@ -346,7 +346,7 @@ export class SyncWorkerContext {
       { name: 'DocStore', onStop: () => docStore.shutdown() },
       { name: 'SnapshotPusher', onStop: () => snapshotPusher.shutdown() },
       // Before anything syncs. A failure stops the start, which the main thread retries: without its
-      // records, a session would push no pending edits, and could upload over a held snapshot.
+      // records, a session would push no pending edits, and wouldn't know which snapshots it has merged.
       { name: 'ItemRecords', onStart: () => this.loadItemRecords(services) },
       {
         name: 'SyncLogPuller',

@@ -775,7 +775,7 @@ describe('SyncOrchestrator', () => {
     })
 
     describe('syncManifest', () => {
-      const SERVED = { added: [], success: true, fetchedManifest: true }
+      const SERVED = { success: true, fetchedManifest: true }
 
       it('returns the result of the sync the poll ran', async () => {
         orchestrator.start()
@@ -816,7 +816,7 @@ describe('SyncOrchestrator', () => {
 
         const result = await orchestrator.syncManifest('force')
 
-        expect(result).toEqual({ added: [], success: false, fetchedManifest: false })
+        expect(result).toEqual({ success: false, fetchedManifest: false })
         expect(mockManifestSyncManager.request).toHaveBeenLastCalledWith('force')
       })
 
@@ -839,7 +839,7 @@ describe('SyncOrchestrator', () => {
         await vi.advanceTimersByTimeAsync(0)
         setOnline(orchestrator, false)
 
-        await expect(synced).resolves.toEqual({ added: [], success: false, fetchedManifest: false })
+        await expect(synced).resolves.toEqual({ success: false, fetchedManifest: false })
       })
     })
   })

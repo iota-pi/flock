@@ -173,7 +173,7 @@ beforeEach(() => {
       onActivity = vi.fn()
       onSnapshotDue = vi.fn()
       pollNow = vi.fn().mockResolvedValue(undefined)
-      syncManifest = vi.fn().mockResolvedValue({ added: [], success: true, fetchedManifest: true })
+      syncManifest = vi.fn().mockResolvedValue({ success: true, fetchedManifest: true })
       isAuthPaused = false
     },
   })
@@ -575,7 +575,7 @@ describe('SyncWorkerContext', () => {
     describe('when the manifest could not be fetched at session start', () => {
       beforeEach(() => {
         vi.mocked(context.services.orchestrator.syncManifest)
-          .mockResolvedValue({ added: [], success: false, fetchedManifest: false })
+          .mockResolvedValue({ success: false, fetchedManifest: false })
       })
 
       it('fails so that starting up is retried, on a device with no items', async () => {

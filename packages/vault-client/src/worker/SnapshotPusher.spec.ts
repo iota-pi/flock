@@ -193,7 +193,7 @@ describe('SnapshotPusher', () => {
 
       for (let i = 0; i < MAX_CONSECUTIVE_SNAPSHOT_FAILURES + 1; i += 1) await push()
 
-      expect(mockConflicts.settle).toHaveBeenLastCalledWith([conflict], 1, expect.any(AbortSignal))
+      expect(mockConflicts.settle).toHaveBeenLastCalledWith([conflict], expect.any(AbortSignal))
       expect(mockRecoveryManager.quarantine).not.toHaveBeenCalled()
       expect(pusher['consecutiveFailures']['count']('item-1' as ItemId)).toBe(0)
       expect(mockTracker.clearDirty).not.toHaveBeenCalled()

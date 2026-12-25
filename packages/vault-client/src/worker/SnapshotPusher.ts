@@ -418,8 +418,7 @@ export class SnapshotPusher {
     for (const item of rejected) {
       await this.handleSnapshotFailure(item.snapshot.itemId, item.tick, 'upload')
     }
-    const live = batch.filter(({ snapshot }) => !snapshot.deleted).length
-    const settled = await this.deps.conflicts.settle(conflicts, live, signal)
+    const settled = await this.deps.conflicts.settle(conflicts, signal)
     return { isComplete: rejected.length === 0 && settled.length === conflicts.length, settled }
   }
 

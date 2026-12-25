@@ -268,7 +268,7 @@ export class SyncOrchestrator {
     manifestSyncManager.request(mode)
     await this.pollNow()
     const result = manifestSyncManager.lastResult
-    return result && result !== previous ? result : { added: [], success: false, fetchedManifest: false }
+    return result && result !== previous ? result : { success: false, fetchedManifest: false }
   }
 
   /**
