@@ -1167,8 +1167,7 @@ describe('sync log', () => {
         { code: 'decryptionFailed' },
         { serverVersion: stored.version },
       )
-      // An unreadable copy never loads, so B starts again with neither doc in memory
-      await b.restart()
+      await b.restart({ unreadable: [itemId, broken] })
       return { b, itemId, broken }
     }
 
@@ -1190,14 +1189,14 @@ describe('sync log', () => {
       expect(await b.quarantined()).toEqual([broken])
     })
 
-    /** A's item is "first" in its snapshot and "second" in the log, whose cursor A has saved past both rows */
+    /** A's item is "first" in its snapshot and "second" in the log, whose cursor A has saved past both rows. A can't read its copy. */
     async function editedSinceSnapshot() {
       const a = await startDevice('device-a')
       const itemId = await a.create('item-1', { title: 'first' })
       await a.sync()
       await a.edit(itemId, { title: 'second' })
       await a.poll()
-      await a.restart()
+      await a.restart({ unreadable: [itemId] })
       expect(await a.storedLogCursor()).toBe(server.head)
       expect(await a.pending()).toEqual([])
       return { a, itemId }
@@ -1381,7 +1380,7 @@ describe('sync log', () => {
       server.isOverStorageQuota = true
       await a.poll()
       await b.poll()
-      await b.restart()
+      await b.restart({ unreadable: [itemId] })
       await b.services.recoveryManager.quarantine(itemId, 'localDecryption', { code: 'decryptionFailed' })
 
       // The log's rows are all the server has, so restoring them is all there is to do
@@ -1409,7 +1408,7 @@ describe('sync log', () => {
       const itemId = await a.create('item-1', { title: 'on the second page' })
       await a.poll()
       await a.poll()
-      await a.restart()
+      await a.restart({ unreadable: [itemId] })
 
       await a.replaceFromServer(itemId)
 
@@ -1418,6 +1417,7 @@ describe('sync log', () => {
 
     it('fetches the snapshot after a restart when the log restored the item but the fetch failed', async () => {
       const { a, itemId } = await editedSinceSnapshot()
+      await a.restart()
       await a.uploadSnapshots()
       // Only a snapshot holds this change, so the log restores the item without it and nothing shows it's missing
       const b = await startDevice('device-b')
@@ -1426,7 +1426,7 @@ describe('sync log', () => {
       await b.editInSnapshotOnly(itemId, { blob })
       await a.manifestSync()
       expect((await a.read(itemId))?.blob).toEqual(blob)
-      await a.restart()
+      await a.restart({ unreadable: [itemId] })
       await a.services.recoveryManager.quarantine(itemId, 'localDecryption', { code: 'decryptionFailed' })
 
       // Refused on its own, which fails neither the manifest sync nor the poll
@@ -1500,6 +1500,7 @@ describe('sync log', () => {
 
       await expect(a.replaceFromServer(itemId)).rejects.toThrow('disk full')
 
+      await a.restart()
       expect((await a.read(itemId))?.title).toBe('second')
     })
 

@@ -4,12 +4,14 @@ import type { ItemId } from '@vault/shared'
 import { importKeyring, Keyring } from '../../keys/Keyring'
 import { generateVaultKey } from '../../keys/crypto'
 import { clearAccountStoreInstancesCacheForTesting } from '../../shared/createAccountStore'
+import { ItemSubscriptions } from '../ItemSubscriptions'
 import { ClientEventHub } from '../SyncEventHub'
 import { SyncOrchestrator } from '../SyncOrchestrator'
 import { SyncWorkerContext, type SyncWorkerContextConfig } from '../SyncWorkerContext'
 import type { VaultDoc } from '../../shared/types'
 import { getSyncMetadataStorage, SYNC_METADATA_KEYS } from '../stores/syncMetadataStorage'
 import { importItemSyncRecords } from '../stores/itemSyncRecords'
+import { toDocumentIdFromItemId } from '../utils/automerge'
 import { createMockLocalForagePool, mockLocalForage, type MockLocalForagePool } from './testUtils'
 import { fence, installCrashFence, unfence } from './crashFence'
 import { createSyncApiClient, type VaultServerBackend } from './vaultServers'
@@ -85,6 +87,11 @@ export interface DeviceOptions {
   config?: Partial<SyncWorkerContextConfig>
 }
 
+export interface StartOptions {
+  /** Items whose stored copy can't be read this session, standing in for one that won't decrypt */
+  unreadable?: ItemId[]
+}
+
 /**
  * A real sync engine (everything `SyncWorkerContext` builds) on its own local storage, with the real
  * API client. Devices use the name as the account ID to keep their storage apart, and the fake
@@ -106,7 +113,7 @@ export class Device {
     return this.context.services
   }
 
-  async start(): Promise<this> {
+  async start(options?: StartOptions): Promise<this> {
     this.context = new SyncWorkerContext({
       accountId: this.name,
       clientEventHub: new ClientEventHub(),
@@ -116,6 +123,9 @@ export class Device {
       ...this.options.config,
     })
     await this.context.initialize()
+    this.failReads(options?.unreadable ?? [])
+    // As the worker does, so every doc is still loading when a test's next step runs
+    new ItemSubscriptions(() => this.services.repo, () => {}).update(await this.liveIds())
     return this
   }
 
@@ -123,9 +133,26 @@ export class Device {
     await this.context.shutdown()
   }
 
-  async restart(): Promise<void> {
+  async restart(options?: StartOptions): Promise<void> {
     await this.stop()
-    await this.start()
+    await this.start(options)
+  }
+
+  /** Fails every read of these items' docs in this session, until something removes the stored copy */
+  private failReads(itemIds: ItemId[]): void {
+    if (itemIds.length === 0) return
+    const { storage } = this.services.repoManager
+    const unreadable = new Set<string>(itemIds.map(toDocumentIdFromItemId))
+    const loadRange = storage.loadRange.bind(storage)
+    const removeRange = storage.removeRange.bind(storage)
+    vi.spyOn(storage, 'loadRange').mockImplementation(async key => {
+      if (unreadable.has(key[0])) throw new Error('This copy can\'t be read')
+      return loadRange(key)
+    })
+    vi.spyOn(storage, 'removeRange').mockImplementation(async key => {
+      await removeRange(key)
+      if (key.length === 1) unreadable.delete(key[0])
+    })
   }
 
   /**

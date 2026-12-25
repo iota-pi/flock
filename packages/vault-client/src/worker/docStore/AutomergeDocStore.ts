@@ -116,14 +116,17 @@ export class AutomergeDocStore implements ItemLockCoordinator {
   }
 
   /**
-   * The repo's in-memory handle for the document, when it's ready. The Repo keeps an empty handle for a
-   * document it failed to load and calls it ready, so an unreadable one never counts: an edit or a row
-   * applied to it would start a second history under the item's ID (sync rule 2).
+   * The repo's in-memory handle for the document, once its data has loaded. The Repo lists an empty
+   * handle as soon as anything calls `find`, and keeps it if the load fails. `isReady` only says the doc
+   * isn't deleted, so a doc with no heads never counts: a push would find nothing to send and clear the
+   * item's mark, and an edit or a row applied to it would start a second history under the item's ID
+   * (sync rule 2).
    */
   private getReadyHandle(documentId: DocumentId): RepoDocHandle {
     if (this.deps.isLocallyUnreadable(documentId)) return undefined
     const handle: RepoDocHandle = this.deps.repo.handles[documentId]
-    return handle?.isReady() ? handle : undefined
+    const doc = handle?.isReady() ? handle.doc() : undefined
+    return doc && Automerge.getHeads(doc).length > 0 ? handle : undefined
   }
 
   async loadDocDataFromStorage(itemId: ItemId): Promise<Uint8Array | undefined> {

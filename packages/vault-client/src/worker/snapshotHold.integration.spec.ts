@@ -64,7 +64,7 @@ describe('holding a snapshot until the server\'s has merged', () => {
 
   /**
    * B, which never comes back, put a blob in the server's snapshot that isn't in the log. A hasn't
-   * merged it, has an edit of its own in the log, and owes the server a snapshot.
+   * merged it, has an edit of its own in the log, owes the server a snapshot, and can't read its copy.
    */
   async function itemWithServerOnlyChange() {
     const a = await startDevice('device-a')
@@ -77,8 +77,7 @@ describe('holding a snapshot until the server\'s has merged', () => {
     await b.stop()
     await a.edit(itemId, { title: 'second' })
     await a.poll()
-    // An unreadable copy never loads, so A starts again with the doc not in memory
-    await a.restart()
+    await a.restart({ unreadable: [itemId] })
     expect(a.services.itemSyncState.isDirty(itemId)).toBe(true)
     expect((await readFromServer(itemId)).blob).toEqual(blob)
     return { a, itemId, blob }
@@ -195,7 +194,7 @@ describe('holding a snapshot until the server\'s has merged', () => {
       // So that the first poll can't upload one
       server.isOverStorageQuota = true
       await a.poll()
-      await a.restart()
+      await a.restart({ unreadable: [itemId] })
       server.isOverStorageQuota = false
       expect(server.items.has(itemId)).toBe(false)
 
@@ -311,9 +310,10 @@ describe('holding a snapshot until the server\'s has merged', () => {
     /** As `itemWithServerOnlyChange`, with the first of two edits in the log hidden, so a page ends before both */
     async function itemWithHiddenEdit() {
       const setup = await itemWithServerOnlyChange()
+      await setup.a.restart()
       await setup.a.edit(setup.itemId, { title: 'third' })
       await setup.a.poll()
-      await setup.a.restart()
+      await setup.a.restart({ unreadable: [setup.itemId] })
       server.hiddenSeqs.add(server.head - 1)
       return setup
     }
@@ -533,6 +533,7 @@ describe('holding a snapshot until the server\'s has merged', () => {
 
   it('refuses to recreate an oversized item that is held, until the server\'s snapshot merges', async () => {
     const { a, itemId, blob } = await itemWithServerOnlyChange()
+    await a.restart()
     await a.services.recoveryManager.quarantine(itemId, 'oversized', { code: 'oversized', sizeKb: 400 })
     const restoreFetches = failFetches(a, 'left out')
     a.services.manifestSyncManager.request('force')
@@ -653,6 +654,7 @@ describe('holding a snapshot until the server\'s has merged', () => {
   // Uploading first would replace the only copy of the change with a snapshot that lacks it
   it('merges a newer snapshot before replacing it, in one poll', async () => {
     const { a, itemId, blob } = await itemWithServerOnlyChange()
+    await a.restart()
     const version = server.items.get(itemId)!.version
 
     await a.manifestSync()

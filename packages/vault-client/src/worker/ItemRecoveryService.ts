@@ -57,8 +57,9 @@ export class ItemRecoveryService {
     await orchestrator.runBetweenPolls(async () => {
       // A copy that has loaded is readable, such as one an earlier try restored before it failed. It's
       // only fetched again: the Repo skips storing a deleted doc that comes back with the same heads.
-      const loaded = docStore.readLoadedDoc(itemId)
-      const isReadable = loaded !== undefined && Object.keys(loaded).length > 0
+      // This waits for one that's still loading, since it may hold changes that were never pushed.
+      const loaded = await docStore.readItemSnapshot(itemId)
+      const isReadable = loaded !== null && Object.keys(loaded).length > 0
       // Both saved first. A crash then can't leave the copy gone and the cursor past the rows that restore
       // it, nor let what those rows restore replace a server snapshot that holds more.
       if (!isReadable) await puller.rewind()
