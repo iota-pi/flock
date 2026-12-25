@@ -1,6 +1,5 @@
 import {
   Repo,
-  type DocHandle,
   type Chunk,
   type StorageAdapterInterface,
   type StorageKey,
@@ -11,6 +10,7 @@ import type {
   DocStorageChecker,
   RepoDoc,
 } from './AutomergeDocStore'
+import type { LocalDocHandle } from '../LocalDocs'
 import { createTestDocStore } from '../__test__/testUtils'
 import { AbortError } from '../../utils/abort'
 import { toDocumentIdFromItemId } from '../utils/automerge'
@@ -811,7 +811,7 @@ describe('AutomergeDocStore Unit Tests', () => {
     it('snapshotFromHandle returns null for missing or non-ready handle or empty doc', () => {
       expect(docStore['snapshotFromHandle'](undefined)).toBeNull()
 
-      const mockUnready = { isReady: () => false, doc: () => ({}) } as unknown as DocHandle<RepoDoc>
+      const mockUnready = { isReady: () => false, doc: () => ({}) } as unknown as LocalDocHandle
       expect(docStore['snapshotFromHandle'](mockUnready)).toBeNull()
     })
 

@@ -69,7 +69,7 @@ export class LocalEncryptionUpgrade {
           if (!chunk.data) return false
           const kind = chunk.key[1]
           if (kind === 'snapshot' || kind === 'incremental') return true
-          // Keeps the Repo's storage ID, which other tabs' sync states refer to, on the first copy only
+          // Keeps automerge-repo's storage ID, which an older build's sync states refer to, on the first copy only
           return !hasStorageId && chunk.key.length === 1 && chunk.key[0] === STORAGE_ADAPTER_ID_KEY[0]
         })
         await Promise.all(toCopy.map(chunk => sealed.save(chunk.key, chunk.data!)))

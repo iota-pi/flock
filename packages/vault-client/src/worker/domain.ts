@@ -165,7 +165,7 @@ export interface LegacyHooks {
   /**
    * Copies the account's plaintext local data into the sealed stores, then deletes the plaintext
    * stores, returning whether none are left. Runs at every start once local storage is sealed, under
-   * the account's local data lock, before the Repo reads it. The library's is `upgradeLocalEncryption`
+   * the account's local data lock, before the docs are read. The library's is `upgradeLocalEncryption`
    * (see docs/local-encryption.md, Part 2). Without it, plaintext stores are left alone. Level 3.
    */
   upgradeLocalEncryption?: (context: LocalEncryptionUpgradeContext) => Promise<{ retired: boolean }>

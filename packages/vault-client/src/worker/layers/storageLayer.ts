@@ -1,12 +1,10 @@
-import type { DocHandle, Repo } from '@automerge/automerge-repo/slim'
-
 import { settingsDocId, type ItemId } from '@vault/shared'
 import { AccountSettings } from '../AccountSettings'
 import { AutomergeRepoManager } from '../AutomergeRepoManager'
 import { AutomergeDocStore, AutomergeIndexManager } from '../docStore'
-import type { RepoDoc } from '../docStore/AutomergeDocStore'
 import { ItemOperations } from '../ItemOperations'
 import { ItemSyncState } from '../ItemSyncState'
+import type { LocalDocHandle, LocalDocs } from '../LocalDocs'
 import type { LocalStorage } from '../localEncryption/openLocalStorage'
 import { OversizedItems } from '../OversizedItems'
 import { RecoveryManager } from '../RecoveryManager'
@@ -21,7 +19,7 @@ export interface StorageLayerDeps {
   repoSaveDebounceMs?: number
   /** Whether a document's sealed local records failed to decrypt this session */
   isLocallyUnreadable: (documentId: string) => boolean
-  onDocHandleReplaced?: (itemId: ItemId, handle: DocHandle<RepoDoc>) => void
+  onDocHandleReplaced?: (itemId: ItemId, handle: LocalDocHandle) => void
   /** Called with every indexed document ID, including the settings document */
   onIndexUpdated?: (itemIds: ItemId[]) => void
 }
@@ -32,7 +30,7 @@ export interface StorageLayer {
   syncLogDatabase: SyncLogDatabase
   itemSyncState: ItemSyncState
   repoManager: AutomergeRepoManager
-  repo: Repo
+  repo: LocalDocs
   docStore: AutomergeDocStore
   indexManager: AutomergeIndexManager
   recoveryManager: RecoveryManager

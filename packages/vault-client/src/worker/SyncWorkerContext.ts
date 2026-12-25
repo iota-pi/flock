@@ -1,6 +1,6 @@
-import type { DocHandle, DocumentId } from '@automerge/automerge-repo/slim'
+import type { DocumentId } from '@automerge/automerge-repo/slim'
 
-import type { RepoDoc } from './docStore/AutomergeDocStore'
+import type { LocalDocHandle } from './LocalDocs'
 import { IndexStore } from './stores/IndexStore'
 import { SyncLogDatabase } from './stores/SyncLogDatabase'
 import type { PendingMark } from './stores/itemSyncRecords'
@@ -86,7 +86,7 @@ export interface SyncWorkerContextConfig extends SyncSessionConfig {
    */
   onDocumentReceived?: (itemId: ItemId) => void
   /** Called when the doc store replaces an item's handle, so the Comlink layer can move its listener */
-  onDocHandleReplaced?: (itemId: ItemId, handle: DocHandle<RepoDoc>) => void
+  onDocHandleReplaced?: (itemId: ItemId, handle: LocalDocHandle) => void
   /**
    * Called with every indexed document ID, including the settings document, which the
    * `indexUpdated` event sent to the app leaves out.
@@ -102,8 +102,8 @@ export interface SyncWorkerContextConfig extends SyncSessionConfig {
    */
   localKeys?: LocalKeyWrapper
   /**
-   * How long the Repo waits after a doc changes to save it (Automerge's default otherwise). Tests
-   * lengthen it, so that a doc reaches storage only when something stores it.
+   * The least time between a doc's saves (`LocalDocs`' default otherwise). Tests lengthen it, so
+   * that a doc reaches storage only when something stores it.
    */
   repoSaveDebounceMs?: number
 }
@@ -156,7 +156,7 @@ export class SyncWorkerContext {
     return this._services
   }
 
-  /** Creates the Repo and every component that takes it, once local storage is open */
+  /** Creates the doc storage and every component that takes it, once local storage is open */
   private createComponents(local: LocalStorage): void {
     this.localStorageState = { mode: local.mode, retired: local.retired }
     this.sealedStorage = local.mode === 'sealed' ? local.storage : null
@@ -429,7 +429,7 @@ export class SyncWorkerContext {
     await this.checkDeviceDataVersion()
     // Stores only read the current layout, so the migration runs first. A failure must stop
     // initialization: starting would create an empty index, and a later migration would then keep it
-    // over the old one. Local storage is opened under the same lock, before the Repo reads from it.
+    // over the old one. Local storage is opened under the same lock, before any doc is read from it.
     const local = await this.withLocalDataLock(async () => {
       await this.legacy.migrateLocalData?.(this.accountId)
       const { upgradeLocalEncryption } = this.legacy
@@ -567,7 +567,7 @@ export class SyncWorkerContext {
    */
   private handleOpenFailure(key: string[], error: unknown): void {
     const [documentId] = key
-    // The Repo's own storage ID record isn't a document
+    // automerge-repo, which builds before `LocalDocs` used, stored an ID of its own, which isn't a document
     if (key.length < 2 || this.unreadableDocuments.has(documentId)) return
     this.unreadableDocuments.add(documentId)
     const itemId = toVaultItemIdFromAutomergeId(documentId as DocumentId)

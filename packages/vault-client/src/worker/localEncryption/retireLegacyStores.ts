@@ -37,7 +37,7 @@ async function isAccountInUse(accountId: string): Promise<boolean> {
  *
  * An engine still running on them (an old build's tab) would reconnect to fresh empty databases and
  * carry on as if the account had no data, so deletion waits until nothing else holds the account's
- * sync locks. This engine hasn't requested them yet: its Repo and active-tab lock start afterwards.
+ * sync locks. This engine hasn't requested them yet: its docs and active-tab lock start afterwards.
  * If another tab doesn't let go in time, this is retried at the next start.
  */
 export async function retireLegacyStores(options: RetireLegacyStoresOptions): Promise<boolean> {

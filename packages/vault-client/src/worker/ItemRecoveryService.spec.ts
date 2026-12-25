@@ -23,7 +23,6 @@ describe('ItemRecoveryService', () => {
   beforeEach(() => {
     mockRepoManager = {
       repo: { delete: vi.fn() },
-      storage: { removeRange: vi.fn().mockResolvedValue(undefined) },
     }
     mockDocStore = {
       hasDataInStorage: vi.fn().mockResolvedValue(true),
@@ -88,11 +87,10 @@ describe('ItemRecoveryService', () => {
       await service.replaceFromServer(itemId)
 
       expect(mockRepoManager.repo.delete).toHaveBeenCalledWith(documentId)
-      expect(mockRepoManager.storage.removeRange).toHaveBeenCalledWith([documentId])
       expect(onLocalCopyDiscarded).toHaveBeenCalledWith(documentId)
       expect(mockReconciler.reconcile).toHaveBeenCalledWith(itemId, { fetch: true })
       expect(mockManifestSyncManager.request).toHaveBeenCalledWith('now')
-      expect(mockRepoManager.storage.removeRange.mock.invocationCallOrder[0])
+      expect(mockRepoManager.repo.delete.mock.invocationCallOrder[0])
         .toBeLessThan(mockOrchestrator.pollNow.mock.invocationCallOrder[0])
       expect(mockRecoveryManager.unquarantine).toHaveBeenCalledWith(itemId)
     })
@@ -104,12 +102,10 @@ describe('ItemRecoveryService', () => {
         .toBeLessThan(mockRepoManager.repo.delete.mock.invocationCallOrder[0])
 
       mockRepoManager.repo.delete.mockClear()
-      mockRepoManager.storage.removeRange.mockClear()
       mockPuller.rewind.mockRejectedValueOnce(new Error('disk full'))
       await expect(service.replaceFromServer('item-1' as ItemId)).rejects.toThrow('disk full')
 
       expect(mockRepoManager.repo.delete).not.toHaveBeenCalled()
-      expect(mockRepoManager.storage.removeRange).not.toHaveBeenCalled()
     })
 
     it('resets the base version before it removes the local copy, and removes nothing if that fails', async () => {
@@ -132,7 +128,6 @@ describe('ItemRecoveryService', () => {
       await service.replaceFromServer('item-1' as ItemId)
 
       expect(mockPuller.rewind).not.toHaveBeenCalled()
-      expect(mockRepoManager.storage.removeRange).not.toHaveBeenCalled()
       expect(mockItemSyncState.resetBaseVersion).toHaveBeenCalledWith('item-1')
       expect(mockReconciler.reconcile).toHaveBeenCalledWith('item-1', { fetch: true })
       expect(mockRecoveryManager.unquarantine).toHaveBeenCalledWith('item-1')

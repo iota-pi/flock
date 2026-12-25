@@ -8,6 +8,7 @@ import {
   largeDocBinary,
   NEVER_SAVE_MS,
   openEngineDocs,
+  openRepoDocs,
   randomText,
   TestDisk,
   type DocStorage,
@@ -20,10 +21,11 @@ const id = docIdOf('item-1')
 
 /**
  * What the engine needs from whatever stores its docs. automerge-repo 2.6.0-alpha.3 fails the cases marked
- * `fails: isRepo`, which the engine avoids or works around.
+ * `fails: isRepo`.
  */
 const engines: { name: string; open: OpenDocStorage; isRepo: boolean }[] = [
-  { name: 'the engine\'s docs', open: openEngineDocs, isRepo: true },
+  { name: 'the engine\'s docs', open: openEngineDocs, isRepo: false },
+  { name: 'automerge-repo, which older builds use', open: openRepoDocs, isRepo: true },
 ]
 
 describe.each(engines)('doc storage: $name', ({ open, isRepo }) => {

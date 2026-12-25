@@ -142,8 +142,8 @@ A record moved to another key, store or account fails to decrypt. Records store 
 
 - **IndexedDB pitfall:** a transaction auto-commits once it has no pending requests at the end of a task, so awaiting WebCrypto inside one throws `TransactionInactiveError`. Seal *before* opening the write transaction, and open *after* the read transaction completes. `loadRange` collects the raw records, then decrypts them with `Promise.all`.
 - **A record that fails to decrypt throws. It's never treated as missing.** Returning `undefined` or skipping a chunk would make a present document look absent or silently drop history, and a later compaction could remove the skipped chunk.
-  - automerge-repo's `StorageSource` loads without a `catch`, so a rejected load would leave the handle pending forever. Instead the sealed codec reports each failure (`onOpenFailure`): the context quarantines the document once as `localDecryption`, and `AutomergeDocStore` gives up on it at once.
-  - **Recovery:** "Replace from server" (`replaceFromServer`) drops the document's local chunks and stuck handle, fetches the server's copy of that item alone (`ItemReconciler`) and unquarantines the item once it's stored. The user confirms first, since unsynced changes to it are lost. If the server's copy can't be fetched but the log restored a readable one, the user can overwrite the server's with that instead ([sync-design.md](sync-design.md), "Replacing an item").
+  - The load rejects, so `AutomergeDocStore` gives up on the document at once. The sealed codec also reports each failure (`onOpenFailure`), and the context quarantines the document once as `localDecryption`.
+  - **Recovery:** "Replace from server" (`replaceFromServer`) drops the document's local chunks, fetches the server's copy of that item alone (`ItemReconciler`) and unquarantines the item once it's stored. The user confirms first, since unsynced changes to it are lost. If the server's copy can't be fetched but the log restored a readable one, the user can overwrite the server's with that instead ([sync-design.md](sync-design.md), "Replacing an item").
 
 ### New databases, not in-place rewrite
 
@@ -152,9 +152,9 @@ Sealed data goes into a **new database** (`sealedAutomergeDatabase`) and the sea
 - **Old builds aren't broken by the format change.** A tab on a cached older build keeps using the plaintext stores. An in-place rewrite would make it see records without `binary` as missing while `has()` says they exist, which trips the `hasDataInStorage` guard, and a sealed value under `indexDoc` would look like no index, so it would save an empty one.
 - **Crash safety is simple.** The plaintext copy stays intact until the sealed copy is complete and marked.
 
-### Opening local storage before the Repo
+### Opening local storage before the docs
 
-The Repo reads `storage-adapter-id` as soon as it exists, so the storage must be chosen, and any upgrade finished, before it's created. An upgrade running lazily inside the adapter would also hit lookup timeouts during a long copy, and decide `hasLocalData` before the plaintext index was merged.
+The storage must be chosen, and any upgrade finished, before `LocalDocs` is created on it. An upgrade running lazily inside the adapter would also hit lookup timeouts during a long copy, and decide `hasLocalData` before the plaintext index was merged.
 
 ```
 initialize():
@@ -162,7 +162,7 @@ initialize():
   under localDataMigrationLock:     // one acquisition, not nested
     migrateLocalData hook
     openLocalStorage()              // load or create the DSK, run the upgrade (migration app), pick the adapter
-  create Repo and components
+  create LocalDocs and components
   hasLocalData = index exists
   lifecycle.start()
 ```
@@ -173,7 +173,7 @@ initialize():
 
 `LocalEncryptionUpgrade` is the library's `LegacyHooks.upgradeLocalEncryption`, so only the migration app runs it. It runs on every migration-app start, inside `openLocalStorage()`, and every step is idempotent, so a crash resumes at the next start.
 
-- **Only `snapshot` and `incremental` chunks are copied.** Their keys are content hashes and the Repo merges every chunk it loads. Sealing happens outside the transaction.
+- **Only `snapshot` and `incremental` chunks are copied.** Their keys are content hashes and `LocalDocs` merges every chunk it loads. Sealing happens outside the transaction.
 - **The plaintext `indexDoc` is merged into `indexDocSealed`** (`mergeIndexDocuments`), never copied over it: deletions from either side win. The tombstone list is how the engine refuses to resurrect deleted items, so a lost index is a correctness problem as well as a privacy one.
 - **The plaintext stores are then retired** (below). If they can't be yet, the next start re-imports anything new and tries again.
 
@@ -198,7 +198,7 @@ Deleting a database under a live old-build tab is unsafe: it reconnects to a fre
 
 ### Cleanup paths
 
-Every path that removes local data must include the sealed databases: `clearAccountLocalData` / `localDataCleanup.ts`, `ServiceLifecycleManager` (the Repo shuts down before its database is cleared, rule 5), `clearWriteAheadLog`, `clearSyncLogStorage` and `removeVaultFromDevice`.
+Every path that removes local data must include the sealed databases: `clearAccountLocalData` / `localDataCleanup.ts`, `ServiceLifecycleManager` (the docs shut down before their database is cleared, rule 5), `clearWriteAheadLog`, `clearSyncLogStorage` and `removeVaultFromDevice`.
 
 ### Testing
 

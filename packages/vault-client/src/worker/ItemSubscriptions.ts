@@ -1,6 +1,5 @@
-import type { DocHandle, Repo } from '@automerge/automerge-repo/slim'
 import type { ItemId } from '@vault/shared'
-import type { RepoDoc } from './docStore'
+import type { LocalDocHandle, LocalDocs } from './LocalDocs'
 import { toAutomergeUrlFromItemId } from './utils/automerge'
 import { fireAndForget } from '../utils/fireAndForget'
 import { createLogger } from '../utils/logger'
@@ -13,15 +12,15 @@ const log = createLogger('ItemSubscriptions')
  */
 export class ItemSubscriptions {
   private readonly subscribedIds = new Set<ItemId>()
-  private readonly listenersByItemId = new Map<ItemId, { handle: DocHandle<RepoDoc>; listener: () => void }>()
+  private readonly listenersByItemId = new Map<ItemId, { handle: LocalDocHandle; listener: () => void }>()
 
   /**
    * @param getRepo Returns the repo handles are found in
    * @param onChange Called with an item's handle when it is bound and on every change to it
    */
   constructor(
-    private readonly getRepo: () => Repo,
-    private readonly onChange: (itemId: ItemId, handle: DocHandle<RepoDoc>) => void,
+    private readonly getRepo: () => Pick<LocalDocs, 'find' | 'handles'>,
+    private readonly onChange: (itemId: ItemId, handle: LocalDocHandle) => void,
   ) {}
 
   has(itemId: ItemId): boolean {
@@ -36,10 +35,10 @@ export class ItemSubscriptions {
 
       const url = toAutomergeUrlFromItemId(id)
       fireAndForget(
-        repo.find<RepoDoc>(url).then(
+        repo.find(url).then(
           handle => {
             if (!this.subscribedIds.has(id)) return
-            const currentHandle = (repo.handles?.[handle.documentId] as DocHandle<RepoDoc> | undefined) ?? handle
+            const currentHandle = repo.handles[handle.documentId] ?? handle
             this.bind(id, currentHandle)
           },
           (err: unknown) => {
@@ -68,7 +67,7 @@ export class ItemSubscriptions {
   }
 
   /** Moves a subscribed item's listener to the handle that replaced its old one */
-  rebind(itemId: ItemId, handle: DocHandle<RepoDoc>): void {
+  rebind(itemId: ItemId, handle: LocalDocHandle): void {
     if (this.subscribedIds.has(itemId) || this.listenersByItemId.has(itemId)) {
       this.subscribedIds.add(itemId)
       this.bind(itemId, handle)
@@ -93,7 +92,7 @@ export class ItemSubscriptions {
     this.listenersByItemId.clear()
   }
 
-  private bind(id: ItemId, handle: DocHandle<RepoDoc>): void {
+  private bind(id: ItemId, handle: LocalDocHandle): void {
     const existing = this.listenersByItemId.get(id)
     if (existing) {
       existing.handle.off('change', existing.listener)

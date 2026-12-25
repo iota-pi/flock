@@ -1,6 +1,5 @@
-import type { DocHandle, Repo } from '@automerge/automerge-repo/slim'
 import type { ItemId } from '@vault/shared'
-import type { RepoDoc } from './docStore'
+import type { LocalDocHandle, LocalDocs } from './LocalDocs'
 import { ItemSubscriptions } from './ItemSubscriptions'
 import * as automergeModule from './utils/automerge'
 import { spyOnExports } from '../../test/moduleMocks'
@@ -26,7 +25,7 @@ function setup() {
     handles.set(url, handle)
     return handle
   })
-  const repo = { find, handles: {} } as unknown as Repo
+  const repo = { find, handles: {} } as unknown as LocalDocs
   const onChange = vi.fn()
   const subscriptions = new ItemSubscriptions(() => repo, onChange)
   const handleFor = (id: string) => handles.get(`automerge:${id}`)!
@@ -34,7 +33,7 @@ function setup() {
 }
 
 const id = (value: string) => value as ItemId
-const asDocHandle = (handle: MockHandle) => handle as unknown as DocHandle<RepoDoc>
+const asDocHandle = (handle: MockHandle) => handle as unknown as LocalDocHandle
 
 beforeEach(() => {
   spyOnExports(automergeModule, {

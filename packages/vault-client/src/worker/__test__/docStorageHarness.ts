@@ -1,9 +1,10 @@
 import { IDBFactory, IDBKeyRange } from 'fake-indexeddb'
 import * as Automerge from '@automerge/automerge/slim'
-import type { DocHandle, DocumentId } from '@automerge/automerge-repo/slim'
+import { Repo, type DocumentId } from '@automerge/automerge-repo/slim'
 import type { ItemId } from '@vault/shared'
 import type { RepoDoc } from '../docStore/AutomergeDocStore'
 import { AutomergeRepoManager, type AutomergeStorageAdapter } from '../AutomergeRepoManager'
+import type { LocalDocHandle } from '../LocalDocs'
 import type { LocalCipher } from '../localEncryption/LocalCipher'
 import { createSealedRecordCodec } from '../localEncryption/sealedRecordCodec'
 import { toDocumentIdFromItemId } from '../utils/automerge'
@@ -13,7 +14,7 @@ import { createTestLocalCipher, seededRandom } from './testUtils'
 /** Long enough that a doc is stored only when a test flushes it */
 export const NEVER_SAVE_MS = 60_000
 
-export type Handle = Pick<DocHandle<RepoDoc>, 'doc' | 'change' | 'on' | 'off'>
+export type Handle = Pick<LocalDocHandle, 'doc' | 'change' | 'on' | 'off'>
 
 /** What the engine needs from whatever loads and saves its docs */
 export interface DocStorage {
@@ -32,20 +33,47 @@ export type OpenDocStorage = (adapter: VaultIndexedDBStorageAdapter, saveDelayMs
 /** Storage as the engine sets it up */
 export const openEngineDocs: OpenDocStorage = (adapter, saveDelayMs) => {
   const manager = new AutomergeRepoManager('account', adapter, { saveDebounceRate: saveDelayMs })
-  const { repo, storage } = manager
+  const { repo } = manager
+  return {
+    find: id => repo.find(id),
+    import: (binary, docId) => repo.import(binary, { docId }),
+    peek: id => repo.handles[id],
+    flush: ids => repo.flush(ids),
+    delete: id => repo.delete(id),
+    close: () => manager.close(),
+  }
+}
+
+/** Storage as builds before `LocalDocs` set it up, with automerge-repo */
+export const openRepoDocs: OpenDocStorage = (adapter, saveDelayMs) => {
+  let isFlushed = false
+  const storage = {
+    load: (key: string[]) => adapter.load(key),
+    // Its throttled saves can run after it has shut down
+    save: async (key: string[], data: Uint8Array) => (isFlushed ? undefined : adapter.save(key, data)),
+    remove: (key: string[]) => adapter.remove(key),
+    loadRange: (prefix: string[]) => adapter.loadRange(prefix),
+    removeRange: (prefix: string[]) => adapter.removeRange(prefix),
+  }
+  const repo = new Repo({ storage, network: [], saveDebounceRate: saveDelayMs })
   let closing: Promise<void> | undefined
   return {
-    find: id => repo.find<RepoDoc>(id),
-    import: (binary, docId) => repo.import<RepoDoc>(binary, { docId }),
+    find: id => repo.find<RepoDoc>(id) as Promise<Handle>,
+    import: (binary, docId) => repo.import<RepoDoc>(binary, { docId }) as Handle,
     peek: id => repo.handles[id] as Handle | undefined,
     flush: ids => repo.flush(ids),
     delete: async id => {
       repo.delete(id)
-      await storage.removeRange([id])
+      await adapter.removeRange([id])
     },
     close: () => {
-      // The Repo stores an ID of its own as it starts, and doesn't handle finding the storage closed
-      closing ??= repo.storageId().then(() => manager.close())
+      closing ??= (async () => {
+        // The Repo stores an ID of its own as it starts, and doesn't handle finding the storage closed
+        await repo.storageId()
+        await repo.shutdown()
+        isFlushed = true
+        await adapter.close()
+      })()
       return closing
     },
   }

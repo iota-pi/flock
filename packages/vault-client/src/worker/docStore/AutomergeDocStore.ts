@@ -1,8 +1,9 @@
-import type { Repo, DocHandle, AutomergeUrl, DocumentId } from '@automerge/automerge-repo/slim'
+import type { AutomergeUrl, DocumentId } from '@automerge/automerge-repo/slim'
 import * as Automerge from '@automerge/automerge/slim'
 import type { ItemId } from '@vault/shared'
 import type { VaultDoc, VaultMetadata } from '../../shared/types'
 import type { DocCodec } from '../domain'
+import type { LocalDocHandle, LocalDocs } from '../LocalDocs'
 import {
   readObjectSnapshot,
   toAutomergeUrlFromItemId,
@@ -20,7 +21,7 @@ import { checkAlive, withTimeout } from '../../utils/abort'
 const log = createLogger('AutomergeDocStore')
 
 export type RepoDoc = Record<string, unknown>
-export type RepoDocHandle = DocHandle<RepoDoc> | undefined
+export type RepoDocHandle = LocalDocHandle | undefined
 
 export interface HydrateDocumentResult {
   hasLocalChanges: boolean
@@ -78,9 +79,10 @@ export interface DocStorageChecker {
 }
 
 export interface AutomergeDocStoreOptions {
-  repo: Repo
+  repo: Pick<LocalDocs, 'handles' | 'find' | 'import' | 'delete' | 'flush' | 'removeFromCache'>
+    & Partial<Pick<LocalDocs, 'storageSubsystem'>>
   /** Called when a find or create puts a new handle in place of an item's old one, so its listeners can move */
-  onHandleReplaced?: (itemId: ItemId, handle: DocHandle<RepoDoc>) => void
+  onHandleReplaced?: (itemId: ItemId, handle: LocalDocHandle) => void
   storageAdapter: DocStorageChecker
   codec: DocCodec
   /** Called when an indexed item turns out to have no local data, which only the server can restore */
@@ -110,11 +112,9 @@ export class AutomergeDocStore implements ItemLockCoordinator {
   }
 
   /**
-   * The repo's in-memory handle for the document, once its data has loaded. The Repo lists an empty
-   * handle as soon as anything calls `find`, and keeps it if the load fails. `isReady` only says the doc
-   * isn't deleted, so a doc with no heads never counts: a push would find nothing to send and clear the
-   * item's mark, and an edit or a row applied to it would start a second history under the item's ID
-   * (sync rule 2).
+   * The document's handle, if it's loaded. A doc with no heads never counts: a push would find nothing
+   * to send and clear the item's mark, and an edit or a row applied to it could start a second history
+   * under the item's ID (sync rule 2).
    */
   private getReadyHandle(documentId: DocumentId): RepoDocHandle {
     const handle: RepoDocHandle = this.deps.repo.handles[documentId]
@@ -136,7 +136,7 @@ export class AutomergeDocStore implements ItemLockCoordinator {
   }
 
   /**
-   * Writes the loaded docs of these items to storage now, rather than on the Repo's throttle. Throws
+   * Writes the loaded docs of these items to storage now, rather than on the throttle. Throws
    * if any save fails.
    */
   async flushToStorage(itemIds: ItemId[]): Promise<void> {
@@ -145,13 +145,13 @@ export class AutomergeDocStore implements ItemLockCoordinator {
   }
 
   /**
-   * Looks the document up in the Repo. A missing document or a failed read rejects at once, so the
+   * Looks the document up. A missing document or a failed read rejects at once, so the
    * timeout is only for storage that never answers. Its load carries on, and a later lookup finds it.
    */
   private async findInRepo(url: AutomergeUrl): Promise<RepoDocHandle> {
     return withTimeout(SYNC_TIMEOUTS.docStoreLookup, async signal => {
       try {
-        return await this.deps.repo.find<RepoDoc>(url, { signal })
+        return await this.deps.repo.find(url, { signal })
       } catch {
         return undefined
       }
@@ -202,7 +202,7 @@ export class AutomergeDocStore implements ItemLockCoordinator {
     return handle
   }
 
-  /** The Repo has no peer to ask for a doc it can't find, so a known item with no data goes to the server */
+  /** A known item with no data has to come from the server again */
   private async reportIfLocalDataMissing(
     itemId: ItemId,
     options: Pick<ChangeDocumentOptions, 'knownToExist'>,
@@ -260,7 +260,7 @@ export class AutomergeDocStore implements ItemLockCoordinator {
         // Document genuinely doesn't exist — safe to create
         const { documentId } = this.resolveDocumentId(itemId)
         try {
-          this.deps.repo.delete(documentId)
+          await this.deps.repo.delete(documentId)
         } catch (error) {
           log.error('Failed to clear unavailable handle before import', {
             itemId,
@@ -271,7 +271,7 @@ export class AutomergeDocStore implements ItemLockCoordinator {
         const newDoc = Automerge.init()
         const binary = Automerge.save(newDoc)
         try {
-          handle = this.deps.repo.import<RepoDoc>(binary, { docId: documentId })
+          handle = this.deps.repo.import(binary, { docId: documentId })
         } catch (error) {
           throw new Error(
             `[AutomergeDocStore] Failed to import/create document for ${itemId}: ${errorMessage(error)}`,
@@ -330,10 +330,9 @@ export class AutomergeDocStore implements ItemLockCoordinator {
   }
 
   /**
-   * Merges a doc into the handle's doc in place. Importing its binary as a temporary handle would
-   * leak a copy into storage: the Repo's throttled save still fires after the temporary doc is deleted.
+   * Merges a doc into the handle's doc in place
    */
-  private applyMerge(targetHandle: DocHandle<RepoDoc>, incoming: Automerge.Doc<RepoDoc>): void {
+  private applyMerge(targetHandle: LocalDocHandle, incoming: Automerge.Doc<RepoDoc>): void {
     targetHandle.update(doc => Automerge.merge(doc, incoming))
   }
 
@@ -433,7 +432,7 @@ export class AutomergeDocStore implements ItemLockCoordinator {
   }
 
   private applyToLoadedDoc(
-    handle: DocHandle<RepoDoc>,
+    handle: LocalDocHandle,
     bytes: Uint8Array,
     onApplied?: (heads: AppliedHeads) => void,
   ): ApplyIncomingResult {
@@ -503,7 +502,7 @@ export class AutomergeDocStore implements ItemLockCoordinator {
     itemId: ItemId,
     binary: Uint8Array,
     parsed?: Automerge.Doc<RepoDoc>,
-  ): Promise<DocHandle<RepoDoc>> {
+  ): Promise<LocalDocHandle> {
     const { documentId } = this.resolveDocumentId(itemId)
 
     // Concurrency defense: If a ready handle already exists in the repo, merge rather than evicting it!
@@ -515,19 +514,19 @@ export class AutomergeDocStore implements ItemLockCoordinator {
     }
 
     try {
-      await this.deps.repo.removeFromCache(documentId)
+      this.deps.repo.removeFromCache(documentId)
     } catch {
       // Ignore cache-eviction failures
     }
 
-    const handle = this.deps.repo.import<RepoDoc>(binary, {
+    const handle = this.deps.repo.import(binary, {
       docId: documentId,
     })
     this.handleReplaced(itemId, handle)
     return handle
   }
 
-  private handleReplaced(itemId: ItemId, handle: DocHandle<RepoDoc>): void {
+  private handleReplaced(itemId: ItemId, handle: LocalDocHandle): void {
     this.deps.onHandleReplaced?.(itemId, handle)
   }
 

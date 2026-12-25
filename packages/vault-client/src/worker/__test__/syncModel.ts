@@ -38,7 +38,7 @@ const LOG_TTL = SYNC_LOG_TTL_DAYS * DAY
 const DEVICE_NAMES = ['device-a', 'device-b', 'device-c', 'device-d'] as const
 /**
  * How far ahead a device's wrong clock runs: well past everything the engine waits on, but within the 24 days
- * a timer can hold. The Repo times its saves by the clock, and a longer wait would make it save at once.
+ * a timer can hold. `LocalDocs` times its saves by the clock, and a longer wait would make it save at once.
  */
 const FAST_CLOCK_LEAD = 20 * DAY
 const EDIT_KEY = /^e\d+$/
@@ -376,7 +376,7 @@ export class ManifestSync extends DeviceCommand {
   }
 }
 
-/** Stores what the device changed, as the Repo's throttled save eventually does */
+/** Stores what the device changed, as the throttled save eventually does */
 export class Store extends DeviceCommand {
   async run(model: Model, world: World): Promise<void> {
     const device = world.devices[this.device]

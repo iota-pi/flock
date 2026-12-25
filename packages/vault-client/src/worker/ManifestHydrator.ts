@@ -308,9 +308,9 @@ export class ManifestHydrator {
     const settled = stored.map(({ itemId }) => itemId)
 
     // The docs must be in storage before the index lists them, their base versions say this device
-    // has the snapshot, or their server heads move. Otherwise a crash before the Repo's throttled save
+    // has the snapshot, or their server heads move. Otherwise a crash before the throttled save
     // leaves an item whose snapshot is never fetched again (rule 1), or heads whose changes it lacks.
-    // Deletes are stored already, except for docs that can't be opened, which the Repo mustn't write.
+    // Deletes are stored already, except for docs that can't be opened, which mustn't be written.
     const changedIds = [...new Set(stored.filter(result => !result.isServerDelete).map(result => result.merged.itemId))]
     try {
       await this.deps.docStore.flushToStorage(changedIds)
