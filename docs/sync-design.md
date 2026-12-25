@@ -301,7 +301,7 @@ An item whose hydration throws at `REPEATED_ERROR_LIMIT` (3) fetches in a row th
 - Deletes are terminal soft-deletes. The doc gets `deleted: true`, which propagates through messages and snapshots (`metadata.deleted`). The server never clears the flag, even for a later snapshot from a device that hasn't seen the delete.
 - **A hard-delete would be undone.** An item missing from the manifest looks like an offline creation, so manifest sync would re-upload it. Deleting the whole account is the one exception.
 - **New items always get a fresh `generateItemId()`.** Reusing an ID would merge the old entity's history into the new one.
-- **`findOrCreateHandle` refuses to create a blank doc when `hasDataInStorage(itemId)`.** Without it, a handle-lookup timeout would overwrite an existing doc.
+- **`AutomergeDocStore.changeOrCreate` refuses to create a doc when `hasDataInStorage(itemId)`, or when that can't be checked.** Without it, an edit after a failed or timed-out load would start a second history under the item's ID. Hydration throws in the same cases, except that it may complete a doc whose stored changes were all waiting for others.
 - **Deleted content.** Every tombstone write removes the row's `snapshot`, legacy `cipher` and `heads`, keeping `metadata`, `version` and `modifiedAt`. Nothing reads a deleted item's content.
 - **The doc's delete is stored before the index tombstones it.** Otherwise a crash between the two leaves a tombstone over a live doc, which manifest sync would push as a live snapshot every round.
 - **A server's delete applies even if the doc can't take it** (`ItemOperations.applyServerDeletes`), because the doc won't decrypt or has no local data. The doc is left as it is, only the index is tombstoned, and the item's pending mark and quarantine are cleared. The order above doesn't matter here: the server already has the tombstone, so manifest sync pushes nothing over it, even if the doc becomes readable again. If a late log row then puts the item back in the index, the next manifest sync deletes the doc as well.
@@ -412,6 +412,7 @@ Items that can't be synced are quarantined in `manualRecoveryStore` and shown to
 - **Only chunks that were loaded or saved here are removed.** Another tab, frozen and then thawed, may have written one this tab never read.
 - **A load is all or nothing.** One chunk that can't be read or decrypted fails it, since a doc without that chunk could compact it away. Nothing is kept from a failed load, and the next `find` tries again.
 - **A doc's loads, saves and removals run one at a time.** A load during a compaction could otherwise miss a chunk that moved, and a save during a delete could put one back.
+- **Changes are reported in one place.** `onChange` gets every doc that's changed or added, in the same step, and `ItemSubscriptions` passes on those the app subscribed to. A handle stays the doc's until the doc is deleted, so nothing has to be bound to a new one.
 - **Saves** are at least 100 ms apart for each doc. `flush` stores a doc at once, and callers use it wherever something else must not be recorded before the doc is.
 
 ## Shutdown order (`ServiceLifecycleManager`)

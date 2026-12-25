@@ -42,7 +42,7 @@ export async function findStrandedEdits(params: FindStrandedEditsParams): Promis
     checkAlive(signal, isAlive)
     const handle = await docStore.findHandle(itemId)
     checkAlive(signal, isAlive)
-    const doc = handle?.isReady() ? handle.doc() : undefined
+    const doc = handle?.doc()
     if (!doc || !isCandidate(itemId)) return null
     if (!Automerge.hasHeads(doc, state.getServerHeads(itemId)) || state.isCovered(itemId, doc)) return null
     return await isInServerSnapshot(params, entries.get(itemId)) ? null : itemId

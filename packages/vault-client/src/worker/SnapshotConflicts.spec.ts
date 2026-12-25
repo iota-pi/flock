@@ -14,7 +14,7 @@ describe('SnapshotConflicts', () => {
 
   function setUp() {
     const docStore = {
-      findHandle: vi.fn().mockResolvedValue({ isReady: () => true, doc: () => doc }),
+      findHandle: vi.fn().mockResolvedValue({ doc: () => doc }),
       flushToStorage: vi.fn().mockResolvedValue(undefined),
       readLoadedDoc: vi.fn().mockReturnValue(doc),
     }

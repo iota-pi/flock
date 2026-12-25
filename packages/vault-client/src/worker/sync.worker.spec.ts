@@ -12,7 +12,6 @@ import * as comlinkModule from 'comlink'
 import * as Automerge from '@automerge/automerge/slim'
 import * as syncWorkerContext from './SyncWorkerContext'
 import type { SyncWorkerContextConfig } from './SyncWorkerContext'
-import type { LocalDocHandle } from './LocalDocs'
 import { SyncSessionState } from './SyncSessionState'
 import { SyncStatusManager } from './SyncStatusManager'
 
@@ -31,12 +30,7 @@ const mockContextSetOnlineState = vi.fn()
 const mockOrchestratorFlush = vi.fn()
 const mockAccountSettingsHandleSettingsDoc = vi.fn()
 
-const mockRepoFind = vi.fn().mockImplementation(() => Promise.resolve({
-  on: vi.fn(),
-  off: vi.fn(),
-  doc: vi.fn().mockReturnValue({ id: 'item-1', name: 'Original Item' }),
-  documentId: 'mock-doc-id',
-}))
+const mockDocFind = vi.fn().mockImplementation(async () => ({ doc: () => ({ id: 'item-1', name: 'Original Item' }) }))
 
 const workerConfig: SyncWorkerConfig = {
   endpoint: '',
@@ -53,7 +47,6 @@ beforeEach(() => {
     AutomergeDocStore: class {},
   })
   spyOnExports(automergeModule, {
-    toAutomergeUrlFromItemId: vi.fn().mockReturnValue('automerge:item-1'),
     isIndexDocument: (id: string) => id === '__account_index__',
   })
   spyOnExports(comlinkModule, {
@@ -76,7 +69,7 @@ beforeEach(() => {
       session = new SyncSessionState()
       statusManager: SyncStatusManager
       services = {
-        repo: { find: mockRepoFind, handles: {} },
+        docs: { find: mockDocFind, get: () => undefined },
         indexManager: {
           listItemIds: mockIndexManagerListItemIds,
           addItemIds: mockIndexManagerAddItemIds,
@@ -205,189 +198,83 @@ function contextConfig(worker: SyncWorker): SyncWorkerContextConfig {
   return ((worker as any)._context as { config: SyncWorkerContextConfig }).config
 }
 
-/** Replaces an item's handle, as the context's doc store does */
-function replaceHandle(worker: SyncWorker, itemId: string, handle: unknown): void {
-  contextConfig(worker).onDocHandleReplaced?.(itemId as ItemId, handle as LocalDocHandle)
-}
-
-describe('SyncWorker handle replacement / change listener rebinding', () => {
-  it('rebinds change listener from old handle to new handle when the handle is replaced', async () => {
-    const handleAChangeListeners: Array<() => void> = []
-    const handleA = {
-      documentId: 'doc-item-1',
-      on: vi.fn().mockImplementation((event: string, fn: () => void) => {
-        if (event === 'change') handleAChangeListeners.push(fn)
-      }),
-      off: vi.fn(),
-      doc: vi.fn().mockReturnValue({ id: 'item-1', name: 'Original Item' }),
-    }
-
-    mockRepoFind.mockResolvedValue(handleA)
-
+describe('SyncWorker item changes', () => {
+  /** A started worker, with the events it has sent the app since */
+  async function startWorker() {
     const worker = new SyncWorker(workerConfig)
+    const events: any[] = []
+    ;(worker as any).clientEventHub.subscribe((event: any) => events.push(event))
     await worker.initRepo('account-1', 'vault-key-1')
-
-    const clientEvents: any[] = []
-    ;(worker as any).clientEventHub.subscribe((evt: any) => {
-      clientEvents.push(evt)
-    })
-
-    // Subscribe to item-1
-    ;(worker as any).subscriptions.subscribe(['item-1' as any])
-    await Promise.resolve()
-
-    expect(handleA.on).toHaveBeenCalledWith('change', expect.any(Function))
-    expect(clientEvents).toContainEqual({
-      type: 'itemUpdated',
-      id: 'item-1',
-      item: expect.objectContaining({ id: 'item-1', name: 'Original Item' }),
-    })
-
-    // Now document handle is replaced (e.g. via seedImportedDocument or compactDocument)
-    const handleBChangeListeners: Array<() => void> = []
-    const handleB = {
-      documentId: 'doc-item-1',
-      on: vi.fn().mockImplementation((event: string, fn: () => void) => {
-        if (event === 'change') handleBChangeListeners.push(fn)
-      }),
-      off: vi.fn(),
-      doc: vi.fn().mockReturnValue({ id: 'item-1', name: 'Compacted / Seeded Item' }),
+    const subscribe = async (id: string) => {
+      ;(worker as any).subscriptions.subscribe([id])
+      await new Promise(resolve => setTimeout(resolve, 0))
     }
-
-    clientEvents.length = 0
-
-    replaceHandle(worker, 'item-1', handleB)
-
-    // 1. Old handle listener must be unbound with the exact registered reference
-    const registeredListenerA = (handleA.on as any).mock.calls[0][1]
-    expect(handleA.off).toHaveBeenCalledWith('change', registeredListenerA)
-
-    // 2. New handle listener must be bound
-    expect(handleB.on).toHaveBeenCalledWith('change', expect.any(Function))
-
-    // 3. Exactly one immediate snapshot must be emitted for the new handle
-    expect(handleB.on).toHaveBeenCalledTimes(1)
-    expect(clientEvents.filter(evt => evt.type === 'itemUpdated')).toEqual([{
-      type: 'itemUpdated',
-      id: 'item-1',
-      item: expect.objectContaining({ id: 'item-1', name: 'Compacted / Seeded Item' }),
-    }])
-
-    // 4. Subsequent changes on handleB must trigger the listener and emit itemUpdated
-    clientEvents.length = 0
-    handleB.doc.mockReturnValue({ id: 'item-1', name: 'Subsequent Edit on New Handle' })
-    handleBChangeListeners[0]()
-
-    expect(clientEvents).toContainEqual({
-      type: 'itemUpdated',
-      id: 'item-1',
-      item: expect.objectContaining({ id: 'item-1', name: 'Subsequent Edit on New Handle' }),
-    })
-  })
-
-  it('does not bind listener when the handle of an unsubscribed item is replaced', async () => {
-    const worker = new SyncWorker(workerConfig)
-    await worker.initRepo('account-1', 'vault-key-1')
-
-    const handle = {
-      documentId: 'doc-item-unsub',
-      on: vi.fn(),
-      off: vi.fn(),
-      doc: vi.fn().mockReturnValue({ id: 'item-unsub', name: 'Unsubscribed Item' }),
+    const changeDoc = (id: string, doc: Record<string, unknown>) => {
+      contextConfig(worker).onDocChanged?.(id as ItemId, doc)
     }
+    return { worker, events, subscribe, changeDoc }
+  }
 
-    replaceHandle(worker, 'item-unsub', handle)
+  const itemUpdates = (events: any[]) => events.filter(event => event.type === 'itemUpdated')
 
-    expect(handle.on).not.toHaveBeenCalled()
+  it('sends the app a subscribed item, and then each change to it', async () => {
+    mockDocFind.mockResolvedValue({ doc: () => ({ id: 'item-1', name: 'Original' }) })
+    const { events, subscribe, changeDoc } = await startWorker()
+
+    await subscribe('item-1')
+    changeDoc('item-1', { id: 'item-1', name: 'Changed' })
+    changeDoc('item-unsub', { id: 'item-unsub', name: 'Unsubscribed' })
+
+    expect(itemUpdates(events)).toEqual([
+      { type: 'itemUpdated', id: 'item-1', item: { id: 'item-1', name: 'Original' } },
+      { type: 'itemUpdated', id: 'item-1', item: { id: 'item-1', name: 'Changed' } },
+    ])
   })
 
   it('routes settings document changes to accountSettings instead of the item stream', async () => {
-    const handle = {
-      documentId: 'doc-settings',
-      on: vi.fn(),
-      off: vi.fn(),
-      doc: vi.fn().mockReturnValue({ prayerGoal: 4 }),
-    }
-    mockRepoFind.mockResolvedValue(handle)
+    mockDocFind.mockResolvedValue({ doc: () => ({ prayerGoal: 4 }) })
     mockAccountSettingsHandleSettingsDoc.mockClear()
     mockIndexManagerAddItemIds.mockClear()
+    const { events, subscribe, changeDoc } = await startWorker()
 
-    const worker = new SyncWorker(workerConfig)
-    await worker.initRepo('account-1', 'vault-key-1')
-    const clientEvents: any[] = []
-    ;(worker as any).clientEventHub.subscribe((evt: any) => clientEvents.push(evt))
+    await subscribe('settings-test-account')
+    changeDoc('settings-test-account', { prayerGoal: 5 })
 
-    ;(worker as any).subscriptions.subscribe(['settings-test-account' as any])
-    await Promise.resolve()
-
-    expect(mockAccountSettingsHandleSettingsDoc).toHaveBeenCalledWith({ prayerGoal: 4 })
-    expect(clientEvents.filter(evt => evt.type === 'itemUpdated')).toEqual([])
+    expect(mockAccountSettingsHandleSettingsDoc.mock.calls).toEqual([[{ prayerGoal: 4 }], [{ prayerGoal: 5 }]])
+    expect(itemUpdates(events)).toEqual([])
     expect(mockIndexManagerAddItemIds).not.toHaveBeenCalled()
   })
 
   it('keeps the settings document out of the initial index sent to the app but still subscribes to it', async () => {
-    const handle = { documentId: 'doc', on: vi.fn(), off: vi.fn(), doc: vi.fn().mockReturnValue(null) }
-    mockRepoFind.mockResolvedValue(handle)
     mockIndexManagerListItemIds.mockResolvedValueOnce(['item-1', 'settings-test-account'])
 
-    const worker = new SyncWorker(workerConfig)
-    const clientEvents: any[] = []
-    ;(worker as any).clientEventHub.subscribe((evt: any) => clientEvents.push(evt))
-    await worker.initRepo('account-1', 'vault-key-1')
+    const { worker, events } = await startWorker()
 
-    expect(clientEvents).toContainEqual({ type: 'indexUpdated', itemIds: ['item-1'] })
+    expect(events).toContainEqual({ type: 'indexUpdated', itemIds: ['item-1'] })
     expect((worker as any).subscriptions.has('settings-test-account')).toBe(true)
   })
 
-  it('unsubscribes and detaches the exact registered listener reference when an item is deleted', async () => {
-    let changeCallback: (() => void) | undefined
-    const handle = {
-      documentId: 'doc-item-3',
-      on: vi.fn().mockImplementation((event: string, fn: () => void) => {
-        if (event === 'change') changeCallback = fn
-      }),
-      off: vi.fn(),
-      doc: vi.fn().mockReturnValue({ id: 'item-3', name: 'Item 3' }),
-    }
-    mockRepoFind.mockResolvedValue(handle)
+  it('unsubscribes from an item once it is deleted', async () => {
+    mockDocFind.mockResolvedValue({ doc: () => ({ id: 'item-3', name: 'Item 3' }) })
+    const { worker, subscribe, changeDoc } = await startWorker()
+    await subscribe('item-3')
 
-    const worker = new SyncWorker(workerConfig)
-    await worker.initRepo('account-1', 'vault-key-1')
+    changeDoc('item-3', { id: 'item-3', name: 'Item 3', deleted: true })
 
-    ;(worker as any).subscriptions.subscribe(['item-3' as any])
-    await Promise.resolve()
-
-    expect(handle.on).toHaveBeenCalledWith('change', expect.any(Function))
-    const registeredListener = (handle.on as any).mock.calls[0][1]
-
-    handle.doc.mockReturnValue({ id: 'item-3', name: 'Item 3', deleted: true })
-    changeCallback?.()
-
-    expect(handle.off).toHaveBeenCalledWith('change', registeredListener)
+    expect((worker as any).subscriptions.has('item-3')).toBe(false)
   })
 
-  it('detaches the exact registered listener reference for all handles on shutdown', async () => {
-    const handle = {
-      documentId: 'doc-item-4',
-      on: vi.fn(),
-      off: vi.fn(),
-      doc: vi.fn().mockReturnValue({ id: 'item-4', name: 'Item 4' }),
-    }
-    mockRepoFind.mockResolvedValue(handle)
-
-    const worker = new SyncWorker(workerConfig)
-    await worker.initRepo('account-1', 'vault-key-1')
-
-    ;(worker as any).subscriptions.subscribe(['item-4' as any])
-    await Promise.resolve()
-
-    const registeredListener = (handle.on as any).mock.calls[0][1]
-
+  it('sends the app no changes after a shutdown', async () => {
+    mockDocFind.mockResolvedValue({ doc: () => ({ id: 'item-4', name: 'Item 4' }) })
+    const { worker, events, subscribe, changeDoc } = await startWorker()
+    await subscribe('item-4')
     await worker.shutdown()
+    events.length = 0
 
-    expect(handle.off).toHaveBeenCalledWith('change', registeredListener)
+    changeDoc('item-4', { id: 'item-4', name: 'Late' })
+
+    expect(events).toEqual([])
   })
-
 })
 
 function createDeferred<T = void>() {

@@ -1,10 +1,9 @@
-import { Repo } from '@automerge/automerge-repo/slim'
 import * as Automerge from '@automerge/automerge/slim'
 import type { AutomergeDocStore } from './AutomergeDocStore'
 import type { ItemId } from '@vault/shared'
 import type { VaultDoc } from '../../shared/types'
 import { createTestDocStore } from '../__test__/testUtils'
-import { toDocumentIdFromItemId } from '../utils/automerge'
+import { MemoryDocStorage } from '../__test__/MemoryDocStorage'
 
 type NotesDoc = VaultDoc & { notes: Array<{ id: string; text: string; archived: boolean; time: number }> }
 
@@ -42,12 +41,12 @@ function forkDocBinary(baseBinary: Uint8Array, changeFn: (d: NotesDoc) => void):
 }
 
 describe('Document Hydration Race Condition (C4)', () => {
-  let repo: Repo
+  let storage: MemoryDocStorage
   let docStore: AutomergeDocStore
 
   beforeEach(() => {
-    repo = new Repo()
-    docStore = createTestDocStore(repo)
+    storage = new MemoryDocStorage()
+    docStore = createTestDocStore(storage)
   })
 
   it('serializes concurrent hydrateAutomergeDocumentBinary calls on the same item without clobbering', async () => {
@@ -93,14 +92,11 @@ describe('Document Hydration Race Condition (C4)', () => {
       d.notes.push({ id: 'note-inc', text: 'Incremental Note', archived: false, time: 2000 })
     })
 
-    // Hook loadDocDataFromStorage on docStore to simulate async disk I/O delay
     const storageDelay = Promise.withResolvers<void>()
-    const originalLoadDocData = docStore.loadDocDataFromStorage.bind(docStore)
-    vi.spyOn(docStore, 'loadDocDataFromStorage').mockImplementation(async (id: ItemId) => {
-      if (id === itemId) {
-        await storageDelay.promise
-      }
-      return originalLoadDocData(id)
+    const loadRange = storage.loadRange.bind(storage)
+    vi.spyOn(storage, 'loadRange').mockImplementation(async key => {
+      await storageDelay.promise
+      return loadRange(key)
     })
 
     // 1. Start hydration, which holds the item lock while storage is reading
@@ -142,7 +138,7 @@ describe('Document Hydration Race Condition (C4)', () => {
       d.notes.push({ id: 'note-b', text: 'Device B Note', archived: false, time: 3000 })
     })
 
-    repo.import<any>(baseBinary, { docId: toDocumentIdFromItemId(itemId) })
+    await docStore.hydrateAutomergeDocumentBinary(itemId, baseBinary)
     await docStore.applyIncomingChanges(itemId, changesSince(docA, baseDoc))
     const result = await docStore.hydrateAutomergeDocumentBinary(itemId, Automerge.save(docB))
 

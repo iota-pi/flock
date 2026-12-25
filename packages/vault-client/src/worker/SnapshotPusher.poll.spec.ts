@@ -7,17 +7,16 @@ import { OversizedItems } from './OversizedItems'
 import { RecoveryManager } from './RecoveryManager'
 import { passthroughCodec, type DocCodec } from './domain'
 import { SnapshotBuilder } from './SnapshotBuilder'
-import type { Repo } from '@automerge/automerge-repo/slim'
 import { SyncApiClient } from './SyncApiClient'
 import { SYNC_TIMEOUTS } from '../shared/syncConfig'
 import { setApiAuthToken } from '../keys/runtime'
-import { createMockKeyProvider, createMockVault, docLookupFromRepo, noLogCoverage, spyOnVaultTrpc, createMemoryItemRecords } from './__test__/testUtils'
+import { createMockKeyProvider, createMockVault, noLogCoverage, spyOnVaultTrpc, createMemoryItemRecords } from './__test__/testUtils'
 import { spyOnExports } from '../../test/moduleMocks'
 import type { KeyProvider } from '../keys/Keyring'
 import * as manualRecoveryStoreModule from '../shared/manualRecoveryStore'
-import * as automergeModule from './utils/automerge'
 import * as Automerge from '@automerge/automerge/slim'
-import * as docStore from './docStore'
+import type { AutomergeDocStore } from './docStore'
+import * as docStoreModule from './docStore'
 
 const mockPutSnapshots = vi.fn()
 
@@ -65,7 +64,7 @@ function abortPoll(target: Snapshots): void {
 type ItemRecordsDb = ReturnType<typeof createMemoryItemRecords>['db']
 
 type PusherContext = Omit<SnapshotPusherOptions, 'session' | 'schedule' | 'state' | 'oversizedItems' | 'isRefused' | 'builder' | 'runPollNow'> & {
-  repo: Repo
+  docStore: Pick<AutomergeDocStore, 'findHandle'>
   keys: KeyProvider
   codec?: DocCodec
   onDueChanged?: () => void
@@ -77,7 +76,7 @@ function createSnapshots(
   db: ItemRecordsDb,
   options: { runPollNow?: (target: Snapshots) => Promise<void> } = {},
 ): Snapshots {
-  const { repo, keys, codec = passthroughCodec, onDueChanged, ...deps } = context
+  const { docStore, keys, codec = passthroughCodec, onDueChanged, ...deps } = context
   const session = new SyncSessionState()
   const state = new ItemSyncState({ db, session })
   const schedule = new SnapshotSchedule({ state, session, onDueChanged })
@@ -93,7 +92,7 @@ function createSnapshots(
       state,
       oversizedItems: new OversizedItems(deps),
       isRefused: () => false,
-      builder: new SnapshotBuilder(docLookupFromRepo(repo), keys, codec, noLogCoverage),
+      builder: new SnapshotBuilder(docStore, keys, codec, noLogCoverage),
       runPollNow: () => runPollNow(created),
     }),
     load: async () => {
@@ -134,25 +133,22 @@ beforeEach(() => {
     removeManualRecoveryEntryIfMatches: (...args: any[]) => mockRemoveManualRecoveryEntryIfMatches(...args),
     readManualRecoveryEntries: (...args: any[]) => mockReadManualRecoveryEntries(...args),
   })
-  spyOnExports(automergeModule, {
-    toAutomergeUrlFromItemId: vi.fn((itemId: string) => `automerge:${itemId}`),
-  })
   spyOnExports(Automerge, {
     save: vi.fn().mockReturnValue(new Uint8Array([1, 2, 3])),
     getHeads: vi.fn().mockReturnValue(['mock-head']),
   })
-  vi.spyOn(docStore, 'normalizeItemSnapshot').mockReturnValue({ type: 'note' } as any)
+  vi.spyOn(docStoreModule, 'normalizeItemSnapshot').mockReturnValue({ type: 'note' } as any)
 })
 
 describe('SnapshotPusher in a poll', () => {
   let snapshots: Snapshots
-  let mockRepo: any
+  let mockDocStore: any
   let mockHandle: any
   let mockEventHub: { emit: ReturnType<typeof vi.fn> }
   let onDueChanged: ReturnType<typeof vi.fn<() => void>>
   let context: {
     accountId: string | null
-    repo: any
+    docStore: any
     pushToLog: any
     storeDocs: any
     onSnapshotStored: any
@@ -174,12 +170,11 @@ describe('SnapshotPusher in a poll', () => {
     setApiAuthToken('mock-auth-token')
 
     mockHandle = {
-      isReady: vi.fn().mockReturnValue(true),
       doc: vi.fn().mockReturnValue({ id: 'item-1', type: 'note' }),
     }
 
-    mockRepo = {
-      find: vi.fn().mockResolvedValue(mockHandle),
+    mockDocStore = {
+      findHandle: vi.fn().mockResolvedValue(mockHandle),
     }
 
     mockEventHub = {
@@ -190,7 +185,7 @@ describe('SnapshotPusher in a poll', () => {
 
     context = {
       accountId: 'test-account',
-      repo: mockRepo,
+      docStore: mockDocStore,
       pushToLog: vi.fn().mockResolvedValue(undefined),
       storeDocs: vi.fn().mockResolvedValue(undefined),
       onSnapshotStored: vi.fn(),

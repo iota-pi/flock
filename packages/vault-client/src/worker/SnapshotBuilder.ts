@@ -104,11 +104,8 @@ export class SnapshotBuilder {
     }
 
     const doc = handle.doc()
-    if (!doc) {
-      return { type: 'error', reason: 'Document data not available' }
-    }
 
-    const itemSnapshot = normalizeItemSnapshot(itemId, doc as Record<string, unknown>, this.codec)
+    const itemSnapshot = normalizeItemSnapshot(itemId, doc, this.codec)
     if (!itemSnapshot) {
       return { type: 'error', reason: 'Failed to normalize item snapshot' }
     }

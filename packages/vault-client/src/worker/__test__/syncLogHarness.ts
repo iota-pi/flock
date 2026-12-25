@@ -134,7 +134,7 @@ export class Device {
     await this.context.initialize()
     this.failReads(options?.unreadable ?? [])
     // As the worker does, so every doc is still loading when a test's next step runs
-    new ItemSubscriptions(() => this.services.repo, () => {}).update(await this.liveIds())
+    new ItemSubscriptions(() => this.services.docs, () => {}).update(await this.liveIds())
     return this
   }
 
@@ -236,8 +236,7 @@ export class Device {
 
   /** The item's doc, or undefined when this device has none */
   async readDoc(id: ItemId): Promise<Automerge.Doc<Record<string, unknown>> | undefined> {
-    const handle = await this.services.docStore.findHandle(id)
-    return handle?.isReady() ? handle.doc() : undefined
+    return (await this.services.docStore.findHandle(id))?.doc()
   }
 
   /** The heads of the item's doc, or null when this device has none */

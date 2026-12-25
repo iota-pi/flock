@@ -41,7 +41,6 @@ describe('SnapshotBuilder', () => {
     vi.clearAllMocks()
 
     mockHandle = {
-      isReady: vi.fn().mockReturnValue(true),
       doc: vi.fn().mockReturnValue({ id: 'item-1', type: 'topic' }),
     }
 
@@ -154,14 +153,10 @@ describe('SnapshotBuilder', () => {
     })
   })
 
-  it('returns error if doc is missing or saving binary is empty', async () => {
-    mockHandle.doc.mockReturnValue(undefined)
-    let result = await builder.build('item-1' as ItemId)
-    expect(result).toEqual({ type: 'error', reason: 'Document data not available' })
-
+  it('returns error if saving binary is empty', async () => {
     mockHandle.doc.mockReturnValue({ id: 'item-1' })
     mockSave.mockReturnValue(new Uint8Array([]))
-    result = await builder.build('item-1' as ItemId)
+    const result = await builder.build('item-1' as ItemId)
     expect(result).toEqual({ type: 'error', reason: 'Failed to serialize document binary' })
   })
 
