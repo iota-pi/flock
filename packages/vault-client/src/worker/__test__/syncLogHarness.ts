@@ -8,6 +8,9 @@ import { ItemSubscriptions } from '../ItemSubscriptions'
 import { ClientEventHub } from '../SyncEventHub'
 import { SyncOrchestrator } from '../SyncOrchestrator'
 import { SyncWorkerContext, type SyncWorkerContextConfig } from '../SyncWorkerContext'
+import type { ParkedEntry } from '../ItemReconciler'
+import type { ManualRecoveryEntry } from '../../shared/manualRecoveryStore'
+import { SYNC_LOG_STORES } from '../../shared/syncLogStorage'
 import type { VaultDoc } from '../../shared/types'
 import { getSyncMetadataStorage, SYNC_METADATA_KEYS } from '../stores/syncMetadataStorage'
 import { importItemSyncRecords } from '../stores/itemSyncRecords'
@@ -52,6 +55,12 @@ export async function rotateKey(keys: Keyring): Promise<string> {
   keys.addKey(version, await generateVaultKey())
   keys.setActiveVersion(version)
   return version
+}
+
+/** A copy of an encrypted payload that no longer decrypts, as if it was damaged in storage */
+export function damagePayload<T extends { cipher: string }>(payload: T): T {
+  const { cipher } = payload
+  return { ...payload, cipher: `${cipher[0] === 'A' ? 'B' : 'A'}${cipher.slice(1)}` }
 }
 
 /**
@@ -250,9 +259,19 @@ export class Device {
     await this.services.docStore.flushToStorage(ids)
   }
 
+  /** What this device has set aside for manual recovery, as the user sees it */
+  async recoveryEntries(): Promise<ManualRecoveryEntry[]> {
+    return this.services.recoveryManager.listRecoveryItems()
+  }
+
   /** The items this device has set aside for manual recovery */
   async quarantined(): Promise<ItemId[]> {
-    return (await this.services.recoveryManager.listRecoveryItems()).map(entry => entry.itemId)
+    return (await this.recoveryEntries()).map(entry => entry.itemId)
+  }
+
+  /** The log rows this device couldn't apply yet */
+  async parkedRows(): Promise<ParkedEntry[]> {
+    return this.services.syncLogDatabase.getAll<ParkedEntry>(SYNC_LOG_STORES.parked)
   }
 
   /**
@@ -341,5 +360,10 @@ export class Device {
 
   async pending(): Promise<ItemId[]> {
     return this.services.itemSyncState.listPending()
+  }
+
+  /** The items whose records say this device owes the server a snapshot, whether or not it's queued */
+  owedSnapshots(): ItemId[] {
+    return this.services.itemSyncState.listFlagged()
   }
 }
