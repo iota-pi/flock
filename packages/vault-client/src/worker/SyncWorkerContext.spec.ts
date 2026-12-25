@@ -270,8 +270,11 @@ describe('SyncWorkerContext', () => {
       expect(queueRestored).toHaveBeenCalledBefore(vi.mocked(ctx.services.orchestrator.start))
     })
 
-    it('queues every flagged item when the quarantine cannot be read', async () => {
-      vi.mocked(manualRecoveryStoreModule.readManualRecoveryEntries).mockRejectedValue(new Error('unreadable'))
+    it.each([
+      { failure: 'read fails', error: new Error('unreadable') },
+      { failure: 'transaction is aborted', error: new DOMException('Transaction aborted', 'AbortError') },
+    ])("queues every flagged item when the quarantine's $failure", async ({ error }) => {
+      vi.mocked(manualRecoveryStoreModule.readManualRecoveryEntries).mockRejectedValue(error)
       const ctx = createContext()
       await ctx.initialize()
 
