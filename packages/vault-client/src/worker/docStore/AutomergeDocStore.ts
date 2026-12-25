@@ -85,12 +85,6 @@ export interface AutomergeDocStoreOptions {
   codec: DocCodec
   /** Called when an indexed item turns out to have no local data, which only the server can restore */
   onLocalDataMissing?: (itemId: ItemId) => void
-  /**
-   * Whether a document's sealed local records failed to decrypt. Its handle never finishes loading
-   * (automerge-repo leaves it pending when storage throws), so finds give up at once instead of
-   * waiting out their timeouts.
-   */
-  isLocallyUnreadable: (documentId: DocumentId) => boolean
 }
 
 export class AutomergeDocStore implements ItemLockCoordinator {
@@ -123,7 +117,6 @@ export class AutomergeDocStore implements ItemLockCoordinator {
    * (sync rule 2).
    */
   private getReadyHandle(documentId: DocumentId): RepoDocHandle {
-    if (this.deps.isLocallyUnreadable(documentId)) return undefined
     const handle: RepoDocHandle = this.deps.repo.handles[documentId]
     const doc = handle?.isReady() ? handle.doc() : undefined
     return doc && Automerge.getHeads(doc).length > 0 ? handle : undefined
@@ -152,15 +145,11 @@ export class AutomergeDocStore implements ItemLockCoordinator {
   }
 
   /**
-   * Looks the document up, giving up after `timeoutMs`. `repo.find` can stay pending forever: for a
-   * document whose local records fail to decrypt, and for one missing from storage, which no peer
-   * answers for. A lookup that times out or fails finds no handle.
+   * Looks the document up in the Repo. A missing document or a failed read rejects at once, so the
+   * timeout is only for storage that never answers. Its load carries on, and a later lookup finds it.
    */
-  private async timedFind(
-    url: AutomergeUrl,
-    timeoutMs: number,
-  ): Promise<RepoDocHandle> {
-    return withTimeout(timeoutMs, async signal => {
+  private async findInRepo(url: AutomergeUrl): Promise<RepoDocHandle> {
+    return withTimeout(SYNC_TIMEOUTS.docStoreLookup, async signal => {
       try {
         return await this.deps.repo.find<RepoDoc>(url, { signal })
       } catch {
@@ -187,7 +176,6 @@ export class AutomergeDocStore implements ItemLockCoordinator {
   ): Promise<RepoDocHandle> {
     const { url, documentId } = this.resolveDocumentId(itemId)
 
-    // 1. Check in-memory handles cache first (only if ready)
     const cachedHandle = this.getReadyHandle(documentId)
     if (cachedHandle) return cachedHandle
 
@@ -195,7 +183,6 @@ export class AutomergeDocStore implements ItemLockCoordinator {
     // since loading has already been initiated.
     let existsInStorage = !!this.deps.repo.handles[documentId]
     if (!existsInStorage) {
-      // 2. Determine if it's known to exist (or check locally as fallback)
       if (options.knownToExist !== undefined) {
         existsInStorage = options.knownToExist
       } else {
@@ -209,28 +196,10 @@ export class AutomergeDocStore implements ItemLockCoordinator {
     }
 
     if (!existsInStorage) return undefined
-    if (this.deps.isLocallyUnreadable(documentId)) return undefined
 
-    // 3. Fast-path attempt (2s)
-    const fastHandle = await this.timedFind(url, SYNC_TIMEOUTS.docStoreFastPath)
-    if (fastHandle?.isReady()) return fastHandle
-    if (this.deps.isLocallyUnreadable(documentId)) return undefined
-
-    // 4. Extended attempt for confirmed-to-exist documents (8s)
-    // Check cache in case it became ready after timedFind aborted
-    const lateHandle = this.getReadyHandle(documentId)
-    if (lateHandle) return lateHandle
-
-    log.warn(
-      `Document ${itemId} exists in storage but fast-path timed out. Retrying with extended timeout.`
-    )
-    const extendedHandle = await this.timedFind(url, SYNC_TIMEOUTS.docStoreExtended)
-
-    // Final cache check — strictly require readiness before returning
-    if (extendedHandle?.isReady()) return extendedHandle
-    const readyHandle = this.getReadyHandle(documentId)
-    if (!readyHandle) await this.reportIfLocalDataMissing(itemId, options)
-    return readyHandle
+    const handle = await this.findInRepo(url)
+    if (!handle) await this.reportIfLocalDataMissing(itemId, options)
+    return handle
   }
 
   /** The Repo has no peer to ask for a doc it can't find, so a known item with no data goes to the server */
@@ -260,7 +229,7 @@ export class AutomergeDocStore implements ItemLockCoordinator {
         if (options.knownToExist) {
           log.error(
             `Refusing to overwrite existing storage data for ${itemId}. ` +
-            `Document is known to exist but handle could not be loaded within the timeout.`
+            `Document is known to exist but couldn't be loaded.`
           )
           return undefined
         }
@@ -283,7 +252,7 @@ export class AutomergeDocStore implements ItemLockCoordinator {
         if (dataExists) {
           log.error(
             `Refusing to overwrite existing storage data for ${itemId}. ` +
-            `Document exists in storage but could not be loaded within the timeout.`
+            `Document exists in storage but couldn't be loaded.`
           )
           return undefined
         }
@@ -425,7 +394,7 @@ export class AutomergeDocStore implements ItemLockCoordinator {
 
       throw new Error(
         `[AutomergeDocStore] Refusing to overwrite existing storage data for ${itemId}: ` +
-        `its handle didn't load in time and the fallback merge failed`,
+        `its handle didn't load and the fallback merge failed`,
         { cause: mergeFailure },
       )
     }

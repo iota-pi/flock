@@ -132,7 +132,7 @@ export class SyncWorkerContext {
   private _services: SyncWorkerServices | null = null
   private isStopped = false
   private hasLocalDataAtStart = false
-  /** Documents whose sealed records failed to decrypt this session (see AutomergeDocStore.isLocallyUnreadable) */
+  /** Documents whose sealed records failed to decrypt this session, each reported once */
   private readonly unreadableDocuments = new Set<string>()
   /** The sealed database, whose `meta` store holds the wrapped device storage key */
   private sealedStorage: LocalStorage['storage'] | null = null

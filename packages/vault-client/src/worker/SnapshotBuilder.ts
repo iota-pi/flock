@@ -65,7 +65,7 @@ export async function buildAfterPush(
 /** Builds an item's encrypted snapshot from its local Automerge doc */
 export class SnapshotBuilder {
   constructor(
-    /** Its lookup bounds the wait, and gives up at once on a doc whose local records can't be read */
+    /** Its lookup bounds the wait, and gives up at once on a doc that's missing or can't be read */
     private readonly docStore: Pick<AutomergeDocStore, 'findHandle'>,
     private readonly keys: KeyProvider,
     private readonly codec: DocCodec,
