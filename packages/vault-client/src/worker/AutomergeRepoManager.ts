@@ -1,13 +1,12 @@
-import type { StorageAdapterInterface, Chunk } from '@automerge/automerge-repo/slim'
-
 import { runStorageOperation } from '../utils/storageManager'
-import { LocalDocs, type LocalDocsOptions } from './LocalDocs'
+import { LocalDocs, type Chunk, type DocChunkStorage, type LocalDocsOptions } from './LocalDocs'
 import type { VaultIndexedDBStorageAdapter } from './VaultIndexedDBStorageAdapter'
 import { createLogger } from '../utils/logger'
 
 const log = createLogger('AutomergeRepoManager')
 
-export interface AutomergeStorageAdapter extends StorageAdapterInterface {
+export interface AutomergeStorageAdapter extends DocChunkStorage {
+  load(key: string[]): Promise<Uint8Array | undefined>
   has(key: string[]): Promise<boolean>
 }
 

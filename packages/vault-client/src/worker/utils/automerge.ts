@@ -1,14 +1,10 @@
-import {
-  type DocumentId,
-  documentIdToBinary,
-  interpretAsDocumentId,
-  stringifyAutomergeUrl,
-  type AutomergeUrl,
-  type BinaryDocumentId,
-} from '@automerge/automerge-repo/slim'
 import * as Automerge from '@automerge/automerge/slim'
+import bs58check from 'bs58check'
 import type { $brand } from 'zod'
 import type { ItemId } from '@vault/shared'
+
+/** An item's ID as its doc is stored under. The same type as automerge-repo's, which chose the encoding. */
+export type DocumentId = string & { __documentId: true }
 
 export type IndexDocId = string & $brand<'IndexDocId'>
 export const ACCOUNT_INDEX_DOCUMENT_ID = '__account_index__' as IndexDocId
@@ -19,13 +15,9 @@ export function isIndexDocument(id: string): boolean {
   return id === ACCOUNT_INDEX_DOCUMENT_ID
 }
 
-export function toAutomergeUrlFromItemId(itemId: ItemId): AutomergeUrl {
-  const binary = new TextEncoder().encode(itemId)
-  return stringifyAutomergeUrl(binary as BinaryDocumentId)
-}
-
+/** Every stored doc is found by this, so the encoding must never change */
 export function toDocumentIdFromItemId(itemId: ItemId): DocumentId {
-  return interpretAsDocumentId(toAutomergeUrlFromItemId(itemId))
+  return bs58check.encode(new TextEncoder().encode(itemId)) as DocumentId
 }
 
 export function toVaultItemIdFromAutomergeId(documentId: DocumentId): ItemId {
@@ -34,7 +26,7 @@ export function toVaultItemIdFromAutomergeId(documentId: DocumentId): ItemId {
   }
 
   try {
-    const binary = documentIdToBinary(documentId)
+    const binary = bs58check.decodeUnsafe(documentId)
     if (!binary) {
       return documentId as unknown as ItemId
     }
