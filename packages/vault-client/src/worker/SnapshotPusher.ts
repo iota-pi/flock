@@ -16,7 +16,6 @@ import {
   type SnapshotBuilder,
   toTombstoneSnapshot,
 } from './SnapshotBuilder'
-import { fireAndForget } from '../utils/fireAndForget'
 import { createLogger } from '../utils/logger'
 import type { SyncSessionState } from './SyncSessionState'
 
@@ -102,7 +101,7 @@ export const MAX_CONSECUTIVE_SNAPSHOT_FAILURES = 5
  * The server turned a snapshot upload away (429), most likely for the account's storage quota. The
  * pusher has deferred every outbound write (`OutboundQuota.defer`) by the time it throws this.
  */
-export class SnapshotsRefusedError extends Error {
+class SnapshotsRefusedError extends Error {
   constructor(cause: unknown) {
     super('The server turned the snapshot upload away', { cause })
     this.name = 'SnapshotsRefusedError'
@@ -355,11 +354,6 @@ export class SnapshotPusher {
       this.recordSnapshotSuccess(itemId, item.tick, versions.get(itemId))
       this.deps.onSnapshotStored({ itemId, heads: item.heads, kver: item.snapshot.snapshot?.kver })
     }
-    // A stored snapshot clears an entry of any kind
-    fireAndForget(
-      this.deps.recoveryManager.resolveQuarantines(stored.map(item => item.snapshot.itemId), () => true),
-      'SnapshotPusher:resolveQuarantines',
-    )
   }
 
   /** The item leaves the queue if its tick hasn't moved, and its base version rises to the stored one */
@@ -372,7 +366,8 @@ export class SnapshotPusher {
    * Sends a batch. Throws if the request fails (sync rule 4), and `SnapshotsRefusedError` if the server
    * turns it away (429), deferring uploads first. Any other error is the batch's own, so it counts
    * against its items. A snapshot refused for a newer one is neither stored nor a failure: it's left
-   * dirty, for `SnapshotConflicts` to settle.
+   * dirty, for `SnapshotConflicts` to settle. Also throws if clearing the stored items' quarantines
+   * fails, which leaves those items recorded as stored.
    */
   private async flushBatch(
     batch: UploadableSnapshot[],
@@ -387,6 +382,7 @@ export class SnapshotPusher {
     }
 
     // The server stores each snapshot on its own, so a response can store some and reject others
+    let stored: UploadableSnapshot[] = []
     let rejected: UploadableSnapshot[]
     let conflicts: SnapshotConflict[] = []
     try {
@@ -395,7 +391,7 @@ export class SnapshotPusher {
         { signal },
       )
       const versions = new Map(response.results.map(r => [r.itemId, r.version]))
-      const stored = batch.filter(item => versions.has(item.snapshot.itemId))
+      stored = batch.filter(item => versions.has(item.snapshot.itemId))
       if (stored.length > 0) this.recordStoredSnapshots(stored, versions)
       // Older servers don't send it
       conflicts = response.conflicts ?? []
@@ -414,6 +410,10 @@ export class SnapshotPusher {
       log.warn('The server rejected a snapshot batch', error)
       rejected = batch
     }
+
+    // A stored snapshot clears an entry of any kind. This is outside the `try` so that a storage failure
+    // fails the poll (sync rule 4) without counting as a failed upload.
+    await this.deps.recoveryManager.resolveQuarantines(stored.map(item => item.snapshot.itemId), () => true)
 
     for (const item of rejected) {
       await this.handleSnapshotFailure(item.snapshot.itemId, item.tick, 'upload')

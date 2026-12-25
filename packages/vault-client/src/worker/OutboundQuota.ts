@@ -3,9 +3,9 @@ import { SYNC_TIMEOUTS } from '../shared/syncConfig'
 /**
  * The one quota deferral for the session's outbound writes. A 429 on any of them (a push over the
  * daily log quota, or a snapshot upload over the storage quota) defers them all for
- * `outboundQuotaRetry`: pushes, the snapshot phase's uploads and the rewrite phase's. Inbound work
- * carries on, so polls still read the log. A flush (the page closing or the user asking) or a new
- * rewrite lifts it sooner, as either may find the quota has room again.
+ * `outboundQuotaRetry`: pushes and snapshot uploads. Inbound work carries on, so polls still read the
+ * log. A flush (the page closing or the user asking) or a new rewrite lifts it sooner, as either may
+ * find the quota has room again.
  */
 export class OutboundQuota {
   private until = 0

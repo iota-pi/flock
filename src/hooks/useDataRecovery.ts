@@ -123,7 +123,6 @@ export function useDataRecovery() {
     handleForceDeleteCorruptedItem,
     handleRecreateItem,
     handleReplaceFromServer,
-    handleCompactItem: handleRecreateItem,
   }
 }
 
