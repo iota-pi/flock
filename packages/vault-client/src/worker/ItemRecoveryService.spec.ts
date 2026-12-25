@@ -53,7 +53,7 @@ describe('ItemRecoveryService', () => {
     }
     mockOrchestrator = {
       pollNow: vi.fn().mockResolvedValue(true),
-      syncManifest: vi.fn().mockResolvedValue({ fetchedManifest: true }),
+      syncManifest: vi.fn().mockResolvedValue({ success: true }),
       runBetweenPolls: vi.fn((task: () => Promise<void>) => task()),
     }
     // The server's snapshot merges in the poll, unless a test says otherwise
@@ -261,7 +261,7 @@ describe('ItemRecoveryService', () => {
     })
 
     it('needs a manifest, to know whether the server has anything the copy would lack', async () => {
-      mockOrchestrator.syncManifest.mockResolvedValue({ fetchedManifest: false })
+      mockOrchestrator.syncManifest.mockResolvedValue(null)
 
       await expect(service.recreateOversizedItem('item-big' as ItemId)).rejects.toThrow(/while sync is working/)
 

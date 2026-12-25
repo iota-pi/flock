@@ -165,7 +165,7 @@ export class ItemRecoveryService {
    */
   async recreateOversizedItem(itemId: ItemId): Promise<ItemId> {
     const { itemOperations, orchestrator, oversizedItems, snapshotSchedule } = this.deps
-    if (!(await orchestrator.syncManifest('now')).fetchedManifest) {
+    if (!await orchestrator.syncManifest('now')) {
       throw new Error('This item can only be recreated while sync is working. Try again once sync has finished.')
     }
     const newItemId = await itemOperations.recreateOversizedItem(itemId)

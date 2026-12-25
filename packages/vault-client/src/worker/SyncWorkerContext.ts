@@ -598,15 +598,19 @@ export class SyncWorkerContext {
   }
 
   /**
-   * Loads the account's items from the server when a session starts, with a poll that runs a manifest
-   * sync. Throws if a device with no items couldn't fetch the manifest, unless the session has
-   * expired, so that starting up is retried; a device with items carries on with them.
+   * Loads what's new on the server when a session starts, with a poll. If that leaves the device with no
+   * items, or in the migration app, it then runs a manifest sync, even if one ran within the hour. Throws
+   * if a device with no items couldn't fetch the manifest, unless the session has expired, so that
+   * starting up is retried; a device with items carries on with them.
    */
   async bootstrapItems(): Promise<void> {
     const { orchestrator, indexManager } = this.services
-    const result = await orchestrator.syncManifest('due')
-    if (result.fetchedManifest || result.success || orchestrator.isAuthPaused) return
-    if ((await indexManager.listItemIds()).length === 0) {
+    const hasItems = async () => (await indexManager.listItemIds()).length > 0
+    await orchestrator.pollNow()
+    if (await hasItems() && !this.legacy.fetchManifestEverySession) return
+    const result = await orchestrator.syncManifest('now')
+    if (result || orchestrator.isAuthPaused) return
+    if (!await hasItems()) {
       throw new Error('Could not load the account\'s items from the server')
     }
   }
@@ -617,7 +621,7 @@ export class SyncWorkerContext {
    */
   async fullResync(): Promise<boolean> {
     const result = await this.services.orchestrator.syncManifest('force')
-    return result.success
+    return result?.success ?? false
   }
 
   /** What this session is waiting on, for a migration app to report when it stalls */
