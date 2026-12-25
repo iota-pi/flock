@@ -3,8 +3,7 @@ import { SYNC_TIMEOUTS, SYNC_BATCH_SIZES } from './syncConfig'
 describe('syncConfig', () => {
   describe('SYNC_TIMEOUTS', () => {
     it('defines expected timeout values', () => {
-      expect(SYNC_TIMEOUTS.docStoreFastPath).toBe(2000)
-      expect(SYNC_TIMEOUTS.docStoreExtended).toBe(8000)
+      expect(SYNC_TIMEOUTS.docStoreLookup).toBe(10_000)
       expect(SYNC_TIMEOUTS.indexLock).toBe(10_000)
       expect(SYNC_TIMEOUTS.keyWait).toBe(5000)
       expect(SYNC_TIMEOUTS.hydrationKeyWait).toBe(3000)

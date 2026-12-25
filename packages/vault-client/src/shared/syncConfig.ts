@@ -6,10 +6,8 @@ import { MAX_LOG_PUSH_ROWS } from '@vault/shared'
  */
 
 export const SYNC_TIMEOUTS = {
-  /** Fast-path document lookup timeout in AutomergeDocStore */
-  docStoreFastPath: 2000,
-  /** Extended document lookup timeout when document is confirmed to exist in storage */
-  docStoreExtended: 8000,
+  /** How long a doc lookup waits for storage that doesn't answer */
+  docStoreLookup: 10_000,
   /** Timeout for acquiring the cross-tab account index Web Lock */
   indexLock: 10_000,
   /** Timeout when waiting for a missing encryption key version to arrive */

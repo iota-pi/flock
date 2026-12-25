@@ -19,6 +19,7 @@ import type { LayerContext } from './layerContext'
 export interface StorageLayerDeps {
   local: LocalStorage
   repoSaveDebounceMs?: number
+  /** Whether a document's sealed local records failed to decrypt this session */
   isLocallyUnreadable: (documentId: string) => boolean
   onDocHandleReplaced?: (itemId: ItemId, handle: DocHandle<RepoDoc>) => void
   /** Called with every indexed document ID, including the settings document */
@@ -60,7 +61,6 @@ export function buildStorageLayer(context: LayerContext, deps: StorageLayerDeps)
     onHandleReplaced: deps.onDocHandleReplaced,
     storageAdapter: repoManager.storage,
     codec: domain.codec,
-    isLocallyUnreadable: deps.isLocallyUnreadable,
     onLocalDataMissing: itemId => signals.raise.localDataMissing(itemId),
   })
 

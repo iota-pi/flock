@@ -16,7 +16,7 @@ const log = createLogger('ItemOperations')
 export interface ItemOperationsDeps {
   accountId: string
   docStore: AutomergeDocStore
-  /** Whether the item's sealed local records failed to decrypt (`AutomergeDocStoreOptions.isLocallyUnreadable`) */
+  /** Whether the item's sealed local records failed to decrypt this session */
   isLocallyUnreadable: (itemId: ItemId) => boolean
   indexManager: AutomergeIndexManager
   eventHub: ClientEventHub

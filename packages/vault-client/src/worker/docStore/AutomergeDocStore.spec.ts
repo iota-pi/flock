@@ -12,12 +12,8 @@ import type {
   RepoDoc,
 } from './AutomergeDocStore'
 import { createTestDocStore } from '../__test__/testUtils'
-import { SYNC_TIMEOUTS } from '../../shared/syncConfig'
 import { AbortError } from '../../utils/abort'
-import {
-  toAutomergeUrlFromItemId,
-  toDocumentIdFromItemId,
-} from '../utils/automerge'
+import { toDocumentIdFromItemId } from '../utils/automerge'
 import type { ItemId } from '@vault/shared'
 import type { VaultDoc } from '../../shared/types'
 
@@ -345,9 +341,9 @@ describe('AutomergeDocStore Unit Tests', () => {
   })
 
   // =========================================================================
-  // 2. findHandleInternal fast-path vs extended timeout behavior
+  // 2. findHandle
   // =========================================================================
-  describe('findHandleInternal and findHandle timeout cascade', () => {
+  describe('findHandle', () => {
     it('returns cached handle immediately if handle in repo.handles is already ready (no storage check, no repo.find)', async () => {
       const itemId = 'cache-hit-item' as ItemId
       const binary = createDocBinary(itemId)
@@ -374,153 +370,6 @@ describe('AutomergeDocStore Unit Tests', () => {
       expect(findSpy).not.toHaveBeenCalled()
     })
 
-    it('fast-path success: returns handle on first timedFind attempt (docStoreFastPath) without invoking extended timeout', async () => {
-      const customRepo = new Repo()
-      const itemId = 'fast-path-item' as ItemId
-      const otherRepo = new Repo()
-      const binary = createDocBinary(itemId)
-      const expectedHandle = otherRepo.import(binary)
-
-      const findSpy = vi.spyOn(customRepo, 'find').mockResolvedValue(expectedHandle as any)
-      const customStore = createTestDocStore(customRepo)
-
-      const handle = await customStore.findHandle(itemId, { knownToExist: true })
-
-      expect(handle).toBe(expectedHandle)
-      expect(findSpy).toHaveBeenCalledTimes(1)
-      expect(findSpy).toHaveBeenCalledWith(
-        toAutomergeUrlFromItemId(itemId),
-        expect.objectContaining({ signal: expect.any(AbortSignal) })
-      )
-    })
-
-    it('fast-path times out, but repo.handles cache became ready before extended attempt: returns cached handle without 2nd repo.find call', async () => {
-      const customRepo = new Repo()
-      const itemId = 'fast-path-cache-resolved' as ItemId
-      const docId = toDocumentIdFromItemId(itemId)
-      const otherRepo = new Repo()
-      const binary = createDocBinary(itemId)
-      const readyHandle = otherRepo.import(binary)
-
-      // First find call rejects (times out), but sets handle in cache as if background load completed
-      const findSpy = vi.spyOn(customRepo, 'find').mockImplementationOnce(async () => {
-        Object.defineProperty(customRepo, 'handles', {
-          value: { [docId]: readyHandle },
-          configurable: true,
-          writable: true,
-        })
-        throw new Error('Fast path timed out')
-      })
-
-      const customStore = createTestDocStore(customRepo)
-      const handle = await customStore.findHandle(itemId, { knownToExist: true })
-
-      expect(handle).toBe(readyHandle)
-      // Only 1 find call was made because cache check in step 4 found the ready handle!
-      expect(findSpy).toHaveBeenCalledTimes(1)
-    })
-
-    it('gives up at once on a document whose local records failed to decrypt', async () => {
-      const customRepo = new Repo()
-      const itemId = 'locally-unreadable' as ItemId
-      const findSpy = vi.spyOn(customRepo, 'find')
-      const customStore = createTestDocStore(customRepo, {
-        isLocallyUnreadable: documentId => documentId === toDocumentIdFromItemId(itemId),
-      })
-
-      const handle = await customStore.findHandle(itemId, { knownToExist: true })
-
-      expect(handle).toBeUndefined()
-      expect(findSpy).not.toHaveBeenCalled()
-    })
-
-    it('never returns the empty handle the Repo keeps for a document that failed to decrypt', async () => {
-      const customRepo = new Repo()
-      const itemId = 'unreadable-read-twice' as ItemId
-      const customStore = createTestDocStore(customRepo, { isLocallyUnreadable: () => true })
-      customRepo.findWithProgress(toDocumentIdFromItemId(itemId))
-      expect(customRepo.handles[toDocumentIdFromItemId(itemId)]?.isReady()).toBe(true)
-
-      expect(await customStore.findHandle(itemId)).toBeUndefined()
-      expect(customStore.readLoadedDoc(itemId)).toBeUndefined()
-    })
-
-    it('skips the extended attempt once a fast-path load has failed to decrypt', async () => {
-      const customRepo = new Repo()
-      const itemId = 'unreadable-after-load' as ItemId
-      let unreadable = false
-      const findSpy = vi.spyOn(customRepo, 'find').mockImplementationOnce(async () => {
-        unreadable = true
-        throw new Error('Fast path timed out')
-      })
-      const customStore = createTestDocStore(customRepo, { isLocallyUnreadable: () => unreadable })
-
-      const handle = await customStore.findHandle(itemId, { knownToExist: true })
-
-      expect(handle).toBeUndefined()
-      expect(findSpy).toHaveBeenCalledTimes(1)
-    })
-
-    it('fast-path times out, retries with extended timeout (docStoreExtended) and succeeds', async () => {
-      const customRepo = new Repo()
-      const itemId = 'extended-path-success' as ItemId
-      const otherRepo = new Repo()
-      const binary = createDocBinary(itemId)
-      const readyHandle = otherRepo.import(binary)
-
-      // 1st call fails, 2nd call succeeds
-      const findSpy = vi.spyOn(customRepo, 'find')
-        .mockRejectedValueOnce(new Error('Fast path timed out'))
-        .mockResolvedValueOnce(readyHandle as any)
-
-      const customStore = createTestDocStore(customRepo)
-      const handle = await customStore.findHandle(itemId, { knownToExist: true })
-
-      expect(handle).toBe(readyHandle)
-      expect(findSpy).toHaveBeenCalledTimes(2)
-    })
-
-    it('both fast-path and extended timeouts fail: returns undefined when final cache check has no ready handle', async () => {
-      const customRepo = new Repo()
-      const itemId = 'all-timeouts-fail' as ItemId
-
-      const findSpy = vi.spyOn(customRepo, 'find')
-        .mockRejectedValueOnce(new Error('Fast path timed out'))
-        .mockRejectedValueOnce(new Error('Extended path timed out'))
-
-      const customStore = createTestDocStore(customRepo)
-      const handle = await customStore.findHandle(itemId, { knownToExist: true })
-
-      expect(handle).toBeUndefined()
-      expect(findSpy).toHaveBeenCalledTimes(2)
-    })
-
-    it('both timedFind calls fail, but handle became ready in cache during extended attempt (final cache check)', async () => {
-      const customRepo = new Repo()
-      const itemId = 'final-cache-check-item' as ItemId
-      const docId = toDocumentIdFromItemId(itemId)
-      const otherRepo = new Repo()
-      const binary = createDocBinary(itemId)
-      const readyHandle = otherRepo.import(binary)
-
-      const findSpy = vi.spyOn(customRepo, 'find')
-        .mockRejectedValueOnce(new Error('Fast path timed out'))
-        .mockImplementationOnce(async () => {
-          Object.defineProperty(customRepo, 'handles', {
-            value: { [docId]: readyHandle },
-            configurable: true,
-            writable: true,
-          })
-          throw new Error('Extended timed out')
-        })
-
-      const customStore = createTestDocStore(customRepo)
-      const handle = await customStore.findHandle(itemId, { knownToExist: true })
-
-      expect(handle).toBe(readyHandle)
-      expect(findSpy).toHaveBeenCalledTimes(2)
-    })
-
     it('gracefully handles storage check throwing error in findHandleInternal: treats as not existing and returns undefined', async () => {
       const customRepo = new Repo()
       const itemId = 'storage-error-lookup' as ItemId
@@ -531,44 +380,6 @@ describe('AutomergeDocStore Unit Tests', () => {
       const handle = await customStore.findHandle(itemId)
       expect(handle).toBeUndefined()
       expect(findSpy).not.toHaveBeenCalled()
-    })
-
-    it('verifies abort timing of docStoreFastPath (2000ms) and docStoreExtended (8000ms) with fake timers', async () => {
-      vi.useFakeTimers()
-      try {
-        const customRepo = new Repo()
-        let callCount = 0
-        const abortTimes: number[] = []
-
-        vi.spyOn(customRepo, 'find').mockImplementation((_url, options) => {
-          callCount += 1
-          const startTime = Date.now()
-          return new Promise((_resolve, reject) => {
-            options?.signal?.addEventListener('abort', () => {
-              abortTimes.push(Date.now() - startTime)
-              reject(new Error('Aborted'))
-            })
-          })
-        })
-
-        const customStore = createTestDocStore(customRepo)
-        const promise = customStore.findHandle('timer-test-item' as ItemId, { knownToExist: true })
-
-        // Fast-path timeout (docStoreFastPath = 2000ms)
-        await vi.advanceTimersByTimeAsync(SYNC_TIMEOUTS.docStoreFastPath)
-        // Fast-path aborted, starting extended attempt (callCount = 2)
-        expect(callCount).toBe(2)
-        expect(abortTimes[0]).toBe(SYNC_TIMEOUTS.docStoreFastPath)
-
-        // Extended timeout (docStoreExtended = 8000ms)
-        await vi.advanceTimersByTimeAsync(SYNC_TIMEOUTS.docStoreExtended)
-        expect(abortTimes[1]).toBe(SYNC_TIMEOUTS.docStoreExtended)
-
-        const result = await promise
-        expect(result).toBeUndefined()
-      } finally {
-        vi.useRealTimers()
-      }
     })
   })
 

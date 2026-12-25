@@ -300,7 +300,7 @@ export function createMockKeyProvider(
 }
 
 /**
- * A doc store over `repo` with the passthrough codec and every document readable. Unless overridden,
+ * A doc store over `repo` with the passthrough codec. Unless overridden,
  * a document is in storage when the repo's storage subsystem (real or mocked) loads bytes for it.
  */
 export function createTestDocStore(repo: Repo, overrides?: Partial<AutomergeDocStoreOptions>): AutomergeDocStore {
@@ -313,7 +313,6 @@ export function createTestDocStore(repo: Repo, overrides?: Partial<AutomergeDocS
       },
     },
     codec: passthroughCodec,
-    isLocallyUnreadable: () => false,
     ...overrides,
   })
 }

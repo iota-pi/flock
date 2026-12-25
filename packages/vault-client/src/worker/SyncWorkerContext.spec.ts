@@ -5,7 +5,6 @@ import { ClientEventHub } from './SyncEventHub'
 import { createMockKeyProvider } from './__test__/testUtils'
 import { spyOnExports } from '../../test/moduleMocks'
 import type { ItemId } from '@vault/shared'
-import type { DocumentId } from '@automerge/automerge-repo/slim'
 import { clearSyncMetadataStorage } from '../shared/syncMetadataStorage'
 import { MigrationRequiredError } from './DataVersionTracker'
 import { AbortError } from '../utils/abort'
@@ -130,7 +129,6 @@ beforeEach(() => {
       flushToStorage = vi.fn().mockResolvedValue(undefined)
       readItemSnapshot = vi.fn().mockResolvedValue(null)
       hasDataInStorage = vi.fn().mockResolvedValue(true)
-      constructor(readonly deps: { isLocallyUnreadable: (documentId: string) => boolean }) {}
     },
     AutomergeIndexManager: class MockAutomergeIndexManager {
       ensureIndexDocument = vi.fn().mockResolvedValue(undefined)
@@ -930,11 +928,6 @@ describe('SyncWorkerContext', () => {
       return { ctx, onOpenFailure }
     }
 
-    /** Asks the predicate the context gave its (mocked) doc store */
-    function isLocallyUnreadable(ctx: SyncWorkerContext, documentId: DocumentId): boolean {
-      return depsOf<{ isLocallyUnreadable: (documentId: DocumentId) => boolean }>(ctx.services.docStore).isLocallyUnreadable(documentId)
-    }
-
     it('quarantines a document once, however many of its chunks fail', async () => {
       const { ctx, onOpenFailure } = await createContextWithOpenFailures()
       const reportSpy = vi.spyOn(ctx.services.recoveryManager, 'reportDecryptionFailure').mockResolvedValue(undefined)
@@ -945,8 +938,6 @@ describe('SyncWorkerContext', () => {
 
       expect(reportSpy).toHaveBeenCalledTimes(1)
       expect(reportSpy).toHaveBeenCalledWith('doc-1', 'localDecryption', error)
-      expect(isLocallyUnreadable(ctx, 'doc-1' as DocumentId)).toBe(true)
-      expect(isLocallyUnreadable(ctx, 'doc-2' as DocumentId)).toBe(false)
     })
 
     it('ignores the storage ID record, which is not a document', async () => {
@@ -958,15 +949,16 @@ describe('SyncWorkerContext', () => {
       expect(reportSpy).not.toHaveBeenCalled()
     })
 
-    it('stops reporting a document unreadable once its local copy is discarded', async () => {
+    it('reports a document again if its next copy fails after the first is discarded', async () => {
       const { ctx, onOpenFailure } = await createContextWithOpenFailures()
-      vi.spyOn(ctx.services.recoveryManager, 'reportDecryptionFailure').mockResolvedValue(undefined)
+      const reportSpy = vi.spyOn(ctx.services.recoveryManager, 'reportDecryptionFailure').mockResolvedValue(undefined)
       const documentId = toDocumentIdFromItemId('item-unreadable' as ItemId)
       onOpenFailure([documentId, 'snapshot', 'heads-1'], new Error('bad tag'))
 
       depsOf<ItemRecoveryServiceDeps>(ctx.services.itemRecoveryService).onLocalCopyDiscarded(documentId)
 
-      expect(isLocallyUnreadable(ctx, documentId)).toBe(false)
+      onOpenFailure([documentId, 'snapshot', 'heads-2'], new Error('bad tag'))
+      expect(reportSpy).toHaveBeenCalledTimes(2)
     })
   })
 
