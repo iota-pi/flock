@@ -44,11 +44,13 @@ The main app sends data below a minimum to `/migrate/` (`goToMigration`) from fo
 
 ### Retiring a level
 
-Retire a level once `countAccountsByDataVersion` (a read-only server migration that reports accounts by level, what holds back those below, and the oldest `lastAccess` among them) shows none left, or the rest are accepted as abandoned. `lastAccess` is set at login and when a session is renewed. Then run the level's destructive cleanups and delete its code from the migration app. Device levels can't be scanned, because the server can't see them.
+Retire an account level (1 or 2) once `countAccountsByDataVersion` (a read-only server migration that reports accounts by level, what holds back those below, and the oldest `lastAccess` among them) shows no account below it, or the rest are accepted as abandoned. `lastAccess` is set at login and when a session is renewed. Then run the level's destructive cleanups and delete its code from the migration app. Device levels (3 and 4) can't be scanned, because the server can't see them, so they retire on a date.
+
+**Dates.** Code for old data or builds that the server can't count retires 180 days after production first shipped the build that made it legacy. Devices that haven't opened the app since are then accepted as abandoned. Code retired together takes the latest date. The dates below count from the production deploys of 2026-12-20 and 2026-12-23.
 
 ### Retire when
 
-Everything the engine keeps only for older data or older builds. Add a row when you add such code. `git log -S` on a name gives the date it was added.
+Everything the engine keeps only for older data or older builds. Add a row when you add such code, with a condition someone can check or a date (see "Dates" above). `git log -S` on a name gives the date it was added.
 
 Paths starting `worker/`, `keys/` or `shared/` are in `packages/vault-client/src/`.
 
@@ -60,17 +62,17 @@ Paths starting `worker/`, `keys/` or `shared/` are in `packages/vault-client/src
 | Decrypting unbound ciphertexts (no `format`) in `decryptBytesWithKey` | `keys/crypto.ts` | Level 1: unbound snapshots and log rows, which the main app still reads | Level 1 is retired and the migration deferral is gone: an Argon2id account below `MIN_ACCOUNT_DATA_VERSION` can defer (`isMigrationDeferred`) and keep using the main app |
 | `decodeLegacySalt`, `deriveLegacyKey`, `masterKeyIsLegacy` | `keys/vaultHost.ts`, `keys/crypto.ts`, `keys/VaultKeyState.ts`, `src/migrate/legacy/keyDerivation.ts` | Levels 1 and 2: old salts and PBKDF2 accounts | Level 2 is retired |
 | `rotateOffKeyV1` | `keys/vault.ts` | Argon2id accounts whose active data key is still v1 | No account has `keyringVersion` 1 (or none) |
-| `upgradeLocalEncryption`, `LocalEncryptionUpgrade`, `retireLegacyStores`, the `retiringLegacyStores` event and `SyncStateSink.beforeRetiringLegacyStores` | `worker/localEncryption/` | Level 3: plaintext local data | Level 3 is retired (see "Data levels" in [local-encryption.md](local-encryption.md)) |
-| `syncResetDataVersion`, `resetSyncState`, `hasFinishedSyncReset` | `worker/syncReset.ts` | Level 4: the sync reset | Level 4 is retired |
-| `importItemSyncRecords`, `importPendingMarks`, `REMOVED_STORES` | `worker/stores/` | Level 4: whole-account sync values and the `outbox` store | Level 4 is retired |
-| `Level4Migration`, for the `uploadHeadlessSnapshots` and `reapplyLostDeletes` hooks | `worker/Level4Migration.ts` | Level 4: snapshots written before snapshots had heads, and docs left live under an index tombstone | Level 4 is retired |
+| `upgradeLocalEncryption`, `LocalEncryptionUpgrade`, `retireLegacyStores`, the `retiringLegacyStores` event and `SyncStateSink.beforeRetiringLegacyStores` | `worker/localEncryption/` | Level 3: plaintext local data | 2027-06-18, with level 4 (see "Data levels" in [local-encryption.md](local-encryption.md)) |
+| `syncResetDataVersion`, `resetSyncState`, `hasFinishedSyncReset` | `worker/syncReset.ts` | Level 4: the sync reset | 2027-06-18, when level 4 retires |
+| `importItemSyncRecords`, `importPendingMarks`, `REMOVED_STORES` | `worker/stores/` | Level 4: whole-account sync values and the `outbox` store | 2027-06-18, when level 4 retires |
+| `Level4Migration`, for the `uploadHeadlessSnapshots` and `reapplyLostDeletes` hooks | `worker/Level4Migration.ts` | Level 4: snapshots written before snapshots had heads, and docs left live under an index tombstone | 2027-06-18, when level 4 retires |
 | `fetchManifestEverySync` | `worker/ManifestSyncManager.ts` | Levels 1 and up: seeing every legacy row, even on a device that synced within `manifestSyncMinGap` | No level needs a full manifest any more |
 | `migrateLocalData` | `src/migrate/legacy/localData.ts` | Levels 1 and 4: older local layouts | The last level whose layout it reads is retired |
-| Taking an unknown `blocked` reason as `unknown` in `countStuckItems` | `worker/stuckItems.ts` | Pending marks from builds before 2026-12-22, which may say `snapshotOnly` | Devices that haven't opened the app since are accepted as abandoned |
-| `parseLegacyRecord` | `keys/storedMetadata.ts` | Account metadata stored before 2026-11-15, in a single-account format | Devices that haven't opened the app since are accepted as abandoned. Without it they forget the account ID and salt, not local data. |
+| Taking an unknown `blocked` reason as `unknown` in `countStuckItems` | `worker/stuckItems.ts` | Pending marks from builds before 2026-12-22, which may say `snapshotOnly` | 2027-06-21 |
+| `parseLegacyRecord` | `keys/storedMetadata.ts` | Account metadata stored before 2026-11-15, in a single-account format | 2027-06-18. Without it, devices that haven't opened the app since forget the account ID and salt, not local data. |
 | `deleteStoredSessionToken` | `shared/workerAuthStore.ts` | Session tokens that earlier builds stored in `authDatabase` | As for `parseLegacyRecord` |
 | `success`, `persisted` and `total` in the `items.putSnapshots` response | `packages/vault-server/src/services/snapshotService.ts` | Builds from before 2026-12-19, which read the first two to tell whether a whole batch was stored. Now `results` says it. | `MIN_PROTOCOL_VERSION` has been raised past such builds |
-| GET queries, and the API's Function URL (`legacyVaultEndpoint`) | `src/vault/api/index.ts`, `sst.config.ts` | Builds from before POST queries and the API's own domain, which have to reach a mutation to get `CLIENT_OUTDATED` and update | Such builds are accepted as abandoned |
+| GET queries, and the API's Function URL (`legacyVaultEndpoint`) | `src/vault/api/index.ts`, `sst.config.ts` | Builds from before POST queries and the API's own domain, which have to reach a mutation to get `CLIENT_OUTDATED` and update | The Function URL has had no requests for 30 days (the API Lambda's `UrlRequestCount` metric in CloudWatch, which leaves out requests through API Gateway) |
 
 ## Levels
 
