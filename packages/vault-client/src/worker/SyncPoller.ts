@@ -36,7 +36,7 @@ export class SyncPoller {
   /**
    * Runs the poll's phases in order (see "The poll" in docs/sync-design.md). Snapshots go up last:
    * after the pushes that must precede them (S1), and after the manifest syncs have merged the server's
-   * newer ones, which they would otherwise replace. Aborting `signal` cancels the poll, which then reports
+   * newer ones, which it would otherwise refuse to replace. Aborting `signal` cancels the poll, which then reports
    * `'no-poll'`. Polls go through the untracked client, so they don't show as activity in the sync
    * status.
    */

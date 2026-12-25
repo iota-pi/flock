@@ -165,7 +165,7 @@ export class ManifestHydrator {
   async fetchAndHydrateRemoteItems(
     params: FetchAndHydrateParams,
     signal?: AbortSignal,
-  ): Promise<{ added: ItemId[]; unmerged: ItemId[]; hasFailures: boolean }> {
+  ): Promise<{ unmerged: ItemId[]; hasFailures: boolean }> {
     const queue = [...params.missingIds]
     const fetchedItems: FetchedItem[] = []
     let hasBatchFailures = false
@@ -317,7 +317,7 @@ export class ManifestHydrator {
     } catch (error) {
       log.error('Failed to store hydrated docs; will fetch them again at the next sync', { error })
       await runInOrder(failureReports)
-      return { added: [], unmerged: difference(params.missingIds, quarantined), hasFailures: true }
+      return { unmerged: difference(params.missingIds, quarantined), hasFailures: true }
     }
 
     if (hydratedIds.length > 0) {
@@ -338,7 +338,6 @@ export class ManifestHydrator {
     await runInOrder(failureReports)
 
     return {
-      added: hydratedIds,
       unmerged: difference(params.missingIds, settled, quarantined),
       hasFailures: hasBatchFailures || hasHydrationFailures,
     }

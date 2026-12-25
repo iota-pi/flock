@@ -41,8 +41,8 @@ export interface SnapshotRewriterOptions {
   /** Rewrites need to be online, and a new one lifts the outbound quota deferral (`OutboundQuota`) */
   session: SyncSessionState
   /**
-   * Whether catch-up's manifest sync has merged the server's snapshots. A rewrite before then could
-   * replace a snapshot with one that lacks what only that snapshot holds.
+   * Whether catch-up's manifest sync has merged the server's snapshots. The server would refuse a
+   * rewrite of any with a newer one this device hasn't merged.
    */
   catchUp: Pick<SyncLogPuller, 'isCaughtUp'>
   /** Runs a poll now, or right after the one in flight, resolving with whether it succeeded */

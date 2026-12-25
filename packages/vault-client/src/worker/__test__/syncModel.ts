@@ -404,7 +404,7 @@ export class SetOnline extends DeviceCommand {
 }
 
 /** Closes the app and opens it again, which stores everything first */
-export class Restart extends DeviceCommand {
+class Restart extends DeviceCommand {
   async run(model: Model, world: World): Promise<void> {
     const device = world.devices[this.device]
     const isOnline = device.isOnline
@@ -422,7 +422,7 @@ export class Restart extends DeviceCommand {
  * Opens the app as the migration app does for a device that synced before the log: it forgets its
  * server heads and log cursor and marks every item pending (`resetSyncState`), keeping its docs
  */
-export class ResetSync extends DeviceCommand {
+class ResetSync extends DeviceCommand {
   async run(model: Model, world: World): Promise<void> {
     const device = world.devices[this.device]
     const isOnline = device.isOnline
@@ -762,7 +762,7 @@ export class PollWithFailedDocWrites extends DeviceCommand {
   }
 }
 
-export class AdvanceClock implements SyncCommand {
+class AdvanceClock implements SyncCommand {
   constructor(readonly ms: number) {}
 
   check(): boolean {
@@ -1000,7 +1000,7 @@ export class DamageSnapshot implements SyncCommand {
 }
 
 /** The device polls while the newest row isn't visible yet, as part of a transaction may not be */
-export class PollWithHiddenHead extends DeviceCommand {
+class PollWithHiddenHead extends DeviceCommand {
   async run(_model: Model, world: World): Promise<void> {
     const device = world.devices[this.device]
     world.server.hiddenSeqs.add(world.server.head)
@@ -1086,7 +1086,7 @@ export class ReceiveKeys extends DeviceCommand {
  * Two devices upload snapshots, the second not yet seeing the first one's newest row. With `isOldBuild`,
  * the second sends no base versions, so its snapshots replace whatever the server has.
  */
-export class RaceSnapshots implements SyncCommand {
+class RaceSnapshots implements SyncCommand {
   constructor(readonly first: number, readonly second: number, readonly isOldBuild = false) {}
 
   check(model: Readonly<Model>): boolean {
@@ -1115,7 +1115,7 @@ export class RaceSnapshots implements SyncCommand {
  * The account goes over one of its quotas, or back under it, so the server turns pushes (the daily
  * log quota) or snapshot uploads (the storage quota) away. Either defers every outbound write.
  */
-export class SetQuota implements SyncCommand {
+class SetQuota implements SyncCommand {
   constructor(readonly quota: 'log' | 'storage', readonly isOver: boolean) {}
 
   check(): boolean {

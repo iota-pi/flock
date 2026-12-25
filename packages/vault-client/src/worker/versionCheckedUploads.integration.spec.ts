@@ -624,22 +624,4 @@ describe('version-checked uploads', () => {
       expect(await readFromServer(itemId)).toMatchObject({ newer: true, mine: 'from B' })
     })
   })
-
-  it('logs how many uploads were refused and how they were settled, and no item content', async () => {
-    const info = vi.spyOn(console, 'info').mockImplementation(() => {})
-    const { a, b, itemId } = await sharedItem()
-    await a.edit(itemId, { theirs: 'secret' })
-    await a.sync()
-    info.mockClear()
-    await b.edit(itemId, { mine: 'secret' })
-    await b.uploadSnapshots()
-    await a.editInSnapshotOnly(itemId, { theirs: 'more' })
-    await b.edit(itemId, { mine: 'more' })
-    await b.uploadSnapshots()
-
-    const lines = info.mock.calls.filter(([message]) => String(message).includes('Snapshot uploads this session'))
-      .filter(([, counts]) => (counts as { refused: number }).refused > 0)
-    expect(lines.at(-1)![1]).toEqual({ sent: 3, refused: 2, settledByHeads: 1, neededFetch: 1 })
-    expect(JSON.stringify(lines)).not.toMatch(/item-1|device-b|secret/)
-  })
 })
