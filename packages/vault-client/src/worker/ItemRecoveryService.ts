@@ -1,4 +1,3 @@
-import type { DocumentId } from '@automerge/automerge-repo/slim'
 import type { ItemId } from '@vault/shared'
 import type { AutomergeDocStore } from './docStore'
 import type { AutomergeRepoManager } from './AutomergeRepoManager'
@@ -12,7 +11,7 @@ import type { RecoveryManager } from './RecoveryManager'
 import type { SnapshotSchedule } from './SnapshotSchedule'
 import type { SyncLogPuller } from './SyncLogPuller'
 import type { SyncOrchestrator } from './SyncOrchestrator'
-import { toDocumentIdFromItemId } from './utils/automerge'
+import { toDocumentIdFromItemId, type DocumentId } from './utils/automerge'
 import { createLogger } from '../utils/logger'
 
 const log = createLogger('ItemRecoveryService')

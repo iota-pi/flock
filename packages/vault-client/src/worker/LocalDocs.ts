@@ -1,9 +1,8 @@
 import * as Automerge from '@automerge/automerge/slim'
-import type { Chunk, DocumentId, StorageKey } from '@automerge/automerge-repo/slim'
 import { untilAborted } from '../utils/abort'
 import { KeyedAsyncMutex } from '../utils/AsyncMutex'
 import { createLogger } from '../utils/logger'
-import { areHeadsEqual } from './utils/automerge'
+import { areHeadsEqual, type DocumentId } from './utils/automerge'
 
 const log = createLogger('LocalDocs')
 
@@ -13,6 +12,14 @@ const MIN_INCREMENTAL_SNAPSHOT_BYTES = 1024
 
 type RepoDoc = Record<string, unknown>
 type Doc = Automerge.Doc<RepoDoc>
+
+export type StorageKey = string[]
+
+export interface Chunk {
+  key: StorageKey
+  /** Missing when the record can't be used */
+  data: Uint8Array | undefined
+}
 
 /** The parts of the storage adapter that docs are kept in */
 export interface DocChunkStorage {

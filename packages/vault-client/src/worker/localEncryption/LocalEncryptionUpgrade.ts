@@ -1,4 +1,4 @@
-import type { StorageKey } from '@automerge/automerge-repo/slim'
+import type { StorageKey } from '../LocalDocs'
 import { VaultIndexedDBStorageAdapter } from '../VaultIndexedDBStorageAdapter'
 import { getAutomergeDBName } from '../../shared/localDatabaseNames'
 import { IndexStore } from '../stores/IndexStore'

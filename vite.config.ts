@@ -68,11 +68,6 @@ const config: UserConfig = {
   ],
   resolve: {
     tsconfigPaths: true,
-    alias: [
-      // automerge-repo's codec tries `new Function` as it loads, which the CSP forbids, so every sync
-      // worker would log and report a violation. This is the same code without it.
-      { find: /^cbor-x$/, replacement: 'cbor-x/index-no-eval' },
-    ],
   },
   server: {
     port: 3000,
@@ -80,7 +75,7 @@ const config: UserConfig = {
   optimizeDeps: {
     // Only imported from @vault/client's sync worker, which the dep scanner doesn't crawl.
     // Without this, discovery on first load triggers a full page reload.
-    include: ['@automerge/automerge/slim'],
+    include: ['@automerge/automerge/slim', 'bs58check'],
   },
   build: {
     target: 'es2022',

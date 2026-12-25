@@ -4858,6 +4858,7 @@ __metadata:
     "@trpc/server": "npm:^11.36.14"
     "@vault/server": "workspace:*"
     "@vault/shared": "workspace:*"
+    bs58check: "npm:^4.0.0"
     comlink: "npm:^4.4.2"
     fake-indexeddb: "npm:^6"
     fast-check: "npm:^4.11.0"

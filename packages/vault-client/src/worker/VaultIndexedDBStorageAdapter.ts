@@ -1,5 +1,5 @@
-import type { StorageAdapterInterface, StorageKey, Chunk } from '@automerge/automerge-repo/slim'
 import { createLogger } from '../utils/logger'
+import type { Chunk, DocChunkStorage, StorageKey } from './LocalDocs'
 import { YIELDED_DATABASE_MESSAGE } from './utils/yieldedDatabase'
 
 const log = createLogger('VaultIndexedDBStorageAdapter')
@@ -43,7 +43,7 @@ export interface VaultIndexedDBStorageAdapterOptions {
 
 const META_STORE = 'meta'
 
-export class VaultIndexedDBStorageAdapter implements StorageAdapterInterface {
+export class VaultIndexedDBStorageAdapter implements DocChunkStorage {
   private db: IDBDatabase | null = null
   private dbPromise: Promise<IDBDatabase> | null = null
   /**

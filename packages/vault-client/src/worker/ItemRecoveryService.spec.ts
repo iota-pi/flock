@@ -1,8 +1,7 @@
 import type { Mock } from 'vitest'
-import type { DocumentId } from '@automerge/automerge-repo/slim'
 import type { ItemId } from '@vault/shared'
 import { ItemRecoveryService } from './ItemRecoveryService'
-import { toDocumentIdFromItemId } from './utils/automerge'
+import { toDocumentIdFromItemId, type DocumentId } from './utils/automerge'
 
 describe('ItemRecoveryService', () => {
   let mockRepoManager: any

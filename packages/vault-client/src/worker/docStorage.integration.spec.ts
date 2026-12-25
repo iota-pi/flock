@@ -1,5 +1,5 @@
 import * as Automerge from '@automerge/automerge/slim'
-import type { DocumentId } from '@automerge/automerge-repo/slim'
+import type { DocumentId } from './utils/automerge'
 import type { RepoDoc } from './docStore/AutomergeDocStore'
 import {
   crashAtWrite,
