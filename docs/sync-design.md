@@ -418,9 +418,21 @@ Inside the worker, components call each other through plain callbacks that `Sync
 
 ## Worker health
 
-`SyncWorkerHealthMonitor` pings every 15s, except while the tab is hidden, and treats 30s of silence as a timeout. Two timeouts in a row mean the worker is unresponsive. A crashed worker restarts automatically until `MAX_CONSECUTIVE_CRASHES` (3) in a row, a count that resets after a minute without a crash. An unresponsive one restarts until `MAX_CONSECUTIVE_TIMEOUTS` (5), a count that resets only when a worker answers a ping, since each takes over a minute to confirm. Then sync stops and the user is asked to refresh.
+`SyncWorkerHealthMonitor` only notices that a ready worker crashed or hung. `transitionLifecycle` (`workerLifecycleState.ts`) decides what happens next, for failed starts too, and `WorkerLifecycleManager` carries it out.
 
-The monitor only watches a worker that is ready. While one is starting, an `error` or `messageerror` from it (usually because its script couldn't be loaded) fails that start, as any other failure does: `WorkerLifecycleManager` terminates it and tries again after each of `INIT_RETRY_DELAYS`, then asks the user to refresh. Starting has no time limit, because a healthy start can take as long as a large account's first download, or another tab's hold on the local data lock.
+**Noticing.** The monitor calls the worker's `ping` every 15s, except while the tab is hidden, and treats 30s of silence as a timeout. `ping` doesn't wait for the session, so only a blocked worker fails to answer. Two timeouts in a row mean the worker is hung, unless it showed other activity or the system slept. A ping that rejects, as when the worker closes, isn't a timeout.
+
+**What each failure leads to:**
+
+| Failure | Next try | Sync gives up after | The count resets after |
+| --- | --- | --- | --- |
+| A start fails | Each of `INIT_RETRY_DELAYS` in turn | `MAX_INIT_RETRIES` (5) retries | A successful start |
+| A ready worker crashes | `workerRestartDelay` (1s) | `MAX_CONSECUTIVE_CRASHES` (3) | A minute without a crash or hang |
+| A ready worker hangs | `workerRestartDelay` (1s) | `MAX_CONSECUTIVE_TIMEOUTS` (5) | An answered ping, since each hang takes over a minute to confirm |
+
+A hang counts as a crash too, for the crashes that follow it. Giving up always leads to the `halted` phase, whose `reason` only picks the message asking the user to refresh. An `initialize` (such as a login) starts sync again from there, and it, a shutdown or another tab taking over resets every count.
+
+**While a worker is starting,** an `error` or `messageerror` from it (usually because its script couldn't be loaded) fails that start, as any other failure does. Starting has no time limit, because a healthy start can take as long as a large account's first download, or another tab's hold on the local data lock.
 
 **A call ends with its worker.** Comlink settles a call only when its reply arrives, so on its own a call to a worker that is then terminated would wait forever, and so would whatever waits for it, such as locking. So `WorkerSession` rejects the calls its worker hasn't answered when it closes, with a `WorkerClosedError`:
 

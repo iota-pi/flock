@@ -1,19 +1,26 @@
 import {
+  CRASH_RESET_WINDOW_MS,
   INITIAL_LIFECYCLE_STATE,
   INIT_RETRY_DELAYS,
+  MAX_CONSECUTIVE_CRASHES,
+  MAX_CONSECUTIVE_TIMEOUTS,
   MAX_INIT_RETRIES,
   initRetryDelay,
   isPending,
   phaseAccountId,
   transitionLifecycle,
+  type HaltReason,
   type LifecycleEffect,
   type LifecycleEvent,
   type LifecyclePhase,
   type LifecycleState,
+  type WorkerFailure,
 } from './workerLifecycleState'
 import { SYNC_TIMEOUTS } from '../shared/syncConfig'
 
 const LAST_RUN = 4
+/** When the test's failures happen */
+const NOW = 1_000_000
 
 function state(phase: LifecyclePhase, overrides: Partial<LifecycleState> = {}): LifecycleState {
   return { ...INITIAL_LIFECYCLE_STATE, phase, lastRun: LAST_RUN, ...overrides }
@@ -25,7 +32,7 @@ const starting = (accountId = 'a', run = LAST_RUN): LifecyclePhase => ({ kind: '
 const retryWaiting = (accountId = 'a'): LifecyclePhase => ({ kind: 'retryWaiting', accountId })
 const ready = (accountId = 'a'): LifecyclePhase => ({ kind: 'ready', accountId })
 const restarting = (accountId = 'a'): LifecyclePhase => ({ kind: 'restarting', accountId })
-const halted = (accountId = 'a'): LifecyclePhase => ({ kind: 'halted', accountId })
+const halted = (reason: HaltReason = 'crash'): LifecyclePhase => ({ kind: 'halted', accountId: 'a', reason })
 const displaced = (accountId = 'a'): LifecyclePhase => ({ kind: 'displaced', accountId })
 
 const init = (accountId = 'a'): LifecycleEvent => ({ type: 'initialize', accountId })
@@ -42,6 +49,8 @@ interface Row {
   phase: LifecyclePhase
   initFailures?: number
   loadFailures?: number
+  crashes?: number
+  timeouts?: number
   effects?: LifecycleEffect[]
 }
 
@@ -52,6 +61,8 @@ function runTable(rows: Row[]): void {
     expect(next.phase).toEqual(row.phase)
     expect(next.initFailures).toBe(row.initFailures ?? row.from.initFailures)
     expect(next.loadFailures).toBe(row.loadFailures ?? row.from.loadFailures)
+    expect(next.crashes).toBe(row.crashes ?? row.from.crashes)
+    expect(next.timeouts).toBe(row.timeouts ?? row.from.timeouts)
     expect(effects).toEqual(row.effects ?? [])
     // Only starting a run takes a new run number
     const startsRun = effects.some(effect => effect.type === 'startRun')
@@ -94,11 +105,38 @@ describe('transitionLifecycle', () => {
         phase: restarting(),
       },
       {
-        name: 'restarts a halted worker',
-        from: state(halted()),
+        name: 'starts again after repeated crashes, resetting the counts',
+        from: state(halted('crash'), { crashes: 3, timeouts: 1, lastFailureAt: NOW }),
         event: init(),
         phase: starting('a', NEXT_RUN),
+        crashes: 0,
+        timeouts: 0,
         effects: [startRun()],
+      },
+      {
+        name: 'starts again after repeated hangs, resetting the counts',
+        from: state(halted('timeout'), { crashes: 1, timeouts: 5, lastFailureAt: NOW }),
+        event: init(),
+        phase: starting('a', NEXT_RUN),
+        crashes: 0,
+        timeouts: 0,
+        effects: [startRun()],
+      },
+      {
+        name: 'starts again after giving up on failed starts, resetting the counts',
+        from: state(halted('start'), { initFailures: MAX_INIT_RETRIES, loadFailures: 2 }),
+        event: init(),
+        phase: starting('a', NEXT_RUN),
+        initFailures: 0,
+        loadFailures: 0,
+        effects: [startRun()],
+      },
+      {
+        name: 'starts another account from halted',
+        from: state(halted('start')),
+        event: init('b'),
+        phase: starting('b', NEXT_RUN),
+        effects: [startRun('b')],
       },
       {
         name: 'aborts a run for another account',
@@ -171,12 +209,11 @@ describe('transitionLifecycle', () => {
         effects: [{ type: 'armTimer', delayMs: INIT_RETRY_DELAYS[2] }, { type: 'reportRetry', delayMs: INIT_RETRY_DELAYS[2] }],
       },
       {
-        name: 'gives up once the retries run out, and drops the account',
+        name: 'halts once the retries run out',
         from: state(starting(), { initFailures: MAX_INIT_RETRIES }),
         event: runFailed(),
-        phase: idle,
-        initFailures: 0,
-        effects: [{ type: 'reportFatal' }],
+        phase: halted('start'),
+        effects: [{ type: 'reportHalted', reason: 'start' }],
       },
       {
         name: 'a superseded run failing changes nothing',
@@ -223,10 +260,8 @@ describe('transitionLifecycle', () => {
         name: 'the last failure is reported as well as fatal',
         from: state(starting(), { initFailures: MAX_INIT_RETRIES, loadFailures: 1 }),
         event: runFailed({ loadFailed: true }),
-        phase: idle,
-        initFailures: 0,
-        loadFailures: 0,
-        effects: [{ type: 'reportFatal' }, LOAD_REPORT],
+        phase: halted('start'),
+        effects: [{ type: 'reportHalted', reason: 'start' }, LOAD_REPORT],
       },
       {
         name: 'a retry keeps the count',
@@ -278,25 +313,91 @@ describe('transitionLifecycle', () => {
     ])
   })
 
-  describe('crashes', () => {
+  describe('a ready worker failing', () => {
+    const failed = (failure: WorkerFailure): LifecycleEvent => ({ type: 'failed', failure, at: NOW })
+    const restart = (failure: WorkerFailure): LifecycleEffect[] => [
+      { type: 'armTimer', delayMs: SYNC_TIMEOUTS.workerRestartDelay },
+      { type: 'reportRestart', failure },
+    ]
+
     runTable([
       {
-        name: 'a ready worker crashing restarts after a delay',
+        name: 'a crash restarts it after a delay',
         from: state(ready()),
-        event: { type: 'crashed', willRestart: true },
+        event: failed('crash'),
         phase: restarting(),
-        effects: [{ type: 'armTimer', delayMs: SYNC_TIMEOUTS.workerRestartDelay }],
+        crashes: 1,
+        effects: restart('crash'),
       },
       {
-        name: 'a worker that crashed too often halts, keeping its account',
+        name: 'a hang restarts it after a delay, and counts as a crash too',
         from: state(ready()),
-        event: { type: 'crashed', willRestart: false },
-        phase: halted(),
+        event: failed('timeout'),
+        phase: restarting(),
+        crashes: 1,
+        timeouts: 1,
+        effects: restart('timeout'),
       },
       {
-        name: 'a crash reported outside ready changes nothing',
+        name: 'too many crashes halt it, keeping its account',
+        from: state(ready(), { crashes: MAX_CONSECUTIVE_CRASHES - 1, lastFailureAt: NOW - CRASH_RESET_WINDOW_MS }),
+        event: failed('crash'),
+        phase: halted('crash'),
+        crashes: MAX_CONSECUTIVE_CRASHES,
+        effects: [{ type: 'reportHalted', reason: 'crash' }],
+      },
+      {
+        name: 'a crash long after the last starts the count of crashes again',
+        from: state(ready(), { crashes: MAX_CONSECUTIVE_CRASHES - 1, lastFailureAt: NOW - CRASH_RESET_WINDOW_MS - 1 }),
+        event: failed('crash'),
+        phase: restarting(),
+        crashes: 1,
+        effects: restart('crash'),
+      },
+      {
+        name: 'as many hangs as the limit on crashes only restart it',
+        from: state(ready(), { crashes: MAX_CONSECUTIVE_CRASHES - 1, timeouts: MAX_CONSECUTIVE_CRASHES - 1, lastFailureAt: NOW }),
+        event: failed('timeout'),
+        phase: restarting(),
+        crashes: MAX_CONSECUTIVE_CRASHES,
+        timeouts: MAX_CONSECUTIVE_CRASHES,
+        effects: restart('timeout'),
+      },
+      {
+        name: 'too many hangs halt it, however long they took',
+        from: state(ready(), { crashes: 1, timeouts: MAX_CONSECUTIVE_TIMEOUTS - 1, lastFailureAt: NOW - 90000 }),
+        event: failed('timeout'),
+        phase: halted('timeout'),
+        crashes: 1,
+        timeouts: MAX_CONSECUTIVE_TIMEOUTS,
+        effects: [{ type: 'reportHalted', reason: 'timeout' }],
+      },
+      {
+        name: 'an answered ping starts the count of hangs again, but not of crashes',
+        from: state(ready(), { crashes: 2, timeouts: 4, lastFailureAt: NOW }),
+        event: { type: 'pingAnswered' },
+        phase: ready(),
+        timeouts: 0,
+      },
+      {
+        name: 'the restarted worker becoming ready keeps both counts',
+        from: state(starting(), { crashes: 2, timeouts: 4, lastFailureAt: NOW }),
+        event: { type: 'runSucceeded', run: LAST_RUN },
+        phase: ready(),
+        effects: [{ type: 'ready' }],
+      },
+      {
+        name: 'a shutdown resets both counts',
+        from: state(ready(), { crashes: 2, timeouts: 4, lastFailureAt: NOW }),
+        event: { type: 'shutdown' },
+        phase: shuttingDown,
+        crashes: 0,
+        timeouts: 0,
+      },
+      {
+        name: 'a failure reported outside ready changes nothing',
         from: state(starting()),
-        event: { type: 'crashed', willRestart: true },
+        event: failed('crash'),
         phase: starting(),
       },
     ])

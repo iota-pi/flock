@@ -5,9 +5,7 @@ import type { ClientEvent } from '../worker/SyncEventHub'
 import type { SyncStatus } from '../shared/types'
 import { exportKeyringData } from '../keys/vault'
 import { getVaultSession } from '../keys/session'
-import {
-  SyncWorkerHealthMonitor,
-} from './SyncWorkerHealthMonitor'
+import { SyncWorkerHealthMonitor } from './SyncWorkerHealthMonitor'
 import { getOnlineState } from '../utils/onlineStatus'
 import { clearAccountLocalData } from './localDataCleanup'
 import { RetryTimer } from '../utils/RetryTimer'
@@ -24,12 +22,23 @@ import {
   isPending,
   phaseAccountId,
   transitionLifecycle,
+  type HaltReason,
   type LifecycleEffect,
   type LifecycleEvent,
   type LifecycleState,
 } from './workerLifecycleState'
 
 const log = createLogger('WorkerLifecycleManager')
+
+/** What the app is told when sync gives up on the worker */
+const HALTED_REPORTS: Record<HaltReason, { message: string; status: SyncStatus }> = {
+  start: { message: 'Unable to start sync. Please refresh the page.', status: 'offline' },
+  crash: { message: 'Sync worker crashed repeatedly. Please refresh the page to try again.', status: 'dead' },
+  timeout: {
+    message: 'Sync worker became unresponsive repeatedly. Please refresh the page to try again.',
+    status: 'dead',
+  },
+}
 
 /** The worker never ran, because its script (or one that imports) couldn't be loaded */
 class WorkerLoadError extends Error {
@@ -65,13 +74,12 @@ function untilClosed(api: SyncApi, closed: AbortSignal): SyncApi {
   })
 }
 
-/** A running sync worker with its Comlink API and the event and ping channels to it */
+/** A running sync worker with its Comlink API and the event channel from it */
 class WorkerSession {
   /** Its calls reject with a `WorkerClosedError` if the session closes before the worker answers */
   readonly api: SyncApi
   private readonly closed = new AbortController()
   private readonly eventChannel = new MessageChannel()
-  private readonly pingChannel = new MessageChannel()
 
   constructor(readonly worker: Worker, onEvent: (event: ClientEvent) => void) {
     this.api = untilClosed(Comlink.wrap<SyncApi>(worker), this.closed.signal)
@@ -81,17 +89,10 @@ class WorkerSession {
       }
       this.eventChannel.port1.start()
       worker.postMessage({ type: 'EVENT_PORT', port: this.eventChannel.port2 }, [this.eventChannel.port2])
-
-      this.pingChannel.port1.start()
-      worker.postMessage({ type: 'INIT_PING_PORT', port: this.pingChannel.port2 }, [this.pingChannel.port2])
     } catch (error) {
       this.close()
       throw error
     }
-  }
-
-  get pingPort(): MessagePort {
-    return this.pingChannel.port1
   }
 
   close(): void {
@@ -99,7 +100,6 @@ class WorkerSession {
     this.closed.abort(new WorkerClosedError())
     this.eventChannel.port1.onmessage = null
     this.eventChannel.port1.close()
-    this.pingChannel.port1.close()
   }
 }
 
@@ -155,7 +155,7 @@ export class WorkerLifecycleManager {
   /** The current worker, set as soon as it starts so whatever supersedes its run can shut it down */
   private session: WorkerSession | null = null
   private run: InitRun | null = null
-  /** Retries a failed start, or restarts a crashed worker */
+  /** Retries a failed start, or restarts a worker that failed */
   private readonly timer = new RetryTimer()
   /** Settles once a worker is no longer on its way, for `ensureReady`. Set exactly while the phase is pending. */
   private settled: PromiseWithResolvers<void> | null = null
@@ -164,11 +164,7 @@ export class WorkerLifecycleManager {
   private lastKnownAccountId: string | null = null
   private readonly pendingShutdownClearAccounts = new Set<string>()
 
-  private readonly healthMonitor = new SyncWorkerHealthMonitor({
-    setSyncStatus: status => this.callbacks.onStatusChange(status),
-    setSyncWarning: message => this.callbacks.onSyncWarning?.(message),
-    setFatalError: message => this.callbacks.onFatalError?.(message),
-  })
+  private readonly healthMonitor = new SyncWorkerHealthMonitor()
 
   constructor(private callbacks: WorkerLifecycleCallbacks) {}
 
@@ -299,10 +295,18 @@ export class WorkerLifecycleManager {
       case 'reportRetry':
         this.callbacks.onSyncWarning?.(`Sync initialization failed. Retrying in ${effect.delayMs / 1000}s...`)
         break
-      case 'reportFatal':
-        this.callbacks.onFatalError?.('Unable to start sync. Please refresh the page.')
-        this.callbacks.onStatusChange('offline')
+      case 'reportRestart':
+        log.warn(`Restarting the sync worker after a ${effect.failure}`)
+        this.callbacks.onStatusChange('connecting')
+        this.callbacks.onSyncWarning?.('Sync connection lost. Reconnecting...')
         break
+      case 'reportHalted': {
+        const { message, status } = HALTED_REPORTS[effect.reason]
+        log.error(`Sync halted: ${message}`)
+        this.callbacks.onFatalError?.(message)
+        this.callbacks.onStatusChange(status)
+        break
+      }
       case 'reportLoadFailed':
         this.callbacks.onWorkerLoadFailed?.()
         break
@@ -468,17 +472,20 @@ export class WorkerLifecycleManager {
     this.watchHealth(session)
   }
 
-  /** Health-checks a ready session, tearing it down if it crashes so the state can restart it */
+  /** Health-checks a ready session, closing it if it fails. The state decides what happens next. */
   private watchHealth(session: WorkerSession): void {
     this.healthMonitor.setupWorkerHealthCheck({
       worker: session.worker,
-      pingPort: session.pingPort,
+      ping: () => session.api.ping(),
       isCurrentWorker: () => this.session === session && this.state.phase.kind === 'ready',
-      onCrash: (willRestart = true) => {
-        if (this.session !== session) return
+      onSlowChange: slow => {
+        this.callbacks.onSyncWarning?.(slow ? 'Sync connection is slow. Checking...' : null)
+      },
+      onPingAnswered: () => this.dispatch({ type: 'pingAnswered' }),
+      onFailed: failure => {
         session.close()
         this.session = null
-        this.dispatch({ type: 'crashed', willRestart })
+        this.dispatch({ type: 'failed', failure, at: Date.now() })
       },
     })
   }
@@ -517,7 +524,6 @@ export class WorkerLifecycleManager {
     const shouldClearLocalData = clearLocalData || Boolean(accountId && this.pendingShutdownClearAccounts.has(accountId))
 
     this.healthMonitor.stopWorkerHeartbeat()
-    this.healthMonitor.resetCrashMetrics()
 
     const oldSession = this.session
     this.session = null

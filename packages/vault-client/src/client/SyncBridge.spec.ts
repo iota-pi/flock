@@ -43,6 +43,7 @@ const mockSyncApi = {
   onPageHidden: vi.fn().mockResolvedValue(undefined),
   retrySave: vi.fn().mockResolvedValue({ success: true }),
   setVisibility: vi.fn().mockResolvedValue(undefined),
+  ping: vi.fn().mockResolvedValue(undefined),
 }
 
 let lastEventPort: MessagePort | null = null
@@ -54,23 +55,6 @@ class MockWorker {
   postMessage = vi.fn((data: any) => {
     if (data && data.type === 'EVENT_PORT' && data.port) {
       lastEventPort = data.port
-    }
-    if (data && data.type === 'INIT_PING_PORT' && data.port) {
-      const port = data.port
-      const reply = () => {
-        port.postMessage?.('pong')
-      }
-      if (typeof port.addEventListener === 'function') {
-        port.addEventListener('message', (event: any) => {
-          if (event.data === 'ping') reply()
-        })
-      }
-      port.onmessage = (event: any) => {
-        if (event.data === 'ping') reply()
-      }
-      if (typeof port.start === 'function') {
-        port.start()
-      }
     }
   })
 

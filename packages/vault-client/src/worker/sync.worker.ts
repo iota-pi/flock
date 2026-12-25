@@ -83,17 +83,6 @@ function installWorkerListeners(): void {
     if (ev.data && ev.data.type === 'EVENT_PORT') {
       globalEventPort = ev.data.port
     }
-    if (ev.data && ev.data.type === 'INIT_PING_PORT') {
-      const pingPort: MessagePort = ev.data.port
-      pingPort.onmessage = event => {
-        if (event.data === 'ping') {
-          pingPort.postMessage('pong')
-        }
-      }
-      if (typeof pingPort.start === 'function') {
-        pingPort.start()
-      }
-    }
   })
 }
 
@@ -443,6 +432,9 @@ export class SyncWorker implements SyncApi {
 
   reportActivity = () =>
     this.withContext(ctx => ctx.reportActivity())
+
+  /** Doesn't wait for a session, so a worker that is slow to start isn't taken for a hung one */
+  ping = async (): Promise<void> => {}
 
   async shutdown(options?: { clearLocalData?: boolean }) {
     setApiAuthToken('')

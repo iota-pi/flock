@@ -1,6 +1,6 @@
-import type { SyncStatus } from '../shared/types'
-import { checkAlive, untilAborted, withTimeout } from '../utils/abort'
+import { AbortError, untilAborted, withTimeout } from '../utils/abort'
 import { createLogger } from '../utils/logger'
+import type { WorkerFailure } from './workerLifecycleState'
 
 const log = createLogger('SyncWorkerHealthMonitor')
 
@@ -8,93 +8,37 @@ const HEARTBEAT_INTERVAL_MS = 15000
 const HEARTBEAT_TIMEOUT_MS = 30000
 /** A gap between ticks longer than this means the system slept or throttled the timer */
 const SLEEP_THRESHOLD_MS = HEARTBEAT_INTERVAL_MS * 2.5
-const CRASH_RESET_WINDOW_MS = 60000
-export const MAX_CONSECUTIVE_TIMEOUTS = 5
-export const MAX_CONSECUTIVE_CRASHES = 3
 const MAX_MISSED_PINGS = 2
 
 /** The worker didn't answer a ping in time */
-export class HeartbeatTimeoutError extends Error {
+class HeartbeatTimeoutError extends AbortError {
   constructor() {
     super('Heartbeat timeout')
     this.name = 'HeartbeatTimeoutError'
   }
 }
 
-export interface SendPingOptions {
-  signal?: AbortSignal
-  timeoutMs?: number
-}
-
 export interface HealthCheckOptions {
   worker: Worker
-  pingPort: MessagePort
+  /** Resolves once the worker answers */
+  ping: () => Promise<void>
   isCurrentWorker: () => boolean
-  onCrash: (willRestart?: boolean) => void
+  /** The worker missed a ping (true), or has shown it's alive since (false) */
+  onSlowChange: (slow: boolean) => void
+  onPingAnswered: () => void
+  /** The worker crashed or hung. The monitor has stopped watching it. */
+  onFailed: (failure: WorkerFailure) => void
 }
 
-interface CrashDetails {
-  worker: Worker
-  onCrash: (willRestart?: boolean) => void
-  isTimeout?: boolean
-}
-
-export const sendPing = async (
-  port: MessagePort,
-  { signal, timeoutMs }: SendPingOptions = {},
-): Promise<void> => {
-  checkAlive(signal, true, 'Ping aborted')
-
-  let handleMessage!: (event: MessageEvent) => void
-  let handleMessageError!: () => void
-  const pong = new Promise<void>((resolve, reject) => {
-    handleMessage = event => {
-      if (event.data === 'pong') resolve()
-    }
-    handleMessageError = () => reject(new Error('MessagePort error'))
-  })
-  const untilPong = (pingSignal?: AbortSignal) => (pingSignal ? untilAborted(pong, pingSignal) : pong)
-
-  port.addEventListener('message', handleMessage)
-  port.addEventListener('messageerror', handleMessageError)
-  try {
-    port.start()
-    port.postMessage('ping')
-    await (timeoutMs !== undefined && timeoutMs > 0
-      ? withTimeout(timeoutMs, untilPong, { signal, reason: new HeartbeatTimeoutError() })
-      : untilPong(signal))
-  } finally {
-    port.removeEventListener('message', handleMessage)
-    port.removeEventListener('messageerror', handleMessageError)
-  }
-}
-
-function isExternalAbort(signal: AbortSignal): boolean {
-  return signal.aborted && !(signal.reason instanceof HeartbeatTimeoutError)
-}
-
-/** Where the health monitor reports problems with the sync worker */
-export interface WorkerHealthReporter {
-  setSyncStatus(status: SyncStatus): void
-  /** null clears the warning */
-  setSyncWarning(message: string | null): void
-  setFatalError(message: string): void
-}
-
+/**
+ * Notices when a ready worker crashes or hangs. What to do about it is up to `transitionLifecycle`.
+ */
 export class SyncWorkerHealthMonitor {
-  constructor(private readonly reporter: WorkerHealthReporter) {}
-
   private heartbeatTimer: ReturnType<typeof setInterval> | null = null
-  private crashCount = 0
-  /**
-   * Restarts for unanswered pings since a worker last answered one. A time window can't reset this,
-   * since each timeout takes over a minute to confirm. Nor can other activity, since every start has some.
-   */
-  private timeoutCrashCount = 0
-  private lastCrashTime = 0
   /** Aborts the ping in flight. Set exactly while there is one. */
   private activePingAbortController: AbortController | null = null
   private cleanupCurrentWorkerListeners: (() => void) | null = null
+  private onSlowChange: ((slow: boolean) => void) | null = null
   private lastWorkerActivityTime = 0
   private consecutiveMissedPings = 0
   private lastTickTime = 0
@@ -103,7 +47,7 @@ export class SyncWorkerHealthMonitor {
     this.lastWorkerActivityTime = Date.now()
     if (this.consecutiveMissedPings > 0) {
       this.consecutiveMissedPings = 0
-      this.reporter.setSyncWarning(null)
+      this.onSlowChange?.(false)
     }
   }
 
@@ -123,78 +67,26 @@ export class SyncWorkerHealthMonitor {
     this.consecutiveMissedPings = 0
   }
 
-  resetCrashMetrics = (): void => {
-    this.crashCount = 0
-    this.timeoutCrashCount = 0
-    this.lastCrashTime = 0
-    this.consecutiveMissedPings = 0
-    this.lastWorkerActivityTime = Date.now()
-    this.lastTickTime = 0
-  }
-
-  handleWorkerCrash({
-    worker,
-    onCrash,
-    isTimeout = false,
-  }: CrashDetails): void {
-    this.stopWorkerHeartbeat()
-
-    try {
-      worker.terminate()
-    } catch (err) {
-      log.error('Error terminating crashed worker:', err)
-    }
-
-    const now = Date.now()
-    if (now - this.lastCrashTime > CRASH_RESET_WINDOW_MS) {
-      this.crashCount = 0
-    }
-    this.crashCount += 1
-    if (isTimeout) {
-      this.timeoutCrashCount += 1
-    }
-    this.lastCrashTime = now
-
-    const maxAllowed = isTimeout ? MAX_CONSECUTIVE_TIMEOUTS : MAX_CONSECUTIVE_CRASHES
-    const currentCount = isTimeout ? this.timeoutCrashCount : this.crashCount
-    const willRestart = currentCount < maxAllowed
-
-    onCrash(willRestart)
-
-    if (!willRestart) {
-      log.error(
-        `Worker halted after ${currentCount} consecutive ${isTimeout ? 'timeouts' : 'crashes'}. Halting auto-restart.`
-      )
-      const errorMsg = isTimeout
-        ? 'Sync worker became unresponsive repeatedly. Please refresh the page to try again.'
-        : 'Sync worker crashed repeatedly. Please refresh the page to try again.'
-      this.reporter.setFatalError(errorMsg)
-      this.reporter.setSyncStatus('dead')
-    } else {
-      log.warn(
-        `Attempting automatic restart (${isTimeout ? 'timeout' : 'crash'} count: ${currentCount}/${maxAllowed})...`
-      )
-      this.reporter.setSyncStatus('connecting')
-      this.reporter.setSyncWarning('Sync connection lost. Reconnecting...')
-    }
-  }
-
   setupWorkerHealthCheck = ({
     worker,
-    pingPort,
+    ping,
     isCurrentWorker,
-    onCrash,
+    onSlowChange,
+    onPingAnswered,
+    onFailed,
   }: HealthCheckOptions): void => {
     this.stopWorkerHeartbeat()
+    this.onSlowChange = onSlowChange
 
-    const handleCrash = (isTimeout = false) => {
+    const fail = (failure: WorkerFailure) => {
       if (!isCurrentWorker()) return
-      this.handleWorkerCrash({ worker, onCrash, isTimeout })
+      this.stopWorkerHeartbeat()
+      onFailed(failure)
     }
 
     const errorHandler = (description: string) => (event: Event) => {
       log.error(`Web worker ${description}:`, event)
-      handleCrash(false)
+      fail('crash')
     }
     const handleError = errorHandler('error')
     const handleMsgError = errorHandler('message error')
@@ -254,16 +146,17 @@ export class SyncWorkerHealthMonitor {
       this.activePingAbortController = abortController
 
       try {
-        await sendPing(pingPort, {
+        await withTimeout(HEARTBEAT_TIMEOUT_MS, signal => untilAborted(ping(), signal), {
           signal: abortController.signal,
-          timeoutMs: HEARTBEAT_TIMEOUT_MS,
+          reason: new HeartbeatTimeoutError(),
         })
 
         // Ping succeeded
-        this.timeoutCrashCount = 0
+        onPingAnswered()
         this.recordActivity()
       } catch (error) {
-        if (!isCurrentWorker() || isExternalAbort(abortController.signal)) {
+        // Any other error means the ping was abandoned, or the worker closed or answered with an error
+        if (!isCurrentWorker() || !(error instanceof HeartbeatTimeoutError)) {
           return
         }
 
@@ -289,12 +182,12 @@ export class SyncWorkerHealthMonitor {
           log.warn(
             `Worker heartbeat missed (attempt ${this.consecutiveMissedPings}/${MAX_MISSED_PINGS}). Probing before termination...`
           )
-          this.reporter.setSyncWarning('Sync connection is slow. Checking...')
+          onSlowChange(true)
           return
         }
 
         log.error(`Worker heartbeat failed after ${this.consecutiveMissedPings} missed pings:`, error)
-        handleCrash(true)
+        fail('timeout')
       } finally {
         if (this.activePingAbortController === abortController) {
           this.activePingAbortController = null
