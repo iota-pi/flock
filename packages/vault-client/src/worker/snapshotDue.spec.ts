@@ -91,6 +91,16 @@ const rows: Row[] = [
     dueAt: { 100: true },
   },
   {
+    name: 'requested now, then an edit: the edit does not put it off',
+    steps: [[0, marked()], [100, requestNow], [200, marked()]],
+    nextDueAt: 100,
+  },
+  {
+    name: 'an edit, then two requests with their own delay: due when the first asked for',
+    steps: [[0, marked()], [100, marked(RESTORED)], [200, marked(RESTORED)]],
+    nextDueAt: 100 + RESTORED,
+  },
+  {
     name: 'an upload started: nothing stays due',
     steps: [[0, marked(0)], [0, uploadStarted]],
     nextDueAt: undefined,

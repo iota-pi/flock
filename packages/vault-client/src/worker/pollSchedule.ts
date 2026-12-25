@@ -11,7 +11,7 @@ import type { PollOutcome } from './SyncPoller'
 export type PollCadence = 'active' | 'idle' | 'hidden'
 
 /** Why the next poll is due when it is */
-export type WaitReason =
+type WaitReason =
   /** The interval for the current cadence */
   | 'cadence'
   /** Failure backoff */
@@ -30,14 +30,15 @@ export type WaitReason =
 export type PollPhase =
   /**
    * No poll in flight or scheduled: the tab can't poll (offline or shut down), or an
-   * auth pause was just lifted by a flush. `flushPending` records a flush to honour once it polls.
+   * auth pause was just lifted by a flush. A flush made meanwhile isn't recorded, as the first poll
+   * back pushes every pending mark anyway.
    */
-  | { kind: 'idle'; flushPending: boolean }
+  | { kind: 'idle' }
   | { kind: 'waiting'; until: number; reason: WaitReason }
   /** `rerun` polls again at once when this poll finishes, unless it failed */
   | { kind: 'polling'; rerun: boolean }
   /** The session expired. Only a flush, `pollNow` or a restart polls again. */
-  | { kind: 'authPaused'; flushPending: boolean }
+  | { kind: 'authPaused' }
 
 export interface PollState {
   phase: PollPhase
@@ -102,11 +103,11 @@ export interface PollTransition {
   effects: PollEffect[]
 }
 
-export const POLL_BACKOFF_DELAYS: readonly number[] = [30000, 60000, 120000, 300000]
+const POLL_BACKOFF_DELAYS: readonly number[] = [30000, 60000, 120000, 300000]
 const POLL_JITTER = { factor: 0.25, maxJitterMs: 15000 }
 
 export const INITIAL_POLL_STATE: PollState = {
-  phase: { kind: 'idle', flushPending: false },
+  phase: { kind: 'idle' },
   attempt: 0,
   lastPollFinishedAt: 0,
   flushQueued: false,
@@ -129,15 +130,6 @@ function dueDelay(dueAt: number | undefined, ctx: PollContext): number | undefin
   return dueAt === undefined ? undefined : Math.max(0, dueAt - ctx.now)
 }
 
-/** A flush to honour once polling starts, from the phase before it */
-function carriedFlush(state: PollState): boolean {
-  const { phase } = state
-  const pending = phase.kind === 'idle' || phase.kind === 'authPaused' ? phase.flushPending
-    : phase.kind === 'polling' ? phase.rerun
-      : false
-  return pending || state.flushQueued
-}
-
 function unchanged(state: PollState): PollTransition {
   return { state, effects: [] }
 }
@@ -148,32 +140,27 @@ function waitFor(state: PollState, ctx: PollContext, delayMs: number, reason: Wa
 
 /** Polls now, or right after the poll in flight. Drops a queued flush, which this poll serves. */
 function startPolling(state: PollState, ctx: PollContext): PollTransition {
-  const rerun = carriedFlush(state)
   if (!ctx.isOperational) {
-    return { state: { ...state, phase: { kind: 'idle', flushPending: rerun }, flushQueued: false }, effects: [] }
+    return { state: { ...state, phase: { kind: 'idle' }, flushQueued: false }, effects: [] }
   }
   if (state.phase.kind === 'polling') {
     return { state: { ...state, phase: { kind: 'polling', rerun: true }, flushQueued: false }, effects: [] }
   }
   return {
-    state: { ...state, phase: { kind: 'polling', rerun }, flushQueued: false },
+    state: { ...state, phase: { kind: 'polling', rerun: false }, flushQueued: false },
     effects: [{ type: 'startPoll' }],
   }
 }
 
-/** Starts a poll without touching the flush batch, keeping a flush that was waiting to poll */
+/** Starts a poll without touching the flush batch */
 function pollNow(state: PollState, ctx: PollContext): PollTransition {
-  const { phase } = state
-  if (!ctx.isOperational || phase.kind === 'polling') return unchanged(state)
-  const rerun = phase.kind === 'idle' || phase.kind === 'authPaused' ? phase.flushPending : false
-  return { state: { ...state, phase: { kind: 'polling', rerun } }, effects: [{ type: 'startPoll' }] }
+  if (!ctx.isOperational || state.phase.kind === 'polling') return unchanged(state)
+  return { state: { ...state, phase: { kind: 'polling', rerun: false } }, effects: [{ type: 'startPoll' }] }
 }
 
 /** Lifts an auth pause, leaving nothing scheduled until something polls */
 function liftAuthPause(state: PollState): PollState {
-  return state.phase.kind === 'authPaused'
-    ? { ...state, phase: { kind: 'idle', flushPending: state.phase.flushPending } }
-    : state
+  return state.phase.kind === 'authPaused' ? { ...state, phase: { kind: 'idle' } } : state
 }
 
 type Waiting = Extract<PollPhase, { kind: 'waiting' }>
@@ -193,12 +180,12 @@ function onPollFinished(
   const { result } = event
 
   if (result === 'aborted') {
-    return { state: { ...state, phase: { kind: 'idle', flushPending: rerun } }, effects: [] }
+    return { state: { ...state, phase: { kind: 'idle' } }, effects: [] }
   }
 
   if (result === 'auth-failure') {
     return {
-      state: { ...state, phase: { kind: 'authPaused', flushPending: rerun || state.flushQueued }, flushQueued: false },
+      state: { ...state, phase: { kind: 'authPaused' }, flushQueued: false },
       effects: [{ type: 'reportAuthFailure' }, { type: 'reportResult', outcome: 'auth-failure' }],
     }
   }
@@ -257,13 +244,11 @@ export function transitionPoll(state: PollState, event: PollEvent, ctx: PollCont
     case 'start':
       return startPolling(event.resetBackoff ? { ...state, attempt: 0 } : state, ctx)
 
-    case 'stop': {
-      const flushPending = carriedFlush(state)
+    case 'stop':
       return {
-        state: { ...state, phase: { kind: 'idle', flushPending }, flushQueued: false },
+        state: { ...state, phase: { kind: 'idle' }, flushQueued: false },
         effects: state.phase.kind === 'polling' ? [{ type: 'abortPoll' }] : [],
       }
-    }
 
     case 'foreground': {
       // Resets backoff too: the connection may be back without an `online` event

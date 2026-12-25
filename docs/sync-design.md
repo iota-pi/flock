@@ -132,10 +132,12 @@ Other items failing to sync changes none of these. The reset is stored, so if th
 `executePoll` returns `'success' | 'failure' | 'auth-failure' | 'no-poll'`:
 - `'success'` resets backoff. Return it only when the whole cycle had no errors.
 - `'failure'` backs off exponentially. Return it whenever any phase throws.
-- `'auth-failure'` pauses polling until a flush or restart, and tells the user the session has expired. Return it only when the server refused the session.
+- `'auth-failure'` pauses polling until a flush, a forced poll (`pollNow`) or a restart, and tells the user the session has expired. Return it only when the server refused the session.
 - `'no-poll'` leaves backoff unchanged, for example when the poll was aborted.
 
 If any I/O throws and the poll still reports `'success'`, backoff resets while `hasImmediatePendingPulls()` stays true, and the result is a 0ms re-poll loop. The schedule is a pure function (`transitionPoll` in `pollSchedule.ts`), whose spec pins this: a failure never schedules at 0ms, even with a flush pending or more pages to pull.
+
+**A flush isn't remembered while the tab can't poll.** Every poll pushes all pending marks and runs whatever else is due, so the first poll after being offline or paused for auth does what the flush asked. Only a flush made during a poll runs another, since that poll may have read the marks already.
 
 **A quota 429 is not a failure.** Either quota (log bytes or storage) defers every outbound write for `outboundQuotaRetry` (10 min, `OutboundQuota`), and inbound work carries on. Otherwise every device of an account over a quota would stop pulling. Marks and dirty flags stay, and snapshots the deferral holds are due no sooner than it ends. Only a flush by the user or the page closing, or a new rewrite, lifts it sooner.
 

@@ -28,9 +28,9 @@ function state(phase: PollPhase, overrides: Partial<PollState> = {}): PollState 
   return { ...INITIAL_POLL_STATE, phase, ...overrides }
 }
 
-const idle = (flushPending = false): PollPhase => ({ kind: 'idle', flushPending })
+const idle: PollPhase = { kind: 'idle' }
 const polling = (rerun = false): PollPhase => ({ kind: 'polling', rerun })
-const authPaused = (flushPending = false): PollPhase => ({ kind: 'authPaused', flushPending })
+const authPaused: PollPhase = { kind: 'authPaused' }
 const waiting = (inMs: number, reason: Extract<PollPhase, { kind: 'waiting' }>['reason'] = 'cadence'): PollPhase => (
   { kind: 'waiting', until: NOW + inMs, reason }
 )
@@ -157,24 +157,24 @@ describe('transitionPoll', () => {
         effects: [reported('no-poll')],
       },
       {
-        name: 'an auth failure pauses, keeping the flush for when polling resumes',
+        name: 'an auth failure pauses, even with a flush pending',
         from: state(polling(true)),
         event: finished('auth-failure'),
-        phase: authPaused(true),
+        phase: authPaused,
         effects: [{ type: 'reportAuthFailure' }, reported('auth-failure')],
       },
       {
-        name: 'an auth failure takes over a queued flush',
+        name: 'an auth failure drops a queued flush, which would lift the pause',
         from: state(polling(), { flushQueued: true }),
         event: finished('auth-failure'),
-        phase: authPaused(true),
+        phase: authPaused,
         effects: [{ type: 'reportAuthFailure' }, reported('auth-failure')],
       },
       {
-        name: 'an abort nobody asked for leaves nothing scheduled, keeping the flush',
+        name: 'an abort nobody asked for leaves nothing scheduled, even with a flush pending',
         from: state(polling(true)),
         event: finished('aborted'),
-        phase: idle(true),
+        phase: idle,
       },
       {
         name: 'snapshots due sooner than the cadence bring the poll forward, without jitter',
@@ -268,23 +268,16 @@ describe('transitionPoll', () => {
     runTable([
       {
         name: 'starting polls at once',
-        from: state(idle()),
+        from: state(idle),
         event: { type: 'start' },
         phase: polling(),
         effects: [START_POLL],
       },
       {
-        name: 'starting keeps a flush from before the stop for after the poll',
-        from: state(idle(true)),
-        event: { type: 'start' },
-        phase: polling(true),
-        effects: [START_POLL],
-      },
-      {
-        name: 'starting takes over a queued flush',
+        name: 'starting serves a queued flush with the poll it starts',
         from: state(waiting(1000), { flushQueued: true }),
         event: { type: 'start' },
-        phase: polling(true),
+        phase: polling(),
         effects: [START_POLL],
       },
       {
@@ -295,45 +288,45 @@ describe('transitionPoll', () => {
       },
       {
         name: 'starting lifts an auth pause',
-        from: state(authPaused()),
+        from: state(authPaused),
         event: { type: 'start' },
         phase: polling(),
         effects: [START_POLL],
       },
       {
         name: 'starting keeps backoff, unless coming back online',
-        from: state(idle(), { attempt: 2 }),
+        from: state(idle, { attempt: 2 }),
         event: { type: 'start' },
         phase: polling(),
         effects: [START_POLL],
       },
       {
         name: 'coming back online resets backoff',
-        from: state(idle(), { attempt: 2 }),
+        from: state(idle, { attempt: 2 }),
         event: { type: 'start', resetBackoff: true },
         phase: polling(),
         attempt: 0,
         effects: [START_POLL],
       },
       {
-        name: 'a tab that is offline does not poll, but keeps a queued flush',
-        from: state(idle(), { flushQueued: true }),
+        name: 'a tab that is offline does not poll, and drops a queued flush',
+        from: state(idle, { flushQueued: true }),
         event: { type: 'start' },
         ctx: { isOperational: false },
-        phase: idle(true),
+        phase: idle,
       },
       {
-        name: 'stopping aborts the poll in flight, keeping its flush',
+        name: 'stopping aborts the poll in flight, even with a flush pending',
         from: state(polling(true)),
         event: { type: 'stop' },
-        phase: idle(true),
+        phase: idle,
         effects: [{ type: 'abortPoll' }],
       },
       {
-        name: 'stopping drops the scheduled poll and keeps a queued flush',
+        name: 'stopping drops the scheduled poll and a queued flush',
         from: state(waiting(1000), { flushQueued: true }),
         event: { type: 'stop' },
-        phase: idle(true),
+        phase: idle,
       },
     ])
   })
@@ -349,9 +342,9 @@ describe('transitionPoll', () => {
       },
       {
         name: 'a flush lifts an auth pause',
-        from: state(authPaused(true)),
+        from: state(authPaused),
         event: { type: 'flush' },
-        phase: idle(true),
+        phase: idle,
         flushQueued: true,
       },
       {
@@ -362,10 +355,10 @@ describe('transitionPoll', () => {
         effects: [START_POLL],
       },
       {
-        name: 'the batch polls with a flush kept from before',
-        from: state(idle(true), { flushQueued: true }),
+        name: 'the batch polls once after a flush has lifted an auth pause',
+        from: state(idle, { flushQueued: true }),
         event: { type: 'flushBatch' },
-        phase: polling(true),
+        phase: polling(),
         effects: [START_POLL],
       },
       {
@@ -382,16 +375,16 @@ describe('transitionPoll', () => {
       },
       {
         name: 'the batch schedules backoff when nothing is scheduled',
-        from: state(idle(), { attempt: 1, flushQueued: true }),
+        from: state(idle, { attempt: 1, flushQueued: true }),
         event: { type: 'flushBatch' },
         phase: waiting(backoffDelay(1), 'backoff'),
       },
       {
         name: 'the batch does nothing while the tab cannot poll',
-        from: state(idle(), { flushQueued: true }),
+        from: state(idle, { flushQueued: true }),
         event: { type: 'flushBatch' },
         ctx: { isOperational: false },
-        phase: idle(),
+        phase: idle,
       },
     ])
   })
@@ -407,9 +400,9 @@ describe('transitionPoll', () => {
       },
       {
         name: 'a stale timer while paused does nothing',
-        from: state(authPaused()),
+        from: state(authPaused),
         event: { type: 'timerFired' },
-        phase: authPaused(),
+        phase: authPaused,
       },
       {
         name: 'pollNow polls while backing off',
@@ -420,9 +413,9 @@ describe('transitionPoll', () => {
       },
       {
         name: 'pollNow polls while paused for auth',
-        from: state(authPaused(true)),
+        from: state(authPaused),
         event: { type: 'pollNow' },
-        phase: polling(true),
+        phase: polling(),
         effects: [START_POLL],
       },
       {
@@ -470,9 +463,9 @@ describe('transitionPoll', () => {
       },
       {
         name: 'foreground does not lift an auth pause',
-        from: state(authPaused(), longAgo),
+        from: state(authPaused, longAgo),
         event: { type: 'foreground' },
-        phase: authPaused(),
+        phase: authPaused,
       },
       {
         name: 'activity brings an idle poll forward to the active rate',
@@ -539,16 +532,16 @@ describe('transitionPoll', () => {
       },
       {
         name: 'due snapshots do not lift an auth pause',
-        from: state(authPaused()),
+        from: state(authPaused),
         event: { type: 'snapshotDue' },
         ctx: { snapshotDueAt: NOW },
-        phase: authPaused(),
+        phase: authPaused,
       },
     ])
   })
 
   it('returns the same state when nothing changes', () => {
-    const from = state(authPaused())
+    const from = state(authPaused)
     expect(transitionPoll(from, { type: 'activity' }, ctx).state).toBe(from)
   })
 })
