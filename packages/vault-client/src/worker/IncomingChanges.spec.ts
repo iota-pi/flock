@@ -14,6 +14,7 @@ describe('IncomingChanges', () => {
   let itemSyncState: { getServerHeads: AnyMock; setServerHeads: AnyMock; isPending: AnyMock; recordPulledChange: AnyMock }
   let docStore: { applyIncomingChanges: AnyMock; flushToStorage: AnyMock; getAutomergeItem: AnyMock }
   let indexManager: { addItemIds: AnyMock; removeItemIds: AnyMock }
+  let onItemsDeleted: AnyMock
   let incoming: IncomingChanges
 
   beforeEach(() => {
@@ -35,11 +36,13 @@ describe('IncomingChanges', () => {
       addItemIds: vi.fn().mockResolvedValue(undefined),
       removeItemIds: vi.fn().mockResolvedValue(undefined),
     }
+    onItemsDeleted = vi.fn().mockResolvedValue(undefined)
     incoming = new IncomingChanges({
       docStore: docStore as unknown as IncomingChangesDeps['docStore'],
       indexManager,
       itemSyncState,
       onItemApplied: vi.fn(),
+      onItemsDeleted,
       isUnindexed: itemId => itemId === SETTINGS,
     })
   })
@@ -86,6 +89,20 @@ describe('IncomingChanges', () => {
       expect(indexManager.removeItemIds).toHaveBeenCalledWith([DELETED])
       expect(docStore.flushToStorage.mock.invocationCallOrder[0])
         .toBeLessThan(indexManager.addItemIds.mock.invocationCallOrder[0])
+    })
+
+    it('reports the deleted items once they are tombstoned, and again if that fails', async () => {
+      docStore.getAutomergeItem.mockImplementation(async (itemId: ItemId) => ({ id: itemId, deleted: itemId === DELETED }))
+      onItemsDeleted.mockRejectedValueOnce(new Error('disk full'))
+      await incoming.apply(ITEM, new Uint8Array())
+      await incoming.apply(DELETED, new Uint8Array())
+
+      await expect(incoming.indexApplied()).rejects.toThrow('disk full')
+      await incoming.indexApplied()
+
+      expect(onItemsDeleted.mock.calls).toEqual([[[DELETED]], [[DELETED]]])
+      expect(indexManager.removeItemIds.mock.invocationCallOrder[0])
+        .toBeLessThan(onItemsDeleted.mock.invocationCallOrder[0])
     })
 
     it('indexes each item once', async () => {

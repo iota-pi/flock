@@ -102,6 +102,7 @@ An entry that can't be applied yet (a failed decryption, a missing key, missing 
   - the snapshot is quarantined, because it won't decrypt or failed to merge `REPEATED_ERROR_LIMIT` times in a row. A keyring update, a newer version or the user's Retry fetches it again;
   - a manifest shows that the server doesn't have it. `restoreMissing` and "Replace from server" run a manifest sync before the fetch, so theirs isn't repeated at all;
   - a manifest sync merges it or skips it as quarantined. One that couldn't merge it either leaves the backoff as it was.
+- **A row that waited for its key** may turn out to lack earlier changes, or not apply, once it decrypts. The next poll then fetches the item's snapshot, before the user is told anything. The item may have been deleted meanwhile, and a manifest sync only records the version of a deleted item this device doesn't have.
 - **After a day** (`missingChangesQuarantine`) of missing dependencies or failing to apply, the item is quarantined as `missingChanges`. It stays usable and keeps retrying, and a heal clears the quarantine.
 - **A row that won't decrypt** quarantines its item as `pullDecryption` after `MAX_PULL_RETRIES` (5), and is dropped once the quarantine is recorded. **A row waiting for a key** is never quarantined.
 - **A keyring update** also re-fetches every item quarantined for its server copy (`isServerCopyQuarantine`).
@@ -368,7 +369,7 @@ Snapshots and log rows are encrypted with `vault-doc:<itemId>` as AES-GCM associ
 Items that can't be synced are quarantined in `manualRecoveryStore` and shown to the user.
 
 - **The store is unsealed,** so `detail` (`ManualRecoveryDetail`) holds a fixed code plus at most a size or a stage. `quarantine` takes no error, because an error message can quote decrypted content; callers log it instead.
-- **What clears an entry.** A server-confirmed snapshot upload, a delete from the server or an explicit user action clears any kind. `pullDecryption` also clears when an entry from another device applies, `missingChanges` when the item heals, and `snapshotDecryption` or `hydrationFailed` when the server copy merges.
+- **What clears an entry.** A server-confirmed snapshot upload, a delete from the server or the log, or an explicit user action clears any kind. `pullDecryption` also clears when an entry from another device applies, `missingChanges` when the item heals, and `snapshotDecryption` or `hydrationFailed` when the server copy merges.
 - **The inbound phases await the quarantines they record and clear,** so one that can't be written fails the poll and is tried again. Nothing that would stop the retry moves first: `ManifestHydrator` clears quarantines before recording base versions.
 - **`SnapshotPusher` and `ChangeOutbox` share `OversizedItems`,** so an item either finds too large is recorded and warned about once, until the user retries or recreates it.
 - **`SnapshotPusher` takes an item out of the queue only once its quarantine is stored.** If it can't be, the item stays dirty for the next poll, but the poll doesn't fail, so other items still upload. It clears the item by the tick it was built at, so an edit, retry or deletion made during the write stays queued.

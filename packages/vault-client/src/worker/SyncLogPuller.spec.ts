@@ -560,6 +560,7 @@ describe('SyncLogPuller', () => {
           indexManager: { addItemIds: vi.fn().mockResolvedValue(undefined), removeItemIds: vi.fn().mockResolvedValue(undefined) },
           itemSyncState: state,
           onItemApplied: vi.fn(),
+          onItemsDeleted: vi.fn().mockResolvedValue(undefined),
         })
         realPuller = new SyncLogPuller({
           cursorStore: cursorStore as unknown as SyncLogPullerDeps['cursorStore'],
