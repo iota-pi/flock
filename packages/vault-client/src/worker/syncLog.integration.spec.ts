@@ -113,7 +113,7 @@ describe('sync log', () => {
   it('keeps the stored cursor before a row whose doc failed to store, though a save overlapped its page', async () => {
     const a = await startDevice('device-a')
     // The Repo never stores a doc by itself here, so a crash loses whatever sync didn't store
-    const b = await startDevice('device-b', { config: { repoSaveDebounceMs: DAY } })
+    const b = await startDevice('device-b', { config: { docSaveDelayMs: DAY } })
     const itemId = await a.create('item-1', { title: 'first' })
     await a.sync()
     await b.sync()
@@ -379,7 +379,7 @@ describe('sync log', () => {
   it('stores the doc a parked row heals before deleting the row, so a crash keeps its change', async () => {
     const a = await startDevice('device-a')
     // Docs reach storage only when something flushes them
-    const b = await startDevice('device-b', { config: { repoSaveDebounceMs: DAY } })
+    const b = await startDevice('device-b', { config: { docSaveDelayMs: DAY } })
     const itemId = await a.create('item-1', { title: 'one' })
     await a.sync()
     const snapshot = server.items.get(itemId)!

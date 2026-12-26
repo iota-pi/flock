@@ -71,7 +71,7 @@ For each entry of a page, in seq order: check contiguity, skip an own echo, decr
 - **Own echoes** aren't applied and don't count as "another device" for clearing a `pullDecryption` quarantine, including when a page is read again. The cursor still waits for their docs: if the acknowledgement couldn't store the doc, the row brings the changes back after a crash.
 - **Decryption always comes first.** `loadIncremental` applies what it can of truncated or garbage bytes rather than throwing, so AES-GCM authentication is what rejects a damaged row.
 - **A doc that isn't loaded** never becomes an empty one: a row with missing dependencies parks, and the rest goes through `hydrateAutomergeDocumentBinary`, which merges into stored data and refuses to create a doc over it (rule 2).
-  - **A doc counts as loaded only once it has changes** (`AutomergeDocStore.getReadyHandle`). The Repo lists an empty handle while a doc loads, and keeps it if the load fails, and `isReady` is true for both. Taken for the doc, it would have nothing to push, so its pending mark would clear, and an edit to it would start a second history. So reads, pushes and edits wait for the load. If it failed, they're refused until the next start.
+  - **A doc counts as loaded only once it has changes** (`LocalDocs.find`, `AutomergeDocStore.getReadyHandle`). An empty doc taken for one that's loading would have nothing to push, so its pending mark would clear, and an edit to it would start a second history. So reads, pushes and edits wait for the load. If it fails, they're refused, and the next one reads the doc again.
 - **Applying never marks an item pending.** Server heads follow the doc only if the item isn't pending and the doc matched them before the row. Otherwise the doc has changes of its own, and moving the heads past them would mean they're never pushed.
 
 ### Gaps
@@ -180,8 +180,8 @@ Don't add a recheck by the later writer: an earlier one needed a store, a log-he
 - **Dirty items** owe the server a snapshot. A push's acknowledgement marks them. Within a session each has a tick, and an upload clears an item only if its tick hasn't moved, so an edit made during the upload keeps it dirty. Across sessions, the sync record's `dirty` flag carries it: the startup audit (`SnapshotSchedule.queueRestored`) re-queues flagged items after 1 min (`restoredSnapshotDelay`), not a fresh debounce, or a device whose sessions are all short would never upload. It includes quarantined items, since nothing else would upload what they owe. One whose local copy can't be read fails its builds and leaves the queue (see **Failures**).
 - **Docs are stored before upload,** so a stored snapshot never raises an item's base version past what a crash would leave its doc with.
 - **Failures.** An item that fails stays dirty for the next poll, which it doesn't bring forward. After `MAX_CONSECUTIVE_SNAPSHOT_FAILURES` (5) it's quarantined. A request that fails fails the poll.
-- **No uploads before catch-up.** A device that has been away could otherwise replace a snapshot that holds what its doc hasn't merged yet. The order of the poll's phases sees to it: by the snapshot phase, catch-up's manifest sync has merged the server's snapshots, held the items it couldn't merge (see "Held snapshots"), or failed the poll, which leaves the snapshots due.
-- **Flushing** (`flushPendingSnapshots`) makes every dirty item due now and runs a poll. A manifest sync makes them due too, once it has merged what it could, and the same poll uploads them. Never upload before the manifest is fetched: that can replace a newer snapshot the device is about to merge.
+- **No uploads before catch-up.** A device that has been away may lack what the server's newer snapshots hold, and the server would refuse its uploads over them. The order of the poll's phases sees to it: by the snapshot phase, catch-up's manifest sync has merged the server's snapshots, held the items it couldn't merge (see "Held snapshots"), or failed the poll, which leaves the snapshots due.
+- **Flushing** (`flushPendingSnapshots`) makes every dirty item due now and runs a poll. A manifest sync makes them due too, once it has merged what it could, and the same poll uploads them. Never upload before the manifest is fetched: the server would refuse uploads over newer snapshots the device is about to merge.
 - **What the user sees.** The sync indicator counts pending marks only, because a dirty item's changes are already in the log. `getUnsyncedChanges`, for removing an account or exporting a backup, counts dirty items too. Marks older than `stuckPendingAge` (a day) show as delayed, with the reason.
 
 ### Version-checked uploads
@@ -202,7 +202,6 @@ What the client does with a conflict (`SnapshotConflicts`):
 - **Heads first.** The base version doesn't rise when the log delivers a change, so a device often has everything in the newer snapshot already. The same goes for its own upload whose response was lost. If the doc has all the returned heads, it's stored, that version is recorded as merged, and the item is built and sent again in the same phase, once. If that's refused too, the item waits for the next poll, so devices uploading at the same time can't keep each other busy.
 - **Otherwise fetch.** `ItemReconciler` fetches and merges the snapshot at the next poll, whose snapshot phase then uploads the item. Heads that are missing or won't decrypt lead here too, and never quarantine anything.
 - **Until that merges, the item is held** (`ItemSyncState.isHeld`), because the server is known to have a newer version than the one merged. That's worked out from versions kept in memory only, which conflicts and manifest sync supply. So each newer version is refused at most once a session, however long its fetch keeps failing, and after a restart the server simply refuses once more. If the fetch does fail, a manifest sync tries again.
-- **Conflicts are counted.** Each batch with live snapshots logs the session's totals: `sent`, `refused`, `settledByHeads` and `neededFetch`. They go to the browser's console only, with no item IDs or content.
 
 **A snapshot that won't decrypt can be replaced, but only that one.** No device could read it, so once it's quarantined (`snapshotDecryption`) its version goes up as the item's `baseVersion` if that's higher than the one merged (`allowReplacing`), and a newer snapshot still conflicts. The version is read back from the recovery entry at start. It isn't recorded as merged. A key that hasn't come isn't a decryption failure, so it never allows this. Nor may a device that has just given up its local copy replace one (below).
 
@@ -262,10 +261,10 @@ A request runs polls until the device has caught up, lists the outdated items fr
 
 Only a poll runs a manifest sync. Anything else that wants one calls `ManifestSyncManager.request(mode)`, which raises a single `requested` mode, so one sync at the strongest mode serves every request.
 
-- **Modes.** `due` is skipped within `manifestSyncMinGap` (50 min) of the last clean sync unless the device has no items. `now` (catch-up, gap recovery) ignores the gap. `force` (full resync) also fetches quarantined items and every newer copy.
-- **How long a request stays.** A sync takes it as it starts, and puts it back if it throws, so a request made during a sync waits for the next one. A `now` or `force` sync always fetches the manifest or fails the poll. A `due` sync that skips itself still uses up a `due` request, or that would keep the poll due. A full resync whose poll fails stays requested, though its caller has been told it failed.
+- **Modes.** Every sync fetches the manifest. `now` (periodic, catch-up, gap recovery) then fetches what the device lacks. `force` (full resync) also fetches quarantined items and every newer copy.
+- **How long a request stays.** A sync takes it as it starts, and puts it back if it throws, so a request made during a sync waits for the next one. A sync fetches the manifest or fails the poll. A full resync whose poll fails stays requested, though its caller has been told it failed.
 - **Catch-up's isn't a request.** `SyncPoller` runs it whenever the puller isn't caught up, then tells the puller. Being behind is worked out from the pull state, so a sync that throws leaves the device behind, and the next poll tries again. It takes any request with it.
-- **Periodic.** Otherwise one is due `manifestSyncMinGap` after the last clean sync, or `manifestSyncInterval` (1 h) after the last that fetched the manifest, whichever is later, so a sync with item failures retries hourly rather than at every poll. Both times come from this device's clock, so one later than now was recorded while the clock was ahead and counts as never. Otherwise no periodic sync would run until real time caught up with it.
+- **Periodic.** Otherwise one is due `manifestSyncInterval` (1 h) after the last clean sync, or after the last this session that fetched the manifest if that's later, so a sync with item failures retries hourly rather than at every poll. Starting a session, reconnecting and coming back to the tab only poll, and the poll runs a manifest sync if one is due. The one start that asks for one is `bootstrapItems` on a device with no items, or in the migration app. Both times come from this device's clock, so one later than now was recorded while the clock was ahead and counts as never. Otherwise no periodic sync would run until real time caught up with it.
 
 ### Monotonic versions (no clock-based reconciliation)
 
@@ -302,7 +301,7 @@ An item whose hydration throws at `REPEATED_ERROR_LIMIT` (3) fetches in a row th
 - Deletes are terminal soft-deletes. The doc gets `deleted: true`, which propagates through messages and snapshots (`metadata.deleted`). The server never clears the flag, even for a later snapshot from a device that hasn't seen the delete.
 - **A hard-delete would be undone.** An item missing from the manifest looks like an offline creation, so manifest sync would re-upload it. Deleting the whole account is the one exception.
 - **New items always get a fresh `generateItemId()`.** Reusing an ID would merge the old entity's history into the new one.
-- **`findOrCreateHandle` refuses to create a blank doc when `hasDataInStorage(itemId)`.** Without it, a handle-lookup timeout would overwrite an existing doc.
+- **`AutomergeDocStore.changeOrCreate` refuses to create a doc when `hasDataInStorage(itemId)`, or when that can't be checked.** Without it, an edit after a failed or timed-out load would start a second history under the item's ID. Hydration throws in the same cases, except that it may complete a doc whose stored changes were all waiting for others.
 - **Deleted content.** Every tombstone write removes the row's `snapshot`, legacy `cipher` and `heads`, keeping `metadata`, `version` and `modifiedAt`. Nothing reads a deleted item's content.
 - **The doc's delete is stored before the index tombstones it.** Otherwise a crash between the two leaves a tombstone over a live doc, which manifest sync would push as a live snapshot every round.
 - **A server's delete applies even if the doc can't take it** (`ItemOperations.applyServerDeletes`), because the doc won't decrypt or has no local data. The doc is left as it is, only the index is tombstoned, and the item's pending mark and quarantine are cleared. The order above doesn't matter here: the server already has the tombstone, so manifest sync pushes nothing over it, even if the doc becomes readable again. If a late log row then puts the item back in the index, the next manifest sync deletes the doc as well.
@@ -403,11 +402,24 @@ Items that can't be synced are quarantined in `manualRecoveryStore` and shown to
 - **Sync metadata and manual recovery use localforage, with a patch** (`.yarn/patches`) that adds the `failIfDeleted` option. Unpatched, it recreates a missing database whenever it reconnects, even after a `versionchange`, and an item index or log cursor saved to that would be there at the next start without the rest. localforage does close and reopen for a `versionchange`, unlike the databases above, but its reopen has the same check. `clearAccountStore` leaves the option off, because the page clears data and outlives the sessions: it has to work after a deletion, and clear what a later session saved.
 - **Older layouts** are migrated by the `migrateLocalData` hook, which runs before any store is read. If it fails, so does initialization, because starting would create an empty index that a later migration would keep over the old one.
 
+## Doc storage (`LocalDocs`)
+
+`LocalDocs` loads, saves and compacts the docs. It holds the only copy of edits that haven't synced (rule 1), so `docStorage.integration.spec.ts` crashes it at every write.
+
+- **Chunks.** A doc is one or more chunks in the `documents` store: whole snapshots at `[documentId, 'snapshot', hash of the heads]`, and the changes since the last save at `[documentId, 'incremental', hash of the bytes]`. A load merges every chunk, in any order.
+- **The format is automerge-repo's**, which builds before `LocalDocs` used. Either can open what the other wrote, so a release can be rolled back. `LocalDocs.spec.ts` checks both directions. Don't change the keys or hashes without a migration.
+- **Compaction** saves the doc whole once its incremental chunks are as large as its snapshot, or while the snapshot is under 1 KB. The old chunks are removed only once the new snapshot is stored. A crash part way leaves chunks that repeat what the snapshot has, which the next compaction removes.
+- **Only chunks that were loaded or saved here are removed.** Another tab, frozen and then thawed, may have written one this tab never read.
+- **A load is all or nothing.** One chunk that can't be read or decrypted fails it, since a doc without that chunk could compact it away. Nothing is kept from a failed load, and the next `find` tries again.
+- **A doc's loads, saves and removals run one at a time.** A load during a compaction could otherwise miss a chunk that moved, and a save during a delete could put one back.
+- **Changes are reported in one place.** `onChange` gets every doc that's changed or added, in the same step, and `ItemSubscriptions` passes on those the app subscribed to. A handle stays the doc's until the doc is deleted, so nothing has to be bound to a new one.
+- **Saves** are at least 100 ms apart for each doc. `flush` stores a doc at once, and callers use it wherever something else must not be recorded before the doc is.
+
 ## Shutdown order (`ServiceLifecycleManager`)
 
 - `SyncWorkerContext.shutdown` marks the session shut down first, so no component starts new work. The lifecycle then stops each component exactly once, in reverse registration order. Don't stop a component anywhere else: a second stop with other options could save state during a data clear.
 - `ActiveTabLock` is registered first, so nothing starts unless this tab is the active one, and it's released last.
-- **The Repo shuts down before IndexedDB is cleared.** Otherwise pending saves write data back into the cleared database. Local data is cleared only by `clearAccountLocalData`, on the main thread, after the worker has closed, since an open connection blocks `deleteDatabase`.
+- **The docs are stored and shut down before IndexedDB is cleared.** Otherwise pending saves write data back into the cleared database. Local data is cleared only by `clearAccountLocalData`, on the main thread, after the worker has closed, since an open connection blocks `deleteDatabase`.
 
 ## Event hub concurrency
 
@@ -426,6 +438,8 @@ Inside the worker, components call each other through plain callbacks that `Sync
 ## Worker health
 
 `SyncWorkerHealthMonitor` only notices that a ready worker crashed or hung. `transitionLifecycle` (`workerLifecycleState.ts`) decides what happens next, for failed starts too, and `WorkerLifecycleManager` carries it out.
+
+**One worker runs one session.** Every start, retry, restart and account switch creates a new worker and calls `initRepo` on it once, and closing terminates it. So nothing in the worker is reset for a next session, and a second `initRepo` rejects. The page reports the tab's visibility only once the session is ready, so a tab that starts hidden counts as visible until then.
 
 **Noticing.** The monitor calls the worker's `ping` every 15s, except while the tab is hidden, and treats 30s of silence as a timeout. `ping` doesn't wait for the session, so only a blocked worker fails to answer. Two timeouts in a row mean the worker is hung, unless it showed other activity or the system slept. A ping that rejects, as when the worker closes, isn't a timeout.
 

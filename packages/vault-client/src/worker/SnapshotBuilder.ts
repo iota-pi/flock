@@ -65,7 +65,7 @@ export async function buildAfterPush(
 /** Builds an item's encrypted snapshot from its local Automerge doc */
 export class SnapshotBuilder {
   constructor(
-    /** Its lookup bounds the wait, and gives up at once on a doc whose local records can't be read */
+    /** Its lookup bounds the wait, and gives up at once on a doc that's missing or can't be read */
     private readonly docStore: Pick<AutomergeDocStore, 'findHandle'>,
     private readonly keys: KeyProvider,
     private readonly codec: DocCodec,
@@ -104,11 +104,8 @@ export class SnapshotBuilder {
     }
 
     const doc = handle.doc()
-    if (!doc) {
-      return { type: 'error', reason: 'Document data not available' }
-    }
 
-    const itemSnapshot = normalizeItemSnapshot(itemId, doc as Record<string, unknown>, this.codec)
+    const itemSnapshot = normalizeItemSnapshot(itemId, doc, this.codec)
     if (!itemSnapshot) {
       return { type: 'error', reason: 'Failed to normalize item snapshot' }
     }

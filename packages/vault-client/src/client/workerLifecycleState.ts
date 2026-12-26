@@ -98,7 +98,7 @@ export interface LifecycleTransition {
 export const MAX_INIT_RETRIES = 5
 export const INIT_RETRY_DELAYS: readonly number[] = [2000, 5000, 10000, 30000, 60000]
 /** Failed loads in a row before the app is told. One can be a passing network fault, which the first retry gets past. */
-export const LOAD_FAILURES_BEFORE_REPORT = 2
+const LOAD_FAILURES_BEFORE_REPORT = 2
 
 /** Crashes in a row, and hangs in a row, at which sync gives up rather than restart the worker */
 export const MAX_CONSECUTIVE_CRASHES = 3

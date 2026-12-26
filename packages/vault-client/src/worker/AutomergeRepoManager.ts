@@ -1,41 +1,23 @@
-import {
-  Repo,
-  type StorageAdapterInterface,
-  type Chunk,
-} from '@automerge/automerge-repo/slim'
-
 import { runStorageOperation } from '../utils/storageManager'
+import { LocalDocs, type Chunk, type DocChunkStorage, type LocalDocsOptions } from './LocalDocs'
 import type { VaultIndexedDBStorageAdapter } from './VaultIndexedDBStorageAdapter'
 import { createLogger } from '../utils/logger'
 
 const log = createLogger('AutomergeRepoManager')
 
-export interface AutomergeStorageAdapter extends StorageAdapterInterface {
+export interface AutomergeStorageAdapter extends DocChunkStorage {
+  load(key: string[]): Promise<Uint8Array | undefined>
   has(key: string[]): Promise<boolean>
 }
 
 class QuotaHandlingStorageAdapter implements AutomergeStorageAdapter {
-  private isFlushed = false
-
   constructor(private delegate: AutomergeStorageAdapter) {}
-
-  /**
-   * Marks the Repo as shut down. `Repo.shutdown` saves every loaded doc, but leaves the throttled
-   * saves that edits and sync states queued, which run up to `saveDebounceRate` later, once the
-   * database has closed. Nothing handles their errors, so each would be an unhandled rejection.
-   * They're dropped instead: the shutdown already saved those docs whole, and a sync state only
-   * saves a peer some round trips.
-   */
-  markFlushed(): void {
-    this.isFlushed = true
-  }
 
   async load(key: string[]): Promise<Uint8Array | undefined> {
     return runStorageOperation(() => this.delegate.load(key))
   }
 
   async save(key: string[], data: Uint8Array): Promise<void> {
-    if (this.isFlushed) return
     return runStorageOperation(() => this.delegate.save(key, data))
   }
 
@@ -56,35 +38,23 @@ class QuotaHandlingStorageAdapter implements AutomergeStorageAdapter {
   }
 }
 
-export interface AutomergeRepoManagerOptions {
-  /** How long the Repo waits after a doc changes to save it (Automerge's default otherwise) */
-  saveDebounceRate?: number
-}
-
 /**
- * Owns the account's Repo and the storage it's built on, which it closes on stop. The Repo has no
- * network: only the active tab's engine runs, and it reaches the server through the sync log.
+ * Owns the account's docs and the storage they're kept in, which it closes on stop
  */
 export class AutomergeRepoManager {
-  readonly repo: Repo
-  /** The Repo's storage, with quota failures handled */
+  readonly docs: LocalDocs
+  /** The docs' storage, with quota failures handled */
   readonly storage: AutomergeStorageAdapter
-  private readonly quotaStorage: QuotaHandlingStorageAdapter
   private isClosed = false
 
   constructor(
     private readonly accountId: string,
     private readonly indexedDbAdapter: VaultIndexedDBStorageAdapter,
-    options?: AutomergeRepoManagerOptions,
+    options?: LocalDocsOptions,
   ) {
-    this.quotaStorage = new QuotaHandlingStorageAdapter(indexedDbAdapter)
-    this.storage = this.quotaStorage
+    this.storage = new QuotaHandlingStorageAdapter(indexedDbAdapter)
 
-    this.repo = new Repo({
-      storage: this.storage,
-      network: [],
-      saveDebounceRate: options?.saveDebounceRate,
-    })
+    this.docs = new LocalDocs(this.storage, options)
   }
 
   async close(): Promise<void> {
@@ -92,11 +62,10 @@ export class AutomergeRepoManager {
     this.isClosed = true
 
     try {
-      await this.repo.shutdown()
+      await this.docs.shutdown()
     } catch (err) {
-      log.error(`Error shutting down repo for ${this.accountId}:`, err)
+      log.error(`Error storing the docs of ${this.accountId}:`, err)
     }
-    this.quotaStorage.markFlushed()
 
     // Note: Do not clear storage through the adapter on close. Database deletion
     // during logout is handled by the main thread (deleteDatabase in clearAccountLocalData)

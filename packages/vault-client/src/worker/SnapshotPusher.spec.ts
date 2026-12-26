@@ -10,12 +10,11 @@ import { VaultNotInitializedError } from '../keys/Keyring'
 import { RecoveryManager } from './RecoveryManager'
 import { OversizedItems } from './OversizedItems'
 import { getApiAuthToken, setApiAuthToken } from '../keys/runtime'
-import { createMemoryItemRecords, createMockKeyProvider, createMockVault, docLookupFromRepo, noLogCoverage, spyOnVaultTrpc } from './__test__/testUtils'
+import { createMemoryItemRecords, createMockKeyProvider, createMockVault, noLogCoverage, spyOnVaultTrpc } from './__test__/testUtils'
 import { spyOnExports } from '../../test/moduleMocks'
 import { passthroughCodec } from './domain'
 import * as manualRecoveryStoreModule from '../shared/manualRecoveryStore'
 import * as docStoreModule from './docStore'
-import * as automergeModule from './utils/automerge'
 import * as Automerge from '@automerge/automerge/slim'
 
 /** Estimates well above the pusher's `maxPayloadBytes` of 1000 */
@@ -193,7 +192,7 @@ describe('SnapshotPusher', () => {
 
       for (let i = 0; i < MAX_CONSECUTIVE_SNAPSHOT_FAILURES + 1; i += 1) await push()
 
-      expect(mockConflicts.settle).toHaveBeenLastCalledWith([conflict], 1, expect.any(AbortSignal))
+      expect(mockConflicts.settle).toHaveBeenLastCalledWith([conflict], expect.any(AbortSignal))
       expect(mockRecoveryManager.quarantine).not.toHaveBeenCalled()
       expect(pusher['consecutiveFailures']['count']('item-1' as ItemId)).toBe(0)
       expect(mockTracker.clearDirty).not.toHaveBeenCalled()
@@ -633,7 +632,7 @@ describe('SnapshotPusher', () => {
       lookupItem1 = () => Promise.resolve(undefined)
       findHandle = vi.fn((itemId: string) => {
         if (itemId === 'item-1') return lookupItem1()
-        return Promise.resolve({ isReady: () => true, doc: () => ({ id: itemId }) })
+        return Promise.resolve({ doc: () => ({ id: itemId }) })
       })
       const keys = createMockKeyProvider({
         ...createMockVault(),
@@ -725,7 +724,8 @@ describe('SnapshotPusher', () => {
     let tracker: SnapshotSchedule
     let state: ItemSyncState
     let session: SyncSessionState
-    let mockRepo: any
+    let mockDocStore: any
+    const failToRead = () => { throw new Error('Doc failed') }
     let mockHandle: any
     let records: ReturnType<typeof createMemoryItemRecords>
 
@@ -758,7 +758,7 @@ describe('SnapshotPusher', () => {
         state,
         runPollNow: vi.fn().mockResolvedValue(undefined),
         hasPendingMarks: vi.fn().mockReturnValue(false),
-        builder: new SnapshotBuilder(docLookupFromRepo(mockRepo), keys, passthroughCodec, noLogCoverage),
+        builder: new SnapshotBuilder(mockDocStore, keys, passthroughCodec, noLogCoverage),
         pushToLog: mockPushToLog,
         isRefused: mockIsRefused,
         storeDocs: mockStoreDocs,
@@ -797,9 +797,6 @@ describe('SnapshotPusher', () => {
         readManualRecoveryEntries: (...args: any[]) => mockReadManualRecoveryEntries(...args),
         readManualRecoveryCount: (...args: any[]) => mockReadManualRecoveryCount(...args),
       })
-      spyOnExports(automergeModule, {
-        toAutomergeUrlFromItemId: vi.fn((itemId: string) => `automerge:${itemId}`),
-      })
       spyOnExports(Automerge, {
         save: vi.fn().mockReturnValue(new Uint8Array([1, 2, 3])),
         getHeads: vi.fn().mockReturnValue(['mock-head']),
@@ -809,11 +806,10 @@ describe('SnapshotPusher', () => {
       setApiAuthToken('mock-auth-token')
 
       mockHandle = {
-        isReady: vi.fn().mockReturnValue(true),
         doc: vi.fn().mockReturnValue({ id: 'item-1', type: 'note' }),
       }
-      mockRepo = {
-        find: vi.fn().mockResolvedValue(mockHandle),
+      mockDocStore = {
+        findHandle: vi.fn().mockResolvedValue(mockHandle),
       }
       mockRecoveryManager = new RecoveryManager({ accountId: 'test-account', eventHub: mockEventHub })
       records = createMemoryItemRecords()
@@ -861,8 +857,8 @@ describe('SnapshotPusher', () => {
         expect(records.get('item-1')).toEqual({ itemId: 'item-1', baseVersion: 1 })
       })
 
-      it('leaves an item whose doc is not ready to the next poll', async () => {
-        mockHandle.isReady.mockReturnValue(false)
+      it('leaves an item whose doc can not be loaded to the next poll', async () => {
+        mockDocStore.findHandle.mockResolvedValue(undefined)
 
         tracker.markItemDirty('item-1' as ItemId)
         await uploadNow()
@@ -873,8 +869,8 @@ describe('SnapshotPusher', () => {
         // A retry waits for the next poll; it doesn't bring one forward
         expect(tracker.nextDueAt).toBeUndefined()
 
-        // When the handle is ready at the next poll
-        mockHandle.isReady.mockReturnValue(true)
+        // When the doc loads at the next poll
+        mockDocStore.findHandle.mockResolvedValue(mockHandle)
         mockPutSnapshots.mockResolvedValue({
           success: true,
           persisted: 1,
@@ -887,25 +883,13 @@ describe('SnapshotPusher', () => {
         expect(tracker.isDue()).toBe(false)
       })
 
-      it('retries at the next poll when some items succeed but another is not ready', async () => {
+      it('retries at the next poll when some items succeed but another can not be loaded', async () => {
         mockPutSnapshots.mockResolvedValue({
           success: true,
           persisted: 1,
         })
 
-        // item-1 is ready, item-2 is not ready
-        mockRepo.find.mockImplementation((url: string) => {
-          if (url.includes('item-1')) {
-            return Promise.resolve({
-              isReady: () => true,
-              doc: () => ({ id: 'item-1', type: 'note' }),
-            })
-          }
-          return Promise.resolve({
-            isReady: () => false,
-            doc: () => null,
-          })
-        })
+        mockDocStore.findHandle.mockImplementation(async (id: string) => (id === 'item-1' ? mockHandle : undefined))
 
         tracker.markItemDirty('item-1' as ItemId)
         tracker.markItemDirty('item-2' as ItemId)
@@ -1140,13 +1124,12 @@ describe('SnapshotPusher', () => {
         tracker.markItemDirty('item-1' as ItemId)
         tracker.markItemDirty('item-2' as ItemId)
 
-        // When repo.find is called for item-1, simulate user modifying item-2 before item-2's snapshot is built
-        const originalFind = mockRepo.find
-        mockRepo.find = vi.fn().mockImplementation((url: string) => {
-          if (url.includes('item-1')) {
+        // When item-1's doc is looked up, simulate user modifying item-2 before item-2's snapshot is built
+        mockDocStore.findHandle.mockImplementation(async (id: string) => {
+          if (id === 'item-1') {
             tracker.markItemDirty('item-2' as ItemId)
           }
-          return originalFind(url)
+          return mockHandle
         })
 
         await uploadNow()
@@ -1174,9 +1157,9 @@ describe('SnapshotPusher', () => {
       })
 
       it('increments consecutiveBuildFailures and moves item to manual recovery with user notification after MAX_CONSECUTIVE_SNAPSHOT_FAILURES on real error', async () => {
-        mockHandle.doc.mockReturnValue(undefined) // Triggers error in buildSnapshot
+        mockHandle.doc.mockImplementation(failToRead)
         mockReadManualRecoveryEntries.mockResolvedValueOnce([
-          { id: 'item-1', itemId: 'item-1', reason: 'Snapshot failure: Document data not available', createdAt: Date.now() },
+          { id: 'item-1', itemId: 'item-1', reason: 'Snapshot failure: Doc failed', createdAt: Date.now() },
         ])
 
         tracker.markItemDirty('item-1' as ItemId)
@@ -1423,7 +1406,7 @@ describe('SnapshotPusher', () => {
       })
 
       it('keeps a failing item queued, and quarantines it after another run of failures', async () => {
-        mockHandle.doc.mockReturnValue(undefined)
+        mockHandle.doc.mockImplementation(failToRead)
         mockUpsertManualRecoveryEntry.mockRejectedValueOnce(new DOMException('The disk is full', 'QuotaExceededError'))
         tracker.markItemDirty(itemId)
 
@@ -1442,7 +1425,7 @@ describe('SnapshotPusher', () => {
       })
 
       it('uploads the item at the next poll if it has stopped failing', async () => {
-        mockHandle.doc.mockReturnValue(undefined)
+        mockHandle.doc.mockImplementation(failToRead)
         mockUpsertManualRecoveryEntry.mockRejectedValueOnce(new Error('store failed'))
         mockPutSnapshots.mockResolvedValue({ success: true, persisted: 1 })
         tracker.markItemDirty(itemId)

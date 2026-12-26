@@ -2,7 +2,7 @@
 
 Flock is a personal pastoral-care (PRM) PWA. It is local-first and works offline, using Automerge CRDTs with end-to-end encrypted sync to an AWS backend. The server never sees plaintext.
 
-**Stack:** React 19, MUI 9, Zustand and React Router 7 on Vite and TypeScript. Automerge + automerge-repo run in a Web Worker and talk to the main thread via Comlink. The server is Fastify + tRPC on Lambda (SST, ap-southeast-2) with DynamoDB.
+**Stack:** React 19, MUI 9, Zustand and React Router 7 on Vite and TypeScript. Automerge runs in a Web Worker and talks to the main thread via Comlink. The server is Fastify + tRPC on Lambda (SST, ap-southeast-2) with DynamoDB.
 
 ## Commands
 
@@ -36,6 +36,7 @@ The vault (sync engine, client crypto and server) is a reusable library in three
 
 - `packages/vault-client/src/worker/` contains the sync engine, which runs in a Web Worker. `sync.worker.ts` is the Comlink API surface (started with `exposeSyncWorker`) and `SyncWorkerContext.ts` wires the components together, building them with one builder per layer (`layers/`).
 - `packages/vault-client/src/client/` is the main-thread side: `SyncBridge`, worker lifecycle and health/restart.
+- `packages/vault-client/src/worker/LocalDocs.ts` loads, saves and compacts the docs in IndexedDB. Its on-disk format must not change (docs/sync-design.md, "Doc storage").
 - `packages/vault-client/src/worker/docStore/` handles Automerge doc find/create/change/hydrate, applying log changes, plus the account item index.
 - `packages/vault-client/src/utils/` holds the general helpers (`logger`, `errorMessage`, `abort`, `retry`) and the concurrency primitives (`SingleFlightGuard`, `AsyncMutex`). Use them; don't hand-roll new ones. The logger is private to the library: Flock's client code (including the migration app) logs through `createLogger` from `src/utils/logger.ts`.
 - `packages/vault-client/src/shared/storageNames.ts` names every IndexedDB database, BroadcastChannel, Web Lock and localStorage key. Flock's names (`src/app/vault/storageNames.ts`, pinned by its spec) must never change. Library specs use `createVaultStorageNames('test')`.
@@ -58,11 +59,11 @@ The vault (sync engine, client crypto and server) is a reusable library in three
 Read [docs/sync-design.md](docs/sync-design.md) before changing or reviewing anything in `packages/vault-client/src/{worker,client,shared,utils}/` or `packages/vault-server/src/services/`. It explains why each rule below exists. For keys, sessions or anything stored on the device, read [docs/local-encryption.md](docs/local-encryption.md).
 
 1. **The local Automerge doc in IndexedDB is the source of truth.** The log (incremental changes) and snapshots (full binaries) only deliver it. The server is a blind relay and never merges.
-2. **Never reuse an item ID or recreate a doc under an existing ID.** Deletes are terminal soft-deletes (tombstones). Oversized items (>350 KB, or with a change too large for a log row) are handled by `recreateOversizedItem` with a new ID, never by in-place compaction. Keep the `hasDataInStorage` guard in `findOrCreateHandle`. The one exception is the account settings document, whose fixed ID devices may create concurrently; it is never deleted or recreated.
+2. **Never reuse an item ID or recreate a doc under an existing ID.** Deletes are terminal soft-deletes (tombstones). Oversized items (>350 KB, or with a change too large for a log row) are handled by `recreateOversizedItem` with a new ID, never by in-place compaction. Keep the `hasDataInStorage` guard in `AutomergeDocStore.changeOrCreate`. The one exception is the account settings document, whose fixed ID devices may create concurrently; it is never deleted or recreated.
 3. **Never hard-delete server items.** Manifest sync would treat a missing item as an offline creation and re-upload it. The one exception is deleting a whole account (`accounts.deleteItems`), which first stops the account logging in and ends its other sessions, so no device can upload them again.
 4. **`SyncPoller.executePoll` must return `'failure'` if anything threw.** Reporting `'success'` resets backoff and can cause a 0ms re-poll loop. Waiting on a gap is never an immediate pull.
-5. **Shut down the Repo before clearing IndexedDB.** Clear an account's local data only with `clearAccountLocalData`, once the worker has closed.
-6. **DocHandle listeners must use the same function reference** for `.on()` and `.off()`.
+5. **Shut down the docs (`LocalDocs`) before clearing IndexedDB.** Clear an account's local data only with `clearAccountLocalData`, once the worker has closed.
+6. **`LocalDocs`' `onChange` runs in the same step as the change to the doc**, so what it calls must not throw or edit docs.
 7. **`ClientEventHub.emit` doesn't await listeners.** Async listeners must synchronize themselves.
 8. **Snapshot reconciliation and uploads compare server-assigned `version` with the local `baseVersion`**, not timestamps. Read the `baseVersion` sent with a snapshot in the same synchronous step as the doc's save.
 9. **Encrypt and decrypt snapshots and log rows with the ID of the item they belong to** (`encryptBytes(bytes, itemId)`, `decryptWithKeyResolution(payload, { docId })`), and snapshot heads with purpose `heads` as well. Every server path must keep the ciphertext's `format` field, and every item write must set or remove `heads`.

@@ -1,4 +1,4 @@
-import type { StorageKey } from '@automerge/automerge-repo/slim'
+import type { StorageKey } from '../LocalDocs'
 import { VaultIndexedDBStorageAdapter } from '../VaultIndexedDBStorageAdapter'
 import { getAutomergeDBName, getSealedAutomergeDBName } from '../../shared/localDatabaseNames'
 import { databaseExists as defaultDatabaseExists } from '../../utils/databaseExists'
@@ -15,7 +15,7 @@ export const UPGRADED_AT_KEY = 'upgradedAt'
 const SEALED_DB_VERSION = 1
 const META_STORE = 'meta'
 
-/** The account's local storage, chosen before the Repo is created */
+/** The account's local storage, chosen before the docs are opened */
 export interface LocalStorage {
   mode: 'plaintext' | 'sealed'
   storage: VaultIndexedDBStorageAdapter
@@ -54,7 +54,7 @@ function openPlaintext(accountId: string): LocalStorage {
 }
 
 /**
- * Opens the account's local storage. Runs under the account's local data lock, before the Repo or
+ * Opens the account's local storage. Runs under the account's local data lock, before the docs or
  * any store reads local data, so the storage it picks is the only one this session uses.
  *
  * With `keys`, this loads (or creates) the device storage key and opens the sealed stores, running

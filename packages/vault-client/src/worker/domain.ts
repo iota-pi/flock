@@ -136,10 +136,10 @@ export interface LegacyHooks {
    */
   migrateLocalData?: (accountId: string) => Promise<void>
   /**
-   * Fetches the manifest on every sync, rather than at most every `manifestSyncMinGap` on a device
-   * that has items, so every row on the server is seen and none in a legacy format is missed
+   * Fetches the manifest as every session starts, even if a sync ran within `manifestSyncInterval`, so
+   * every row on the server is seen and none in a legacy format is missed
    */
-  fetchManifestEverySync?: boolean
+  fetchManifestEverySession?: boolean
   /**
    * The app's data version (`SyncDomain.dataVersion`) at which a device that synced before the log
    * has reset its sync state for it (see `resetSyncState`). Below `minDataVersion` the session runs
@@ -165,7 +165,7 @@ export interface LegacyHooks {
   /**
    * Copies the account's plaintext local data into the sealed stores, then deletes the plaintext
    * stores, returning whether none are left. Runs at every start once local storage is sealed, under
-   * the account's local data lock, before the Repo reads it. The library's is `upgradeLocalEncryption`
+   * the account's local data lock, before the docs are read. The library's is `upgradeLocalEncryption`
    * (see docs/local-encryption.md, Part 2). Without it, plaintext stores are left alone. Level 3.
    */
   upgradeLocalEncryption?: (context: LocalEncryptionUpgradeContext) => Promise<{ retired: boolean }>

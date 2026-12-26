@@ -2,25 +2,10 @@ import { AutomergeRepoManager } from './AutomergeRepoManager'
 import { VaultIndexedDBStorageAdapter } from './VaultIndexedDBStorageAdapter'
 import * as storageManager from '../utils/storageManager'
 import { spyOnExports } from '../../test/moduleMocks'
-import * as automergeRepo from '@automerge/automerge-repo/slim'
+import { docIdOf, largeDoc } from './__test__/docStorageHarness'
 import * as vaultIndexedDBStorageAdapter from './VaultIndexedDBStorageAdapter'
 
 beforeEach(() => {
-  spyOnExports(automergeRepo, {
-    Repo: class MockRepo {
-      public storage: any
-      public network: any
-      constructor(opts: any) {
-        this.storage = opts.storage
-        this.network = opts.network
-      }
-
-      handles = {}
-      on = vi.fn()
-      off = vi.fn()
-      shutdown = vi.fn().mockResolvedValue(undefined)
-    },
-  })
   spyOnExports(vaultIndexedDBStorageAdapter, {
     VaultIndexedDBStorageAdapter: class MockIndexedDBAdapter {
       save = vi.fn().mockResolvedValue(undefined)
@@ -38,18 +23,18 @@ beforeEach(() => {
 describe('AutomergeRepoManager', () => {
   let manager: AutomergeRepoManager
   let storage: VaultIndexedDBStorageAdapter
-  let repo: any
 
   beforeEach(() => {
     vi.clearAllMocks()
     storage = new VaultIndexedDBStorageAdapter('test-db')
     manager = new AutomergeRepoManager('account-1', storage)
-    repo = manager.repo
   })
 
-  it('builds the Repo on the quota-handling storage, with no network', () => {
-    expect(repo.storage).toBe(manager.storage)
-    expect(repo.network).toEqual([])
+  it('keeps docs in the quota-handling storage', async () => {
+    const save = vi.spyOn(manager.storage, 'save')
+    manager.docs.import(docIdOf('item-1'), largeDoc())
+    await manager.docs.flush()
+    expect(save).toHaveBeenCalledExactlyOnceWith([docIdOf('item-1'), 'snapshot', expect.any(String)], expect.any(Uint8Array))
   })
 
   it('delegates save through runStorageOperation and rethrows a quota failure', async () => {
@@ -60,7 +45,7 @@ describe('AutomergeRepoManager', () => {
     vi.spyOn(storage, 'save').mockRejectedValueOnce(quotaError)
 
     await expect(
-      repo.storage.save(['doc-1'], new Uint8Array([1, 2, 3]))
+      manager.storage.save(['doc-1'], new Uint8Array([1, 2, 3]))
     ).rejects.toThrow('Quota exceeded')
 
     expect(runStorageSpy).toHaveBeenCalled()
@@ -78,36 +63,31 @@ describe('AutomergeRepoManager', () => {
 
     vi.spyOn(storage, 'has').mockResolvedValueOnce(true)
 
-    const result = await repo.storage.has(['doc-1'])
+    const result = await manager.storage.has(['doc-1'])
     expect(result).toBe(true)
     expect(runStorageSpy).toHaveBeenCalled()
   })
 
-  it('shuts down repo and closes adapter without clearing storage on close', async () => {
+  it('stores the docs before it closes the adapter, and clears nothing', async () => {
     const callOrder: string[] = []
-
-    const repoShutdownSpy = vi.spyOn(repo, 'shutdown').mockImplementation(async () => {
-      callOrder.push('repo.shutdown')
-    })
-    const adapterCloseSpy = vi.spyOn(storage, 'close').mockImplementation(async () => {
-      callOrder.push('adapter.close')
-    })
+    vi.spyOn(storage, 'save').mockImplementation(async () => { callOrder.push('save') })
+    vi.spyOn(storage, 'close').mockImplementation(async () => { callOrder.push('close') })
+    manager.docs.import(docIdOf('item-1'), largeDoc())
 
     await manager.close()
 
-    expect(callOrder).toEqual(['repo.shutdown', 'adapter.close'])
-    expect(repoShutdownSpy).toHaveBeenCalledTimes(1)
-    expect(adapterCloseSpy).toHaveBeenCalledTimes(1)
+    expect(callOrder).toEqual(['save', 'close'])
+    expect(storage.removeRange).not.toHaveBeenCalled()
   })
 
-  // The Repo's throttled saves can still run once it has shut down, and nothing handles their errors
-  it('drops saves that arrive after the repo shut down, instead of writing to the closed database', async () => {
-    const save = vi.spyOn(storage, 'save').mockRejectedValue(new Error('Database is closed'))
+  it('closes the adapter when the docs can not be stored', async () => {
+    vi.spyOn(storage, 'save').mockRejectedValue(new Error('disk full'))
+    const adapterCloseSpy = vi.spyOn(storage, 'close')
+    manager.docs.import(docIdOf('item-1'), largeDoc())
 
     await manager.close()
 
-    await expect(repo.storage.save(['doc-1'], new Uint8Array([1]))).resolves.toBeUndefined()
-    expect(save).not.toHaveBeenCalled()
+    expect(adapterCloseSpy).toHaveBeenCalledTimes(1)
   })
 
   it('closes the adapter when clearLocalData is omitted', async () => {
@@ -124,7 +104,6 @@ describe('AutomergeRepoManager', () => {
     await manager.close()
     await manager.close()
 
-    expect(repo.shutdown).toHaveBeenCalledTimes(1)
     expect(adapterCloseSpy).toHaveBeenCalledTimes(1)
   })
 })

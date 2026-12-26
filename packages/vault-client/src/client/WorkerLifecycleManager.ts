@@ -491,8 +491,8 @@ export class WorkerLifecycleManager {
   }
 
   /**
-   * Shuts the worker down, then clears the account's local data if asked (rule 5: the worker's Repo
-   * closes before its storage is cleared). A close already in progress serves this one.
+   * Shuts the worker down, then clears the account's local data if asked (rule 5: the worker's docs
+   * shut down before their storage is cleared). A close already in progress serves this one.
    */
   private async closeWorker(options: CloseOptions): Promise<void> {
     const { accountId, clearLocalData, internalRestart, onClosed } = options

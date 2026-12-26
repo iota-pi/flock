@@ -9,7 +9,6 @@ import type { ReencryptScope, VaultDoc, VaultMetadata } from '../shared/types'
 import { Keyring } from '../keys/Keyring'
 import { setApiAuthToken } from '../keys/runtime'
 import { SingleFlightGuard } from '../utils/SingleFlightGuard'
-import { resetQuotaExceededStatus } from '../utils/storageManager'
 import type { ItemId } from '@vault/shared'
 import { SyncWorkerContext, type SyncSessionConfig } from './SyncWorkerContext'
 import { SyncApiClient } from './SyncApiClient'
@@ -86,25 +85,27 @@ function installWorkerListeners(): void {
   })
 }
 
+/**
+ * Runs one session: one `initRepo`, until a shutdown or another tab taking over. The main thread starts
+ * a new worker for the next one, so no state has to be reset between sessions.
+ */
 export class SyncWorker implements SyncApi {
   private _context: SyncWorkerContext | null = null
-  private ready = createReady()
+  /** Resolves with the context once `initRepo` finishes. Rejects if it fails, or the session ends first. */
+  private readonly ready = createReady()
+  private hasStarted = false
   private isShutDown = false
-  private clientEventHub = new ClientEventHub()
-  /** Whether the device is online, kept between sessions. Each session's state starts from it. */
-  private isOnline = true
-  /** Whether this tab is visible, kept between sessions like `isOnline` */
-  private isVisible = true
+  private readonly clientEventHub = new ClientEventHub()
   private readonly subscriptions = new ItemSubscriptions(
-    () => this.context.services.repo,
-    (itemId, handle) => this.handleItemChange(itemId, handle.doc() || null),
+    () => this.context.services.docs,
+    (itemId, doc) => this.handleItemChange(itemId, doc),
   )
 
   private readonly tokenRefresh = new SingleFlightGuard<string | null>()
   /** Settles the refresh in flight with the token the main thread sends (or null), or fails it */
   private settleTokenRefresh: ((result: string | null | Error) => void) | null = null
   private readonly keyring = new Keyring()
-  /** The settings every session's context is built with */
+  /** The settings the session's context is built with */
   private readonly sessionConfig: SyncSessionConfig
 
   constructor(config: SyncWorkerConfig) {
@@ -145,10 +146,11 @@ export class SyncWorker implements SyncApi {
 
   /** Runs `fn` with the session's context, waiting for `initRepo` if it's still running */
   private async withContext<T>(fn: (ctx: SyncWorkerContext) => Promise<T> | T): Promise<T> {
+    const context = await this.ready.promise
     if (this.isShutDown) {
       throw new Error(NOT_INITIALIZED_MESSAGE)
     }
-    return fn(await this.ready.promise)
+    return fn(context)
   }
 
   /** The current context, for synchronous callbacks that only run once a session exists */
@@ -157,25 +159,12 @@ export class SyncWorker implements SyncApi {
     return this._context
   }
 
-  private async teardownSession(options?: { clearLocalData?: boolean }): Promise<void> {
+  /** Stops taking calls: they reject, including those waiting for `initRepo` */
+  private endSession(): void {
+    this.isShutDown = true
+    this.ready.reject(new Error(NOT_INITIALIZED_MESSAGE))
     this.resolveTokenRefresh(null)
     this.subscriptions.clear()
-    await this._context?.shutdown(options)
-    this._context = null
-  }
-
-  private initWorkerState(): void {
-    resetQuotaExceededStatus()
-    this.clientEventHub = new ClientEventHub()
-    if (globalEventPort) {
-      this.clientEventHub.setExternalPort(globalEventPort)
-    }
-
-    const trackedFetch = getTrackedFetch(
-      () => this.clientEventHub.emit({ type: 'startRequest' }),
-      () => this.clientEventHub.emit({ type: 'finishRequest' })
-    )
-    initVaultTrpcClient(trackedFetch)
   }
 
   private subscribeClientEvents({ statusManager }: SyncWorkerContext): void {
@@ -207,6 +196,7 @@ export class SyncWorker implements SyncApi {
     const { indexManager, accountSettings } = context.services
 
     const localItemIds = await indexManager.listItemIds()
+    this.assertNotShutDown()
     this.subscriptions.update(localItemIds)
     this.clientEventHub.emit({
       type: 'indexUpdated',
@@ -220,56 +210,43 @@ export class SyncWorker implements SyncApi {
     }
   }
 
-  /**
-   * Forgets a session another tab displaced, which has already stopped itself. Calls wait for the next
-   * `initRepo`, as after a shutdown, while the main thread closes this worker.
-   */
-  private onDisplaced(context: SyncWorkerContext): void {
-    if (this._context !== context) return
-    this.isShutDown = true
-    this.resolveTokenRefresh(null)
-    this.subscriptions.clear()
-    this._context = null
-    this.ready.reject(new Error(NOT_INITIALIZED_MESSAGE))
-    this.ready = createReady()
-  }
-
   async initRepo(
     accountId: string,
     vaultKey: string,
     options?: InitRepoOptions,
   ) {
-    this.isShutDown = false
-    // Callers already waiting on the previous session wait for this one. Resolving a settled
-    // promise does nothing.
-    const previous = this.ready
-    this.ready = createReady()
-    previous.resolve(this.ready.promise)
-
-    await this.teardownSession()
+    if (this.hasStarted || this.isShutDown) {
+      throw new Error('A sync worker runs only one session. Start a new worker for another.')
+    }
+    this.hasStarted = true
 
     try {
-      this.initWorkerState()
+      if (globalEventPort) {
+        this.clientEventHub.setExternalPort(globalEventPort)
+      }
+      initVaultTrpcClient(getTrackedFetch(
+        () => this.clientEventHub.emit({ type: 'startRequest' }),
+        () => this.clientEventHub.emit({ type: 'finishRequest' }),
+      ))
       if (options?.authToken !== undefined) {
         setApiAuthToken(options.authToken || '')
       }
-      // The keyring is the one the main thread exported, with the highest key version it knows of
-      this.keyring.forgetVersionHistory()
       await this.keyring.load(vaultKey)
       await Automerge.initializeWasm(automergeWasmUrl)
+      // A shutdown before there's a context has nothing to stop, so one mustn't start after it
+      this.assertNotShutDown()
 
       const context = new SyncWorkerContext({
         accountId,
         clientEventHub: this.clientEventHub,
-        isOnline: this.isOnline,
-        isVisible: this.isVisible,
         apiClient: new SyncApiClient({ refreshAuthToken: () => this.requestAuthTokenRefresh() }),
         onDocumentReceived: itemId => this.subscriptions.subscribe([itemId]),
-        onDocHandleReplaced: (itemId, handle) => this.subscriptions.rebind(itemId, handle),
+        onDocChanged: (itemId, doc) => this.subscriptions.handleChange(itemId, doc),
         onIndexUpdated: itemIds => {
-          if (this._context === context) this.subscriptions.update(itemIds)
+          if (!this.isShutDown) this.subscriptions.update(itemIds)
         },
-        onDisplaced: () => this.onDisplaced(context),
+        // The context has already stopped itself, and the main thread closes this worker
+        onDisplaced: () => this.endSession(),
         ...this.sessionConfig,
         keys: this.keyring,
         localKeys: this.keyring,
@@ -282,24 +259,21 @@ export class SyncWorker implements SyncApi {
       this.ready.resolve(context)
     } catch (err) {
       this.ready.reject(err)
-      this.ready = createReady()
       throw err
     }
   }
 
-  setOnlineState = (isOnline: boolean) => {
-    this.isOnline = isOnline
-    return this.withContext(ctx => {
+  setOnlineState = (isOnline: boolean) =>
+    this.withContext(ctx => {
       ctx.setOnlineState(isOnline)
       ctx.statusManager.onOnlineStateChange()
     })
-  }
 
   /**
    * Sends a subscribed item's state to the app. The engine keeps the index: local edits through
    * `ItemOperations`, and other devices' changes through the puller and the manifest hydrator.
    */
-  private handleItemChange(id: ItemId, doc: RepoDoc | null): void {
+  private handleItemChange(id: ItemId, doc: RepoDoc): void {
     const { accountSettings, docStore } = this.context.services
     if (accountSettings.isSettingsDoc(id)) {
       accountSettings.handleSettingsDoc(doc)
@@ -425,10 +399,8 @@ export class SyncWorker implements SyncApi {
   getSyncDiagnostics = () =>
     this.withContext(ctx => ctx.getSyncDiagnostics())
 
-  setVisibility = (visible: boolean, returned?: boolean) => {
-    this.isVisible = visible
-    return this.withContext(ctx => ctx.setVisibility(visible, returned))
-  }
+  setVisibility = (visible: boolean, returned?: boolean) =>
+    this.withContext(ctx => ctx.setVisibility(visible, returned))
 
   reportActivity = () =>
     this.withContext(ctx => ctx.reportActivity())
@@ -438,11 +410,8 @@ export class SyncWorker implements SyncApi {
 
   async shutdown(options?: { clearLocalData?: boolean }) {
     setApiAuthToken('')
-    this.isShutDown = true
-    this.ready.reject(new Error(NOT_INITIALIZED_MESSAGE))
-    this.ready = createReady()
-
-    await this.teardownSession(options)
+    this.endSession()
+    await this._context?.shutdown(options)
   }
 }
 

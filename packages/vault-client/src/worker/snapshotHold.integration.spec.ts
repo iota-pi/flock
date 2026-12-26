@@ -126,8 +126,7 @@ describe('holding a snapshot until the server\'s has merged', () => {
       return a.replaceFromServer(itemId).then(() => 'replaced', () => 'failed')
     }
     const documentId = toDocumentIdFromItemId(itemId)
-    a.services.repoManager.repo.delete(documentId)
-    await a.services.repoManager.storage.removeRange([documentId])
+    await a.services.repoManager.docs.delete(documentId)
     await a.services.itemRecoveryService.restoreMissing(itemId)
     await a.poll()
     return 'restored'

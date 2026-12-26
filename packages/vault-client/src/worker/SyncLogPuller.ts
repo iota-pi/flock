@@ -179,8 +179,8 @@ export class SyncLogPuller {
 
   /**
    * Whether this device has caught up, so that it holds what the server's snapshots hold: it has
-   * read the log within its TTL, or catch-up's manifest sync has merged the snapshots. Until then, a
-   * snapshot it uploads could replace one that holds more.
+   * read the log within its TTL, or catch-up's manifest sync has merged the snapshots. Until then, the
+   * server may refuse a snapshot it uploads, for a newer one it hasn't merged.
    */
   get isCaughtUp(): boolean {
     return !this.isBehind(this.serverNow)

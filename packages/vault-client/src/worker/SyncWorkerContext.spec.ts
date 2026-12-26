@@ -5,7 +5,6 @@ import { ClientEventHub } from './SyncEventHub'
 import { createMockKeyProvider } from './__test__/testUtils'
 import { spyOnExports } from '../../test/moduleMocks'
 import type { ItemId } from '@vault/shared'
-import type { DocumentId } from '@automerge/automerge-repo/slim'
 import { clearSyncMetadataStorage } from '../shared/syncMetadataStorage'
 import { MigrationRequiredError } from './DataVersionTracker'
 import { AbortError } from '../utils/abort'
@@ -130,7 +129,6 @@ beforeEach(() => {
       flushToStorage = vi.fn().mockResolvedValue(undefined)
       readItemSnapshot = vi.fn().mockResolvedValue(null)
       hasDataInStorage = vi.fn().mockResolvedValue(true)
-      constructor(readonly deps: { isLocallyUnreadable: (documentId: string) => boolean }) {}
     },
     AutomergeIndexManager: class MockAutomergeIndexManager {
       ensureIndexDocument = vi.fn().mockResolvedValue(undefined)
@@ -173,7 +171,7 @@ beforeEach(() => {
       onActivity = vi.fn()
       onSnapshotDue = vi.fn()
       pollNow = vi.fn().mockResolvedValue(undefined)
-      syncManifest = vi.fn().mockResolvedValue({ added: [], success: true, fetchedManifest: true })
+      syncManifest = vi.fn().mockResolvedValue({ success: true })
       isAuthPaused = false
     },
   })
@@ -569,32 +567,58 @@ describe('SyncWorkerContext', () => {
   })
 
   describe('loading from the server', () => {
-    it('loads items at session start', async () => {
+    const holdItems = (itemIds: string[]) => {
+      Object.assign(context.services.indexManager, { listItemIds: vi.fn().mockResolvedValue(itemIds as ItemId[]) })
+    }
+
+    it('polls at session start, leaving manifest syncs to their schedule on a device with items', async () => {
+      holdItems(['item-1'])
+
       await context.bootstrapItems()
 
-      expect(context.services.orchestrator.syncManifest).toHaveBeenCalledWith('due')
+      expect(context.services.orchestrator.pollNow).toHaveBeenCalledTimes(1)
+      expect(context.services.orchestrator.syncManifest).not.toHaveBeenCalled()
+    })
+
+    it('asks for a manifest sync if the device still has no items after that', async () => {
+      holdItems([])
+
+      await context.bootstrapItems()
+
+      expect(context.services.orchestrator.syncManifest).toHaveBeenCalledWith('now')
+    })
+
+    it('needs no second manifest sync when the poll loaded the items', async () => {
+      holdItems([])
+      vi.mocked(context.services.orchestrator.pollNow).mockImplementation(async () => {
+        holdItems(['item-1'])
+        return true
+      })
+
+      await context.bootstrapItems()
+
+      expect(context.services.orchestrator.syncManifest).not.toHaveBeenCalled()
     })
 
     describe('when the manifest could not be fetched at session start', () => {
       beforeEach(() => {
-        vi.mocked(context.services.orchestrator.syncManifest)
-          .mockResolvedValue({ added: [], success: false, fetchedManifest: false })
+        vi.mocked(context.services.orchestrator.syncManifest).mockResolvedValue(null)
       })
 
       it('fails so that starting up is retried, on a device with no items', async () => {
-        Object.assign(context.services.indexManager, { listItemIds: vi.fn().mockResolvedValue([]) })
+        holdItems([])
 
         await expect(context.bootstrapItems()).rejects.toThrow(/Could not load/)
       })
 
       it('carries on with the items a device already has', async () => {
-        Object.assign(context.services.indexManager, { listItemIds: vi.fn().mockResolvedValue(['item-1' as ItemId]) })
+        holdItems(['item-1'])
 
         await expect(context.bootstrapItems()).resolves.toBeUndefined()
       })
 
       it('leaves an expired session to the sign-in prompt', async () => {
-        Object.assign(context.services.indexManager, { listItemIds: vi.fn().mockResolvedValue([]) })
+        holdItems([])
         Object.assign(context.services.orchestrator, { isAuthPaused: true })
 
         await expect(context.bootstrapItems()).resolves.toBeUndefined()
@@ -933,11 +957,6 @@ describe('SyncWorkerContext', () => {
       return { ctx, onOpenFailure }
     }
 
-    /** Asks the predicate the context gave its (mocked) doc store */
-    function isLocallyUnreadable(ctx: SyncWorkerContext, documentId: DocumentId): boolean {
-      return depsOf<{ isLocallyUnreadable: (documentId: DocumentId) => boolean }>(ctx.services.docStore).isLocallyUnreadable(documentId)
-    }
-
     it('quarantines a document once, however many of its chunks fail', async () => {
       const { ctx, onOpenFailure } = await createContextWithOpenFailures()
       const reportSpy = vi.spyOn(ctx.services.recoveryManager, 'reportDecryptionFailure').mockResolvedValue(undefined)
@@ -948,8 +967,6 @@ describe('SyncWorkerContext', () => {
 
       expect(reportSpy).toHaveBeenCalledTimes(1)
       expect(reportSpy).toHaveBeenCalledWith('doc-1', 'localDecryption', error)
-      expect(isLocallyUnreadable(ctx, 'doc-1' as DocumentId)).toBe(true)
-      expect(isLocallyUnreadable(ctx, 'doc-2' as DocumentId)).toBe(false)
     })
 
     it('ignores the storage ID record, which is not a document', async () => {
@@ -961,15 +978,16 @@ describe('SyncWorkerContext', () => {
       expect(reportSpy).not.toHaveBeenCalled()
     })
 
-    it('stops reporting a document unreadable once its local copy is discarded', async () => {
+    it('reports a document again if its next copy fails after the first is discarded', async () => {
       const { ctx, onOpenFailure } = await createContextWithOpenFailures()
-      vi.spyOn(ctx.services.recoveryManager, 'reportDecryptionFailure').mockResolvedValue(undefined)
+      const reportSpy = vi.spyOn(ctx.services.recoveryManager, 'reportDecryptionFailure').mockResolvedValue(undefined)
       const documentId = toDocumentIdFromItemId('item-unreadable' as ItemId)
       onOpenFailure([documentId, 'snapshot', 'heads-1'], new Error('bad tag'))
 
       depsOf<ItemRecoveryServiceDeps>(ctx.services.itemRecoveryService).onLocalCopyDiscarded(documentId)
 
-      expect(isLocallyUnreadable(ctx, documentId)).toBe(false)
+      onOpenFailure([documentId, 'snapshot', 'heads-2'], new Error('bad tag'))
+      expect(reportSpy).toHaveBeenCalledTimes(2)
     })
   })
 
@@ -1200,7 +1218,6 @@ describe('SyncWorkerContext', () => {
       const ctx = await createContext('test-account-legacy', {
         decodeLegacyItem,
         legacySettings,
-        fetchManifestEverySync: true,
         uploadHeadlessSnapshots: true,
         reapplyLostDeletes: true,
       })
@@ -1209,7 +1226,6 @@ describe('SyncWorkerContext', () => {
 
       expect(depsOf<ManifestHydratorDeps>(ctx.services.manifestHydrator).decodeLegacyItem).toBe(decodeLegacyItem)
       expect(depsOf<AccountSettingsDeps>(ctx.services.accountSettings).legacySettings).toBe(legacySettings)
-      expect(manifestSync?.fetchManifestEverySync).toBe(true)
       expect(manifestSync?.level4).toBe(ctx.services.level4Migration)
       expect(depsOf<Level4MigrationDeps>(ctx.services.level4Migration).hooks).toMatchObject({
         uploadHeadlessSnapshots: true,
@@ -1217,6 +1233,15 @@ describe('SyncWorkerContext', () => {
       })
       await manifestSync?.migrateSettings?.()
       expect(migrate).toHaveBeenCalledTimes(1)
+    })
+
+    it('fetches the manifest as every session starts with `fetchManifestEverySession`, even with items', async () => {
+      const ctx = await createContext('test-account-legacy-manifest', { fetchManifestEverySession: true })
+      Object.assign(ctx.services.indexManager, { listItemIds: vi.fn().mockResolvedValue(['item-1' as ItemId]) })
+
+      await ctx.bootstrapItems()
+
+      expect(ctx.services.orchestrator.syncManifest).toHaveBeenCalledWith('now')
     })
 
     it('records no device level while synced keys are left in local metadata', async () => {

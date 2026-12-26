@@ -1,4 +1,3 @@
-import { Repo } from '@automerge/automerge-repo/slim'
 import type { AutomergeDocStore } from './AutomergeDocStore'
 import { createTestDocStore } from '../__test__/testUtils'
 import { exportAllBinaries, restoreFromBinaries } from './backup'
@@ -8,8 +7,6 @@ import { ACCOUNT_INDEX_DOCUMENT_ID, type BackupDocId } from '../utils/automerge'
 import type { VaultDoc } from '../../shared/types'
 import type { ItemId } from '@vault/shared'
 
-const testRepo = new Repo()
-
 describe('backup operations', () => {
   const accountId = 'test-account-id-backup'
   let docStore: AutomergeDocStore
@@ -18,7 +15,7 @@ describe('backup operations', () => {
 
   beforeEach(async () => {
     indexStore = new IndexStore(accountId)
-    docStore = createTestDocStore(testRepo)
+    docStore = createTestDocStore()
     indexManager = new AutomergeIndexManager({ accountId, indexStore })
 
     await indexStore.clear()
@@ -60,7 +57,7 @@ describe('backup operations', () => {
     expect(exported.skipped).toEqual([])
 
     // Restore on a device without the item
-    docStore = createTestDocStore(new Repo())
+    docStore = createTestDocStore()
     await indexStore.clear()
     await indexManager.ensureIndexDocument()
 

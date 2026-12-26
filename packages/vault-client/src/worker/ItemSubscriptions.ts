@@ -1,27 +1,23 @@
-import type { DocHandle, Repo } from '@automerge/automerge-repo/slim'
 import type { ItemId } from '@vault/shared'
 import type { RepoDoc } from './docStore'
-import { toAutomergeUrlFromItemId } from './utils/automerge'
+import type { LocalDocs } from './LocalDocs'
+import { toDocumentIdFromItemId } from './utils/automerge'
 import { fireAndForget } from '../utils/fireAndForget'
 import { createLogger } from '../utils/logger'
 
 const log = createLogger('ItemSubscriptions')
 
-/**
- * Keeps a change listener on the doc handle of every subscribed item. Each listener is detached with
- * the same function reference it was attached with.
- */
+/** The items whose docs the app is told about: each once when it's subscribed to, then on every change */
 export class ItemSubscriptions {
   private readonly subscribedIds = new Set<ItemId>()
-  private readonly listenersByItemId = new Map<ItemId, { handle: DocHandle<RepoDoc>; listener: () => void }>()
 
   /**
-   * @param getRepo Returns the repo handles are found in
-   * @param onChange Called with an item's handle when it is bound and on every change to it
+   * @param getDocs Returns the docs that items are found in
+   * @param onChange Called with a subscribed item's doc once it's found, and on every change to it
    */
   constructor(
-    private readonly getRepo: () => Repo,
-    private readonly onChange: (itemId: ItemId, handle: DocHandle<RepoDoc>) => void,
+    private readonly getDocs: () => Pick<LocalDocs, 'find' | 'get'>,
+    private readonly onChange: (itemId: ItemId, doc: RepoDoc) => void,
   ) {}
 
   has(itemId: ItemId): boolean {
@@ -29,24 +25,18 @@ export class ItemSubscriptions {
   }
 
   subscribe(itemIds: ItemId[]): void {
-    const repo = this.getRepo()
+    const docs = this.getDocs()
     for (const id of itemIds) {
       if (this.subscribedIds.has(id)) continue
       this.subscribedIds.add(id)
 
-      const url = toAutomergeUrlFromItemId(id)
+      const documentId = toDocumentIdFromItemId(id)
       fireAndForget(
-        repo.find<RepoDoc>(url).then(
-          handle => {
-            if (!this.subscribedIds.has(id)) return
-            const currentHandle = (repo.handles?.[handle.documentId] as DocHandle<RepoDoc> | undefined) ?? handle
-            this.bind(id, currentHandle)
-          },
+        docs.find(documentId).then(
+          handle => this.handleChange(id, handle.doc()),
           (err: unknown) => {
-            // Forgotten so a later subscribe tries again, unless a handle has been bound since
-            if (!this.listenersByItemId.has(id)) {
-              this.subscribedIds.delete(id)
-            }
+            // Forgotten so a later subscribe tries again, unless the doc has arrived since
+            if (!docs.get(documentId)) this.subscribedIds.delete(id)
             throw err
           },
         ),
@@ -67,47 +57,21 @@ export class ItemSubscriptions {
     }
   }
 
-  /** Moves a subscribed item's listener to the handle that replaced its old one */
-  rebind(itemId: ItemId, handle: DocHandle<RepoDoc>): void {
-    if (this.subscribedIds.has(itemId) || this.listenersByItemId.has(itemId)) {
-      this.subscribedIds.add(itemId)
-      this.bind(itemId, handle)
+  /** Takes every change to any item's doc, and passes on those to subscribed items */
+  handleChange(itemId: ItemId, doc: RepoDoc): void {
+    if (!this.subscribedIds.has(itemId)) return
+    try {
+      this.onChange(itemId, doc)
+    } catch (err) {
+      log.error(`Error handling Automerge doc change for item ${itemId}:`, err)
     }
   }
 
   unsubscribe(itemId: ItemId): void {
     this.subscribedIds.delete(itemId)
-    const sub = this.listenersByItemId.get(itemId)
-    this.listenersByItemId.delete(itemId)
-
-    if (sub) {
-      sub.handle.off('change', sub.listener)
-    }
   }
 
   clear(): void {
-    for (const [, sub] of this.listenersByItemId) {
-      sub.handle.off('change', sub.listener)
-    }
     this.subscribedIds.clear()
-    this.listenersByItemId.clear()
-  }
-
-  private bind(id: ItemId, handle: DocHandle<RepoDoc>): void {
-    const existing = this.listenersByItemId.get(id)
-    if (existing) {
-      existing.handle.off('change', existing.listener)
-    }
-
-    const handleChange = () => {
-      try {
-        this.onChange(id, handle)
-      } catch (err) {
-        log.error(`Error handling Automerge doc change for item ${id}:`, err)
-      }
-    }
-    handle.on('change', handleChange)
-    this.listenersByItemId.set(id, { handle, listener: handleChange })
-    handleChange()
   }
 }

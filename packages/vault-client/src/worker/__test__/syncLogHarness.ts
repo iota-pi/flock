@@ -134,7 +134,7 @@ export class Device {
     await this.context.initialize()
     this.failReads(options?.unreadable ?? [])
     // As the worker does, so every doc is still loading when a test's next step runs
-    new ItemSubscriptions(() => this.services.repo, () => {}).update(await this.liveIds())
+    new ItemSubscriptions(() => this.services.docs, () => {}).update(await this.liveIds())
     return this
   }
 
@@ -189,7 +189,7 @@ export class Device {
 
   /**
    * Makes every write of a doc to storage fail, as a full disk does, while the device's other storage
-   * carries on. The Repo's throttled saves fail with them, so the docs hold edits only in memory.
+   * carries on. The throttled saves fail with them, so the docs hold edits only in memory.
    * Returns a function that lets the writes through again.
    */
   failDocWrites(): () => void {
@@ -236,8 +236,7 @@ export class Device {
 
   /** The item's doc, or undefined when this device has none */
   async readDoc(id: ItemId): Promise<Automerge.Doc<Record<string, unknown>> | undefined> {
-    const handle = await this.services.docStore.findHandle(id)
-    return handle?.isReady() ? handle.doc() : undefined
+    return (await this.services.docStore.findHandle(id))?.doc()
   }
 
   /** The heads of the item's doc, or null when this device has none */
@@ -254,7 +253,7 @@ export class Device {
     return this.services.indexManager.listTombstoneIds()
   }
 
-  /** Writes these items' docs to storage now, rather than on the Repo's throttle */
+  /** Writes these items' docs to storage now, rather than on the throttle */
   async flushDocs(ids: ItemId[]): Promise<void> {
     await this.services.docStore.flushToStorage(ids)
   }

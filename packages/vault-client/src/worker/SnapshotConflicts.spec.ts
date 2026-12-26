@@ -14,7 +14,7 @@ describe('SnapshotConflicts', () => {
 
   function setUp() {
     const docStore = {
-      findHandle: vi.fn().mockResolvedValue({ isReady: () => true, doc: () => doc }),
+      findHandle: vi.fn().mockResolvedValue({ doc: () => doc }),
       flushToStorage: vi.fn().mockResolvedValue(undefined),
       readLoadedDoc: vi.fn().mockReturnValue(doc),
     }
@@ -27,7 +27,7 @@ describe('SnapshotConflicts', () => {
       keys, docStore: docStore as unknown as SnapshotConflictsDeps['docStore'], itemSyncState, reconciler,
     })
     const settle = async (heads = docHeads, signal = new AbortController().signal) => (
-      conflicts.settle([{ itemId: ITEM, version: 3, heads: await encryptSnapshotHeads(keys, ITEM, heads) }], 1, signal)
+      conflicts.settle([{ itemId: ITEM, version: 3, heads: await encryptSnapshotHeads(keys, ITEM, heads) }], signal)
     )
     return { conflicts, docStore, itemSyncState, reconciler, settle }
   }
@@ -61,9 +61,9 @@ describe('SnapshotConflicts', () => {
     const { conflicts, reconciler } = setUp()
     const { signal } = new AbortController()
 
-    expect(await conflicts.settle([{ itemId: ITEM, version: 3 }], 1, signal)).toEqual([])
+    expect(await conflicts.settle([{ itemId: ITEM, version: 3 }], signal)).toEqual([])
     const heads = await encryptSnapshotHeads(await createAccountKeys(), ITEM, docHeads)
-    expect(await conflicts.settle([{ itemId: ITEM, version: 4, heads }], 1, signal)).toEqual([])
+    expect(await conflicts.settle([{ itemId: ITEM, version: 4, heads }], signal)).toEqual([])
 
     expect(reconciler.fetchAtNextPoll).toHaveBeenCalledTimes(2)
   })

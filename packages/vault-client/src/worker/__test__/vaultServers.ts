@@ -28,7 +28,7 @@ export interface VaultServerBackend {
  * Sends the realm's vault requests (which `SyncApiClient` makes) to `server`, with its session. A
  * test talks to one server, since these spies replace the realm's clients.
  */
-export function routeVaultRequests(server: VaultServerBackend): void {
+function routeVaultRequests(server: VaultServerBackend): void {
   const client = () => server.trpcClient as unknown as ReturnType<typeof vaultTrpcClient.getVaultTrpcClient>
   vi.spyOn(vaultTrpcClient, 'getVaultTrpcClient').mockImplementation(client)
   vi.spyOn(vaultTrpcClient, 'getUntrackedVaultTrpcClient').mockImplementation(client)

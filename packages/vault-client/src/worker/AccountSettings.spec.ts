@@ -1,10 +1,8 @@
-import { Repo } from '@automerge/automerge-repo/slim'
 import * as Automerge from '@automerge/automerge/slim'
 import { AccountSettings, withSettingsDocPassthrough } from './AccountSettings'
 import type { AutomergeDocStore, RepoDoc } from './docStore'
 import { createTestDocStore } from './__test__/testUtils'
 import { passthroughCodec, type DocCodec, type LegacySettingsSource } from './domain'
-import { toAutomergeUrlFromItemId } from './utils/automerge'
 import type { VaultMetadata } from '../shared/types'
 import { settingsDocId, type ItemId } from '@vault/shared'
 
@@ -73,7 +71,7 @@ describe('AccountSettings', () => {
   beforeEach(() => {
     accountCounter += 1
     accountId = `account-${accountCounter}`
-    docStore = createTestDocStore(new Repo())
+    docStore = createTestDocStore()
     emit = vi.fn()
     markDocumentDirty = vi.fn<(itemId: ItemId) => Promise<void>>().mockResolvedValue(undefined)
   })
@@ -304,6 +302,5 @@ describe('withSettingsDocPassthrough', () => {
   it('wraps the passthrough codec without changing it', () => {
     const wrapped = withSettingsDocPassthrough(passthroughCodec, 'acct')
     expect(wrapped.decode('item-1' as ItemId, { id: 'item-1' })).toEqual({ id: 'item-1' })
-    expect(toAutomergeUrlFromItemId(settingsId)).toMatch(/^automerge:/)
   })
 })

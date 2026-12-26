@@ -3,9 +3,9 @@ import localforage from 'localforage'
 import { Keyring, type KeyProvider } from '../../keys/Keyring'
 import { generateVaultKey } from '../../keys/crypto'
 import { LocalCipher } from '../localEncryption/LocalCipher'
-import type { AutomergeUrl, DocHandle, DocumentId, Repo } from '@automerge/automerge-repo/slim'
-import { AutomergeDocStore, type AutomergeDocStoreOptions, type RepoDoc } from '../docStore/AutomergeDocStore'
-import { toAutomergeUrlFromItemId } from '../utils/automerge'
+import { AutomergeDocStore, type AutomergeDocStoreOptions } from '../docStore/AutomergeDocStore'
+import { LocalDocs } from '../LocalDocs'
+import { MemoryDocStorage } from './MemoryDocStorage'
 import { passthroughCodec } from '../domain'
 import * as vaultTrpcClientModule from '../../keys/vaultTrpcClient'
 import { spyOnExports } from '../../../test/moduleMocks'
@@ -299,42 +299,17 @@ export function createMockKeyProvider(
   }
 }
 
-/**
- * A doc store over `repo` with the passthrough codec and every document readable. Unless overridden,
- * a document is in storage when the repo's storage subsystem (real or mocked) loads bytes for it.
- */
-export function createTestDocStore(repo: Repo, overrides?: Partial<AutomergeDocStoreOptions>): AutomergeDocStore {
+/** A doc store over `storage` with the passthrough codec */
+export function createTestDocStore(
+  storage = new MemoryDocStorage(),
+  overrides?: Partial<AutomergeDocStoreOptions>,
+): AutomergeDocStore {
   return new AutomergeDocStore({
-    repo,
-    storageAdapter: {
-      has: async ([documentId]) => {
-        const data = await repo.storageSubsystem?.loadDocData(documentId as DocumentId)
-        return !!data && data.length > 0
-      },
-    },
+    docs: new LocalDocs(storage),
+    storageAdapter: storage,
     codec: passthroughCodec,
-    isLocallyUnreadable: () => false,
     ...overrides,
   })
-}
-
-/**
- * A doc store lookup over a mock repo's `find`, for components tested without a doc store. Like
- * `AutomergeDocStore.findHandle`, it settles with only a ready handle, and with nothing when the find fails.
- */
-export function docLookupFromRepo(
-  repo: { find: (url: AutomergeUrl) => Promise<unknown> },
-): Pick<AutomergeDocStore, 'findHandle'> {
-  return {
-    findHandle: async itemId => {
-      try {
-        const handle = await repo.find(toAutomergeUrlFromItemId(itemId)) as DocHandle<RepoDoc> | undefined
-        return handle?.isReady() ? handle : undefined
-      } catch {
-        return undefined
-      }
-    },
-  }
 }
 
 type TrpcProcedure = (input: any, options?: { signal?: AbortSignal }) => unknown

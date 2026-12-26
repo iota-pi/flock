@@ -1,5 +1,5 @@
 import { IDBFactory, IDBKeyRange as FakeIDBKeyRange } from 'fake-indexeddb'
-import type { StorageKey } from '@automerge/automerge-repo/slim'
+import type { StorageKey } from './LocalDocs'
 import { deleteDatabase } from '../utils/deleteDatabase'
 import { closeUnexpectedly, collectConnections, listDatabaseNames } from './__test__/closedDatabase'
 import { VaultIndexedDBStorageAdapter, type RecordCodec } from './VaultIndexedDBStorageAdapter'

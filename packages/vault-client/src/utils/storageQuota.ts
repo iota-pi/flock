@@ -2,7 +2,7 @@ import { errorMessage } from './errorMessage'
 
 /**
  * Checks if a given error is a storage quota exceeded error, or an `AggregateError` holding one (as
- * the Repo's `flush` throws).
+ * `LocalDocs.flush` throws).
  */
 export function isQuotaError(err: unknown): boolean {
   if (!err) return false

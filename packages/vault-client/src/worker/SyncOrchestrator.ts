@@ -175,17 +175,7 @@ export class SyncOrchestrator {
 
   /** Starts syncing, once the session's components have loaded their state */
   start(): void {
-    if (this.deps.session.isOnline) {
-      this.startSyncing()
-    } else {
-      this.startPolling()
-    }
-  }
-
-  /** Polls now, with a manifest sync unless a clean one ran within `manifestSyncMinGap` */
-  private startSyncing(options?: { resetBackoff?: boolean }): void {
-    this.deps.manifestSyncManager.request('due')
-    this.startPolling(options)
+    this.startPolling()
   }
 
   /** Cancels scheduled and in-flight polls, and with them any manifest sync */
@@ -206,19 +196,16 @@ export class SyncOrchestrator {
       return
     }
 
-    this.startSyncing({ resetBackoff: true })
+    this.startPolling({ resetBackoff: true })
   }
 
   /**
    * Polls now when the user comes back to the tab, unless a poll is running or one
    * finished in the last `foregroundPollMinGap`. Backoff after failures resets too: the connection
-   * may be back without an `online` event (captive portal, flaky network, a phone waking). Also
-   * requests a manifest sync, which skips itself if one finished in the last `manifestSyncMinGap`; if no
-   * poll runs now, the next one runs it.
+   * may be back without an `online` event (captive portal, flaky network, a phone waking).
    */
   onForeground(): void {
     if (!this.isOperational) return
-    this.deps.manifestSyncManager.request('due')
     this.dispatch({ type: 'foreground' })
   }
 
@@ -255,10 +242,10 @@ export class SyncOrchestrator {
 
   /**
    * Runs a poll with a manifest sync at `mode` or stronger, after the poll in flight, and returns the
-   * result of the last sync it ran. That's a failure if none did, because the poll failed first or
-   * didn't run (offline, shut down). The sync then stays requested, for the next poll.
+   * result of the last sync it ran. That's null if none finished, because the poll failed or didn't
+   * run (offline, shut down). The sync then stays requested, for the next poll.
    */
-  async syncManifest(mode: ManifestMode): Promise<ManifestPhaseResult> {
+  async syncManifest(mode: ManifestMode): Promise<ManifestPhaseResult | null> {
     // Requested only now, since a poll in flight may use the request up with a sync that fails
     while (this.pollInFlight) {
       await this.pollInFlight
@@ -268,7 +255,7 @@ export class SyncOrchestrator {
     manifestSyncManager.request(mode)
     await this.pollNow()
     const result = manifestSyncManager.lastResult
-    return result && result !== previous ? result : { added: [], success: false, fetchedManifest: false }
+    return result && result !== previous ? result : null
   }
 
   /**

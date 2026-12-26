@@ -74,7 +74,7 @@ function createManager(deps: any): ManifestSyncManager {
 }
 
 /** A sync at `mode`, as a poll runs one that's requested */
-function sync(manager: ManifestSyncManager, mode: ManifestMode = 'due', signal = new AbortController().signal) {
+function sync(manager: ManifestSyncManager, mode: ManifestMode = 'now', signal = new AbortController().signal) {
   manager.request(mode)
   return manager.runDue(signal)
 }
@@ -197,24 +197,24 @@ describe('ManifestSyncManager', () => {
 
     it('runs nothing while nothing is requested and the periodic sync is not due', async () => {
       mockListItemIds.mockResolvedValue(['item-1'])
-      mockGetLastManifestSyncTime.mockResolvedValue(Date.now() - 49 * MINUTE)
+      mockGetLastManifestSyncTime.mockResolvedValue(Date.now() - 59 * MINUTE)
 
       expect(await manifestSyncManager.runDue(signal())).toBeNull()
 
       expect(mockFetchManifest).not.toHaveBeenCalled()
     })
 
-    it('runs the periodic sync once the minimum gap since the last clean one has passed', async () => {
+    it('runs the periodic sync an hour after the last clean one, from any session', async () => {
       mockListItemIds.mockResolvedValue(['item-1'])
-      mockGetLastManifestSyncTime.mockResolvedValue(Date.now() - 51 * MINUTE)
+      mockGetLastManifestSyncTime.mockResolvedValue(Date.now() - 60 * MINUTE)
       mockFetchManifest.mockResolvedValue({ manifest: [] })
 
-      expect(await manifestSyncManager.runDue(signal())).toMatchObject({ success: true, fetchedManifest: true })
+      expect(await manifestSyncManager.runDue(signal())).toMatchObject({ success: true })
 
       expect(mockFetchManifest).toHaveBeenCalledTimes(1)
     })
 
-    it('waits the interval, not the minimum gap, after a sync in which items failed', async () => {
+    it('waits the interval after a sync in which items failed', async () => {
       vi.useFakeTimers({ toFake: ['Date'] })
       mockListItemIds.mockResolvedValue(['item-1'])
       mockGetLastManifestSyncTime.mockResolvedValue(0)
@@ -223,7 +223,7 @@ describe('ManifestSyncManager', () => {
       })
       mockFetchSnapshotsByIds.mockResolvedValue({ items: [], deferred: ['item-2'] })
 
-      expect(await manifestSyncManager.runDue(signal())).toMatchObject({ success: false, fetchedManifest: true })
+      expect(await manifestSyncManager.runDue(signal())).toMatchObject({ success: false })
       expect(mockUpdateLastManifestSyncTime).not.toHaveBeenCalled()
       expect(manifestSyncManager.getDueAt()).toBe(Date.now() + SYNC_TIMEOUTS.manifestSyncInterval)
       expect(await manifestSyncManager.runDue(signal())).toBeNull()
@@ -250,7 +250,7 @@ describe('ManifestSyncManager', () => {
       mockGetLastManifestSyncTime.mockResolvedValue(Date.now() + 365 * 24 * 60 * MINUTE)
       mockFetchManifest.mockResolvedValue({ manifest: [] })
 
-      expect(await manifestSyncManager.runDue(signal())).toMatchObject({ success: true, fetchedManifest: true })
+      expect(await manifestSyncManager.runDue(signal())).toMatchObject({ success: true })
 
       expect(mockUpdateLastManifestSyncTime).toHaveBeenCalledWith(Date.now())
       expect(manifestSyncManager.getDueAt()).toBe(Date.now() + SYNC_TIMEOUTS.manifestSyncInterval)
@@ -267,7 +267,7 @@ describe('ManifestSyncManager', () => {
       vi.setSystemTime(realTime)
 
       expect(manifestSyncManager.getDueAt()).toBeLessThanOrEqual(realTime)
-      expect(await manifestSyncManager.runDue(signal())).toMatchObject({ fetchedManifest: true })
+      expect(await manifestSyncManager.runDue(signal())).toMatchObject({ success: true })
       expect(await manifestSyncManager.runDue(signal())).toBeNull()
     })
 
@@ -278,19 +278,19 @@ describe('ManifestSyncManager', () => {
       mockFetchManifest.mockResolvedValue({ manifest: [{ itemId: 'item-2', version: 1 }] })
       mockFetchSnapshotsByIds.mockResolvedValue({ items: [], deferred: ['item-2'] })
 
-      expect(await manifestSyncManager.runDue(signal())).toMatchObject({ success: false, fetchedManifest: true })
+      expect(await manifestSyncManager.runDue(signal())).toMatchObject({ success: false })
 
       expect(manifestSyncManager.getDueAt()).toBe(Date.now() + SYNC_TIMEOUTS.manifestSyncInterval)
       expect(await manifestSyncManager.runDue(signal())).toBeNull()
     })
 
     it('is due now while a sync is requested', async () => {
-      manifestSyncManager.request('due')
+      manifestSyncManager.request('now')
 
       expect(manifestSyncManager.getDueAt(1234)).toBe(1234)
     })
 
-    it('runs inside the minimum gap when one is requested now, and says it fetched the manifest', async () => {
+    it('runs soon after a clean sync when one is requested', async () => {
       mockListItemIds.mockResolvedValue(['item-1'])
       mockGetLastManifestSyncTime.mockResolvedValue(Date.now())
       mockFetchManifest.mockResolvedValue({
@@ -300,20 +300,20 @@ describe('ManifestSyncManager', () => {
       const onManifestSynced = vi.fn()
       const manager = createManager({ ...depsObj, onManifestSynced } as any)
 
-      expect(await sync(manager, 'now')).toMatchObject({ fetchedManifest: true })
+      await sync(manager, 'now')
 
       expect(mockFetchManifest).toHaveBeenCalledTimes(1)
       expect(onManifestSynced.mock.calls).toEqual([[{ serverItemIds: ['item-1'], unmerged: ['item-1'] }]])
     })
 
-    it('runs one sync for several requests, at the strongest mode', async () => {
+    it('runs one sync for several requests', async () => {
       mockListItemIds.mockResolvedValue(['item-1'])
       mockGetLastManifestSyncTime.mockResolvedValue(Date.now())
       mockFetchManifest.mockResolvedValue({ manifest: [] })
       manifestSyncManager.request('now')
-      manifestSyncManager.request('due')
+      manifestSyncManager.request('now')
 
-      expect(await manifestSyncManager.runDue(signal())).toMatchObject({ fetchedManifest: true })
+      expect(await manifestSyncManager.runDue(signal())).toMatchObject({ success: true })
       expect(await manifestSyncManager.runDue(signal())).toBeNull()
 
       expect(mockFetchManifest).toHaveBeenCalledTimes(1)
@@ -329,7 +329,7 @@ describe('ManifestSyncManager', () => {
 
       mockGetLastManifestSyncTime.mockResolvedValue(Date.now())
       mockFetchManifest.mockResolvedValue({ manifest: [] })
-      expect(await manifestSyncManager.runDue(signal())).toMatchObject({ fetchedManifest: true })
+      expect(await manifestSyncManager.runDue(signal())).toMatchObject({ success: true })
     })
 
     it('throws when the manifest cannot be fetched on a device with no items', async () => {
@@ -339,13 +339,13 @@ describe('ManifestSyncManager', () => {
       await expect(sync(manifestSyncManager)).rejects.toThrow('Network offline')
     })
 
-    it('counts a sync that merged only some items as having fetched the manifest', async () => {
+    it('doesn\'t count a sync that merged only some items as a success', async () => {
       mockFetchManifest.mockResolvedValue({
         manifest: [{ itemId: 'item-1', version: 1 }],
       })
       mockFetchSnapshotsByIds.mockResolvedValue({ items: [], deferred: ['item-1'] })
 
-      expect(await sync(manifestSyncManager, 'now')).toMatchObject({ success: false, fetchedManifest: true })
+      expect(await sync(manifestSyncManager, 'now')).toMatchObject({ success: false })
     })
 
     it('fails when a snapshot request fails as a whole, so the poll backs off (rule 4)', async () => {
@@ -370,25 +370,20 @@ describe('ManifestSyncManager', () => {
       /** Whether a sync is requested. The periodic one is never due at this time. */
       const isRequested = (manager = manifestSyncManager) => manager.getDueAt(1234) === 1234
 
-      it.each<[ManifestMode, 'fetches' | 'skips']>([
-        ['due', 'skips'],
-        ['now', 'fetches'],
-        ['force', 'fetches'],
-      ])('uses up a `%s` request with a sync that %s the manifest', async (mode, outcome) => {
+      it.each<ManifestMode>(['now', 'force'])('uses up a `%s` request with one sync', async mode => {
         manifestSyncManager.request(mode)
         expect(isRequested()).toBe(true)
 
         const result = await manifestSyncManager.runDue(signal())
 
-        const fetchedManifest = outcome === 'fetches'
-        expect(result).toEqual({ added: [], success: true, fetchedManifest })
-        expect(mockFetchManifest).toHaveBeenCalledTimes(fetchedManifest ? 1 : 0)
+        expect(result).toEqual({ success: true })
+        expect(mockFetchManifest).toHaveBeenCalledTimes(1)
         expect(isRequested()).toBe(false)
         expect(await manifestSyncManager.runDue(signal())).toBeNull()
       })
 
       it('uses up the request with a sync the poll runs itself, so nothing is left for later', async () => {
-        manifestSyncManager.request('due')
+        manifestSyncManager.request('now')
 
         await manifestSyncManager.sync('now', signal())
 
@@ -419,7 +414,7 @@ describe('ManifestSyncManager', () => {
 
         it('never weakens a request, whichever comes first', async () => {
           manifestSyncManager.request('force')
-          manifestSyncManager.request('due')
+          manifestSyncManager.request('now')
 
           await manifestSyncManager.runDue(signal())
 
@@ -428,7 +423,7 @@ describe('ManifestSyncManager', () => {
 
         it('keeps the stronger mode when a sync throws after a weaker request came in', async () => {
           mockFetchManifest.mockImplementationOnce(async () => {
-            manifestSyncManager.request('due')
+            manifestSyncManager.request('now')
             throw new TypeError(FETCH_FAILED)
           })
           manifestSyncManager.request('force')
@@ -450,7 +445,7 @@ describe('ManifestSyncManager', () => {
         await manifestSyncManager.runDue(signal())
         expect(isRequested()).toBe(true)
 
-        expect(await manifestSyncManager.runDue(signal())).toMatchObject({ fetchedManifest: true })
+        expect(await manifestSyncManager.runDue(signal())).toMatchObject({ success: true })
         expect(isRequested()).toBe(false)
         expect(mockFetchManifest).toHaveBeenCalledTimes(2)
       })
@@ -522,44 +517,6 @@ describe('ManifestSyncManager', () => {
 
   describe('gating & lifecycle', () => {
 
-    it('skips sync if known items exist and the last sync was within the minimum gap', async () => {
-      mockListItemIds.mockResolvedValue(['item-1'])
-      mockGetLastManifestSyncTime.mockResolvedValue(Date.now() - 49 * 60 * 1000)
-
-      const result = await sync(manifestSyncManager)
-
-      expect(result).toEqual({ added: [], success: true, fetchedManifest: false })
-      expect(mockFetchManifest).not.toHaveBeenCalled()
-    })
-
-    it('forces sync when force=true even within the minimum gap', async () => {
-      mockListItemIds.mockResolvedValue(['item-1'])
-      mockGetLastManifestSyncTime.mockResolvedValue(Date.now() - 3600 * 1000)
-      mockFetchManifest.mockResolvedValue({ manifest: [{ itemId: 'item-1' }] })
-
-      await sync(manifestSyncManager, 'force')
-
-      expect(mockFetchManifest).toHaveBeenCalledWith({ account: 'acc-123' }, { signal: expect.any(AbortSignal) })
-    })
-
-    it('does not skip a due sync when the last one was recorded by a clock that was ahead', async () => {
-      mockListItemIds.mockResolvedValue(['item-1'])
-      mockGetLastManifestSyncTime.mockResolvedValue(Date.now() + 365 * 24 * 60 * 60 * 1000)
-      mockFetchManifest.mockResolvedValue({ manifest: [] })
-
-      expect(await sync(manifestSyncManager)).toMatchObject({ fetchedManifest: true })
-    })
-
-    it('syncs once the minimum gap has passed', async () => {
-      mockListItemIds.mockResolvedValue(['item-1'])
-      mockGetLastManifestSyncTime.mockResolvedValue(Date.now() - 51 * 60 * 1000)
-      mockFetchManifest.mockResolvedValue({ manifest: [{ itemId: 'item-1' }] })
-
-      await sync(manifestSyncManager)
-
-      expect(mockFetchManifest).toHaveBeenCalledWith({ account: 'acc-123' }, { signal: expect.any(AbortSignal) })
-    })
-
     // The poll classifies it, and pauses for sign-in
     it('throws when there is no session to fetch the manifest with', async () => {
       mockListItemIds.mockResolvedValue(['item-1'])
@@ -629,7 +586,8 @@ describe('ManifestSyncManager', () => {
       )
 
       expect(mockUpdateLastManifestSyncTime).toHaveBeenCalled()
-      expect(result).toMatchObject({ added: ['item-snap'], success: true })
+      expect(result).toMatchObject({ success: true })
+      expect(mockAddItemIds).toHaveBeenCalledWith(['item-snap'])
     })
 
     it('reports legacy rows without a hook as needing migration, and does not count the sync as complete', async () => {
@@ -646,7 +604,7 @@ describe('ManifestSyncManager', () => {
 
       const result = await sync(manager)
 
-      expect(result).toMatchObject({ added: [], success: false })
+      expect(result).toMatchObject({ success: false })
       expect(onMigrationRequired).toHaveBeenCalledTimes(1)
       expect(onSyncedWithoutFailures).not.toHaveBeenCalled()
       expect(storeItemsSpy).not.toHaveBeenCalled()
@@ -684,7 +642,8 @@ describe('ManifestSyncManager', () => {
       }, { signal: expect.any(AbortSignal) })
       expect(mockHydrateAutomergeDocumentBinary).toHaveBeenCalledWith('item-3', new Uint8Array([9, 9]), { knownToExist: false })
       expect(mockAddItemIds).toHaveBeenCalledWith(['item-3'])
-      expect(result).toMatchObject({ added: ['item-3'], success: true })
+      expect(result).toMatchObject({ success: true })
+      expect(mockAddItemIds).toHaveBeenCalledWith(['item-3'])
     })
 
     it('is a no-op when all manifest items are already known and up to date', async () => {
@@ -702,7 +661,7 @@ describe('ManifestSyncManager', () => {
 
       expect(mockFetchSnapshotsByIds).not.toHaveBeenCalled()
       expect(mockUpdateLastManifestSyncTime).toHaveBeenCalled()
-      expect(result).toMatchObject({ added: [], success: true })
+      expect(result).toMatchObject({ success: true })
     })
 
     it('is a no-op when manifest contains an already-synced deleted item not in knownSet', async () => {
@@ -726,7 +685,7 @@ describe('ManifestSyncManager', () => {
 
       expect(mockFetchSnapshotsByIds).not.toHaveBeenCalled()
       expect(mockUpdateLastManifestSyncTime).toHaveBeenCalled()
-      expect(result).toMatchObject({ added: [], success: true })
+      expect(result).toMatchObject({ success: true })
     })
 
     it('batches missing snapshot fetches in chunks of 50', async () => {
@@ -787,32 +746,19 @@ describe('ManifestSyncManager', () => {
     it('does nothing without a migration hook', async () => {
       const manager = createManager({ ...depsObj, legacy: undefined } as any)
 
-      await expect(sync(manager)).resolves.toMatchObject({ added: [], success: true })
+      await expect(sync(manager)).resolves.toMatchObject({ success: true })
     })
 
     it('treats a failed migration as non-fatal so it retries on the next sync', async () => {
       const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {})
       migrateLegacySettingsSpy.mockRejectedValueOnce(new Error('TRPC error'))
 
-      await expect(sync(manifestSyncManager)).resolves.toMatchObject({ added: [], success: true })
+      await expect(sync(manifestSyncManager)).resolves.toMatchObject({ success: true })
       expect(warnSpy).toHaveBeenCalledWith(
         expect.stringContaining('Legacy settings migration skipped'),
         expect.any(Error),
       )
       warnSpy.mockRestore()
-    })
-  })
-
-  describe('fetchManifestEverySync', () => {
-    it('fetches the manifest even when a sync ran within the day', async () => {
-      mockListItemIds.mockResolvedValue(['item-1' as ItemId])
-      mockGetLastManifestSyncTime.mockResolvedValue(Date.now() - 1000)
-      mockFetchManifest.mockResolvedValue({ manifest: [] })
-      const manager = createManager({ ...depsObj, legacy: { fetchManifestEverySync: true } } as any)
-
-      await sync(manager)
-
-      expect(mockFetchManifest).toHaveBeenCalledTimes(1)
     })
   })
 
@@ -823,18 +769,7 @@ describe('ManifestSyncManager', () => {
       mockFetchManifest.mockResolvedValue({ manifest: [] })
       mockListItemIds.mockResolvedValue([])
 
-      await expect(sync(manager)).resolves.toMatchObject({ added: [], success: true })
-      expect(onSyncedWithoutFailures).toHaveBeenCalledTimes(1)
-    })
-
-    it('is called when the sync is skipped because a clean sync ran recently', async () => {
-      const onSyncedWithoutFailures = vi.fn()
-      const manager = createManager({ ...depsObj, onSyncedWithoutFailures } as any)
-      mockListItemIds.mockResolvedValue(['item-1'])
-      mockGetLastManifestSyncTime.mockResolvedValue(Date.now() - 1000)
-
-      await expect(sync(manager)).resolves.toMatchObject({ added: [], success: true })
-      expect(mockFetchManifest).not.toHaveBeenCalled()
+      await expect(sync(manager)).resolves.toMatchObject({ success: true })
       expect(onSyncedWithoutFailures).toHaveBeenCalledTimes(1)
     })
 
@@ -910,7 +845,7 @@ describe('ManifestSyncManager', () => {
       expect(mockUpdateLastManifestSyncTime).not.toHaveBeenCalled()
       expect(mockAddItemIds).not.toHaveBeenCalled()
       expect(depsObj.itemSyncState.recordMerged).not.toHaveBeenCalled()
-      expect(result).toMatchObject({ added: [], success: false })
+      expect(result).toMatchObject({ success: false })
       expect(warnSpy).toHaveBeenCalledWith(
         expect.stringContaining('Some batches or items failed to sync; lastManifestSyncTime not updated')
       )
@@ -958,7 +893,7 @@ describe('ManifestSyncManager', () => {
       expect(depsObj.itemSyncState.recordMerged).not.toHaveBeenCalled()
       // Hydration failure prevents updating lastManifestSyncTime
       expect(mockUpdateLastManifestSyncTime).not.toHaveBeenCalled()
-      expect(result).toMatchObject({ added: [], success: false })
+      expect(result).toMatchObject({ success: false })
 
       warnSpy.mockRestore()
     })
@@ -976,7 +911,7 @@ describe('ManifestSyncManager', () => {
       const result = await sync(manifestSyncManager)
 
       expect(mockFetchSnapshotsByIds).not.toHaveBeenCalled()
-      expect(result).toMatchObject({ added: [], success: true })
+      expect(result).toMatchObject({ success: true })
     })
 
     it('retries quarantined items when force=true even without newer server timestamps', async () => {
@@ -1004,7 +939,8 @@ describe('ManifestSyncManager', () => {
         itemIds: ['item-quarantined'],
         maxResponseChars: MAX_FETCH_RESPONSE_CHARS,
       }, { signal: expect.any(AbortSignal) })
-      expect(result).toMatchObject({ added: ['item-quarantined'], success: true })
+      expect(result).toMatchObject({ success: true })
+      expect(mockAddItemIds).toHaveBeenCalledWith(['item-quarantined'])
     })
 
     it('retries quarantined items when server has a newer version than the one that failed', async () => {
@@ -1033,7 +969,8 @@ describe('ManifestSyncManager', () => {
         itemIds: ['item-quarantined'],
         maxResponseChars: MAX_FETCH_RESPONSE_CHARS,
       }, { signal: expect.any(AbortSignal) })
-      expect(result).toMatchObject({ added: ['item-quarantined'], success: true })
+      expect(result).toMatchObject({ success: true })
+      expect(mockAddItemIds).toHaveBeenCalledWith(['item-quarantined'])
     })
 
     it('waits for missing key version before attempting snapshot decryption', async () => {
@@ -1064,12 +1001,13 @@ describe('ManifestSyncManager', () => {
 
       expect(mockWaitForKeyVersion).toHaveBeenCalledWith('2', 3000)
       expect(mockDecryptBytes).toHaveBeenCalled()
-      expect(result).toMatchObject({ added: ['item-kver'], success: true })
+      expect(result).toMatchObject({ success: true })
+      expect(mockAddItemIds).toHaveBeenCalledWith(['item-kver'])
     })
   })
 
   describe('manifest diffing', () => {
-    // Otherwise an upload could replace a newer snapshot this device is about to merge
+    // Otherwise the server would refuse uploads over newer snapshots this device is about to merge
     it('makes dirty items due only once it has merged the server\'s snapshots and held what it could not', async () => {
       depsObj.itemSyncState.dirtyCount = 1
       mockListItemIds.mockResolvedValue(['item-1'])
@@ -1129,7 +1067,7 @@ describe('ManifestSyncManager', () => {
       const result = await sync(manifestSyncManager)
 
       expect(mockFetchSnapshotsByIds).not.toHaveBeenCalled()
-      expect(result).toMatchObject({ added: [], success: true })
+      expect(result).toMatchObject({ success: true })
     })
 
     it('pulls a known item when the server version is newer, whatever the timestamps', async () => {
@@ -1159,7 +1097,8 @@ describe('ManifestSyncManager', () => {
         maxResponseChars: MAX_FETCH_RESPONSE_CHARS,
       }, { signal: expect.any(AbortSignal) })
       expect(mockHydrateAutomergeDocumentBinary).toHaveBeenCalledWith('item-1', new Uint8Array([1, 2, 3]), { knownToExist: true })
-      expect(result).toMatchObject({ added: ['item-1'], success: true })
+      expect(result).toMatchObject({ success: true })
+      expect(mockAddItemIds).toHaveBeenCalledWith(['item-1'])
     })
   })
 
@@ -1173,7 +1112,7 @@ describe('ManifestSyncManager', () => {
     }) as any
 
     beforeEach(() => {
-      depsObj.docStore.findHandle = vi.fn().mockResolvedValue({ isReady: () => true, doc: () => localDoc })
+      depsObj.docStore.findHandle = vi.fn().mockResolvedValue({ doc: () => localDoc })
       depsObj.docStore.readLoadedDoc.mockReturnValue(localDoc)
       manifestSyncManager = createManager(depsObj as any)
       mockListItemIds.mockResolvedValue(['item-1'])
@@ -1189,7 +1128,7 @@ describe('ManifestSyncManager', () => {
 
       const result = await sync(manifestSyncManager)
 
-      expect(result).toMatchObject({ added: [], success: true })
+      expect(result).toMatchObject({ success: true })
       expect(mockFetchSnapshotsByIds).not.toHaveBeenCalled()
       expect(mockDecryptBytes).toHaveBeenCalledWith(expect.anything(), 'item-1', 'heads')
       expect(depsObj.docStore.flushToStorage).toHaveBeenCalledWith(['item-1'])
@@ -1241,7 +1180,7 @@ describe('ManifestSyncManager', () => {
       ])('%s', async (_, pulledOffset, isQueued) => {
         const base = Automerge.getHeads(localDoc)
         const pulledDoc = Automerge.change(Automerge.clone(localDoc), d => { d.name = 'pulled' })
-        depsObj.docStore.findHandle.mockResolvedValue({ isReady: () => true, doc: () => pulledDoc })
+        depsObj.docStore.findHandle.mockResolvedValue({ doc: () => pulledDoc })
         depsObj.itemSyncState.listBaseVersions.mockReturnValue(new Map([['item-1', 3]]))
         depsObj.itemSyncState.listUnconfirmedPulls.mockReturnValue(new Map([['item-1', Date.now() + pulledOffset]]))
         mockFetchManifest.mockResolvedValue({
@@ -1326,7 +1265,7 @@ describe('ManifestSyncManager', () => {
       const result = await sync(manifestSyncManager)
 
       expect(depsObj.snapshotSchedule.markItemDirty).toHaveBeenCalledWith('item-local-only', 0)
-      expect(result).toMatchObject({ added: [], success: true })
+      expect(result).toMatchObject({ success: true })
     })
 
     it('does not mark an item that has no local changes', async () => {
@@ -1342,7 +1281,7 @@ describe('ManifestSyncManager', () => {
       const result = await sync(manifestSyncManager)
 
       expect(depsObj.snapshotSchedule.markItemDirty).not.toHaveBeenCalled()
-      expect(result).toMatchObject({ added: [], success: true })
+      expect(result).toMatchObject({ success: true })
     })
 
     it('does not mark item dirty upstream if it is currently being pulled downstream in missingIds', async () => {
@@ -1423,7 +1362,8 @@ describe('ManifestSyncManager', () => {
       const result = await sync(manifestSyncManager)
 
       expect(depsObj.snapshotSchedule.markItemDirty).toHaveBeenCalledWith('item-merged', 0)
-      expect(result).toMatchObject({ added: ['item-merged'], success: true })
+      expect(result).toMatchObject({ success: true })
+      expect(mockAddItemIds).toHaveBeenCalledWith(['item-merged'])
     })
 
     it('does not mark item dirty and records its version when hydration has no local edits (hasLocalChanges is false)', async () => {
@@ -1454,7 +1394,8 @@ describe('ManifestSyncManager', () => {
       expect(depsObj.itemSyncState.recordMerged).toHaveBeenCalledWith([
         { itemId: 'item-clean', version: 2, heads: ['remote-head-1'] },
       ])
-      expect(result).toMatchObject({ added: ['item-clean'], success: true })
+      expect(result).toMatchObject({ success: true })
+      expect(mockAddItemIds).toHaveBeenCalledWith(['item-clean'])
     })
 
     it('on initial login, skips snapshot downloads for tombstoned items and records their versions', async () => {
@@ -1503,7 +1444,8 @@ describe('ManifestSyncManager', () => {
       )
 
       expect(storeItemsSpy).not.toHaveBeenCalled()
-      expect(result).toMatchObject({ added: ['item-active-1'], success: true })
+      expect(result).toMatchObject({ success: true })
+      expect(mockAddItemIds).toHaveBeenCalledWith(['item-active-1'])
     })
 
     it('tombstones local active item when server manifest marks it deleted, without snapshot download or upstream resurrection', async () => {
@@ -1537,7 +1479,7 @@ describe('ManifestSyncManager', () => {
         { itemId: 'item-local', version: 1 },
       ])
 
-      expect(result).toMatchObject({ added: [], success: true })
+      expect(result).toMatchObject({ success: true })
     })
 
     it('records no version for a delete it couldn\'t apply, and doesn\'t count the sync as complete', async () => {
@@ -1553,7 +1495,7 @@ describe('ManifestSyncManager', () => {
       const result = await sync(manifestSyncManager)
 
       expect(depsObj.itemSyncState.recordMerged).toHaveBeenCalledWith([{ itemId: 'item-ok', version: 2 }])
-      expect(result).toMatchObject({ success: false, fetchedManifest: true })
+      expect(result).toMatchObject({ success: false })
       expect(mockUpdateLastManifestSyncTime).not.toHaveBeenCalled()
     })
 
@@ -1575,12 +1517,12 @@ describe('ManifestSyncManager', () => {
         ],
       })
 
-      const result = await sync(manifestSyncManager, 'force')
+      await sync(manifestSyncManager, 'force')
 
       // Must NOT fetch snapshot payload for tombstoned item
       expect(mockFetchSnapshotsByIds).not.toHaveBeenCalled()
       // Must NOT add tombstoned item to active items
-      expect(result?.added).toEqual([])
+      expect(mockAddItemIds).not.toHaveBeenCalled()
       expect(mockAddItemIds).not.toHaveBeenCalled()
       // Local tombstone is newer than server active snapshot, so must push tombstone upstream
       expect(depsObj.snapshotSchedule.markItemDirty).toHaveBeenCalledWith('item-deleted', 0)
@@ -1613,13 +1555,13 @@ describe('ManifestSyncManager', () => {
         isDeleted: true,
       })
 
-      const result = await sync(manifestSyncManager, 'force')
+      await sync(manifestSyncManager, 'force')
 
       expect(mockFetchSnapshotsByIds).toHaveBeenCalledWith(
         expect.objectContaining({ itemIds: ['item-unindexed'] }),
         expect.anything(),
       )
-      expect(result?.added).toEqual([])
+      expect(mockAddItemIds).not.toHaveBeenCalled()
       expect(mockAddItemIds).not.toHaveBeenCalled()
       expect(mockRemoveItemIds).toHaveBeenCalledWith(['item-unindexed'])
     })
@@ -1648,12 +1590,12 @@ describe('ManifestSyncManager', () => {
         isDeleted: true,
       })
 
-      const result = await sync(manifestSyncManager)
+      await sync(manifestSyncManager)
 
       expect(mockAddItemIds).not.toHaveBeenCalled()
       expect(mockRemoveItemIds).toHaveBeenCalledWith(['item-merged-deleted'])
       expect(depsObj.snapshotSchedule.markItemDirty).toHaveBeenCalledWith('item-merged-deleted', 0)
-      expect(result?.added).toEqual([])
+      expect(mockAddItemIds).not.toHaveBeenCalled()
     })
 
     it('does NOT overwrite local tombstone when fetched legacy cipher snapshot is not deleted (C5 fix)', async () => {
@@ -1683,13 +1625,13 @@ describe('ManifestSyncManager', () => {
       // In normal flow, tombstoneSet skips download. But if download happens:
       // We test that the legacy decoding branch guards against resurrecting item-legacy-tombstone
       // We can verify this by checking that storeItems is never called with the non-deleted zombie item
-      const result = await sync(manager)
+      await sync(manager)
 
       expect(storeItemsSpy).not.toHaveBeenCalledWith(
         expect.arrayContaining([expect.objectContaining({ id: 'item-legacy-tombstone' })]),
         expect.anything()
       )
-      expect(result?.added).toEqual([])
+      expect(mockAddItemIds).not.toHaveBeenCalled()
     })
   })
 

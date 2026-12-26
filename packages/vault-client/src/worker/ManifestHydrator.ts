@@ -165,7 +165,7 @@ export class ManifestHydrator {
   async fetchAndHydrateRemoteItems(
     params: FetchAndHydrateParams,
     signal?: AbortSignal,
-  ): Promise<{ added: ItemId[]; unmerged: ItemId[]; hasFailures: boolean }> {
+  ): Promise<{ unmerged: ItemId[]; hasFailures: boolean }> {
     const queue = [...params.missingIds]
     const fetchedItems: FetchedItem[] = []
     let hasBatchFailures = false
@@ -308,16 +308,16 @@ export class ManifestHydrator {
     const settled = stored.map(({ itemId }) => itemId)
 
     // The docs must be in storage before the index lists them, their base versions say this device
-    // has the snapshot, or their server heads move. Otherwise a crash before the Repo's throttled save
+    // has the snapshot, or their server heads move. Otherwise a crash before the throttled save
     // leaves an item whose snapshot is never fetched again (rule 1), or heads whose changes it lacks.
-    // Deletes are stored already, except for docs that can't be opened, which the Repo mustn't write.
+    // Deletes are stored already, except for docs that can't be opened, which mustn't be written.
     const changedIds = [...new Set(stored.filter(result => !result.isServerDelete).map(result => result.merged.itemId))]
     try {
       await this.deps.docStore.flushToStorage(changedIds)
     } catch (error) {
       log.error('Failed to store hydrated docs; will fetch them again at the next sync', { error })
       await runInOrder(failureReports)
-      return { added: [], unmerged: difference(params.missingIds, quarantined), hasFailures: true }
+      return { unmerged: difference(params.missingIds, quarantined), hasFailures: true }
     }
 
     if (hydratedIds.length > 0) {
@@ -338,7 +338,6 @@ export class ManifestHydrator {
     await runInOrder(failureReports)
 
     return {
-      added: hydratedIds,
       unmerged: difference(params.missingIds, settled, quarantined),
       hasFailures: hasBatchFailures || hasHydrationFailures,
     }

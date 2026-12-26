@@ -1,4 +1,3 @@
-import type { DocumentId } from '@automerge/automerge-repo/slim'
 import type { ItemId } from '@vault/shared'
 import type { AutomergeDocStore } from './docStore'
 import type { AutomergeRepoManager } from './AutomergeRepoManager'
@@ -12,7 +11,7 @@ import type { RecoveryManager } from './RecoveryManager'
 import type { SnapshotSchedule } from './SnapshotSchedule'
 import type { SyncLogPuller } from './SyncLogPuller'
 import type { SyncOrchestrator } from './SyncOrchestrator'
-import { toDocumentIdFromItemId } from './utils/automerge'
+import { toDocumentIdFromItemId, type DocumentId } from './utils/automerge'
 import { createLogger } from '../utils/logger'
 
 const log = createLogger('ItemRecoveryService')
@@ -56,8 +55,7 @@ export class ItemRecoveryService {
     // Between polls, so none can move the cursor past the item's rows again before the copy is gone
     await orchestrator.runBetweenPolls(async () => {
       // A copy that has loaded is readable, such as one an earlier try restored before it failed. It's
-      // only fetched again: the Repo skips storing a deleted doc that comes back with the same heads.
-      // This waits for one that's still loading, since it may hold changes that were never pushed.
+      // only fetched again, rather than deleting a copy that may hold changes the server lacks. This waits for one that's still loading, since it may hold changes that were never pushed.
       const loaded = await docStore.readItemSnapshot(itemId)
       const isReadable = loaded !== null && Object.keys(loaded).length > 0
       // Both saved first. A crash then can't leave the copy gone and the cursor past the rows that restore
@@ -67,10 +65,7 @@ export class ItemRecoveryService {
       await itemSyncState.resetBaseVersion(itemId)
       if (!isReadable) {
         this.rewoundFor.add(itemId)
-        // Drops the handle that never finished loading. Its chunks are removed here rather than left to
-        // the Repo, which doesn't wait for that.
-        repoManager.repo.delete(documentId)
-        await repoManager.storage.removeRange([documentId])
+        await repoManager.docs.delete(documentId)
         this.deps.onLocalCopyDiscarded(documentId)
       }
       // Fetched on its own too, as manifest sync may skip a quarantined item. The hydrator merges into
@@ -165,7 +160,7 @@ export class ItemRecoveryService {
    */
   async recreateOversizedItem(itemId: ItemId): Promise<ItemId> {
     const { itemOperations, orchestrator, oversizedItems, snapshotSchedule } = this.deps
-    if (!(await orchestrator.syncManifest('now')).fetchedManifest) {
+    if (!await orchestrator.syncManifest('now')) {
       throw new Error('This item can only be recreated while sync is working. Try again once sync has finished.')
     }
     const newItemId = await itemOperations.recreateOversizedItem(itemId)

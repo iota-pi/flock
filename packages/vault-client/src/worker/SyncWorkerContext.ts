@@ -1,5 +1,3 @@
-import type { DocHandle, DocumentId } from '@automerge/automerge-repo/slim'
-
 import type { RepoDoc } from './docStore/AutomergeDocStore'
 import { IndexStore } from './stores/IndexStore'
 import { SyncLogDatabase } from './stores/SyncLogDatabase'
@@ -10,7 +8,7 @@ import { SyncProgressTracker } from './SyncProgressTracker'
 import { countStuckItems } from './stuckItems'
 import { hasFinishedSyncReset, resetSyncState } from './syncReset'
 import { LastSyncedStore } from './stores/LastSyncedStore'
-import { toVaultItemIdFromAutomergeId, isIndexDocument } from './utils/automerge'
+import { toVaultItemIdFromAutomergeId, isIndexDocument, type DocumentId } from './utils/automerge'
 import type { ItemId } from '@vault/shared'
 import { ServiceLifecycleManager, type ServiceRegistration } from './ServiceLifecycleManager'
 import type { SyncApiClient } from './SyncApiClient'
@@ -75,22 +73,18 @@ export interface SyncSessionConfig {
 export interface SyncWorkerContextConfig extends SyncSessionConfig {
   accountId: string
   clientEventHub: ClientEventHub
-  /** Whether the device is online when the session starts (default true) */
-  isOnline?: boolean
-  /** Whether this tab is visible when the session starts (default true) */
-  isVisible?: boolean
   /**
    * Called once another tab has taken over the account and this session has stopped (see "One active
    * tab" in docs/sync-design.md). The context has already emitted `displaced` to the app.
    */
   onDisplaced?: () => void
   /**
-   * Called when a document arrives from the network, as a new document in the repo or a message
-   * pulled for it, so the Comlink layer can subscribe to change events on its handle
+   * Called when a document arrives from the network, as a new document or a message
+   * pulled for it, so the Comlink layer can subscribe to its changes
    */
   onDocumentReceived?: (itemId: ItemId) => void
-  /** Called when the doc store replaces an item's handle, so the Comlink layer can move its listener */
-  onDocHandleReplaced?: (itemId: ItemId, handle: DocHandle<RepoDoc>) => void
+  /** Called with an item's doc whenever it changes or is added, but not when it loads */
+  onDocChanged?: (itemId: ItemId, doc: RepoDoc) => void
   /**
    * Called with every indexed document ID, including the settings document, which the
    * `indexUpdated` event sent to the app leaves out.
@@ -106,10 +100,10 @@ export interface SyncWorkerContextConfig extends SyncSessionConfig {
    */
   localKeys?: LocalKeyWrapper
   /**
-   * How long the Repo waits after a doc changes to save it (Automerge's default otherwise). Tests
-   * lengthen it, so that a doc reaches storage only when something stores it.
+   * The least time between a doc's saves (`LocalDocs`' default otherwise). Tests lengthen it, so
+   * that a doc reaches storage only when something stores it.
    */
-  repoSaveDebounceMs?: number
+  docSaveDelayMs?: number
 }
 
 /** The components `initialize` builds once local storage is open */
@@ -126,7 +120,7 @@ export class SyncWorkerContext {
   public readonly apiClient: SyncApiClient
   public readonly domain: SyncDomain
   /** Online and shutdown state, shared by every component of this session */
-  public readonly session: SyncSessionState
+  public readonly session = new SyncSessionState()
   /** Works out the sync status the app shows */
   public readonly statusManager: SyncStatusManager
   public readonly lifecycle = new ServiceLifecycleManager<{ clearLocalData?: boolean }>('SyncWorkerContext')
@@ -136,9 +130,7 @@ export class SyncWorkerContext {
   private _services: SyncWorkerServices | null = null
   private isStopped = false
   private hasLocalDataAtStart = false
-  /** Whether this tab is visible, which the foreground tracker starts from */
-  private isVisible: boolean
-  /** Documents whose sealed records failed to decrypt this session (see AutomergeDocStore.isLocallyUnreadable) */
+  /** Documents whose sealed records failed to decrypt this session, each reported once */
   private readonly unreadableDocuments = new Set<string>()
   /** The sealed database, whose `meta` store holds the wrapped device storage key */
   private sealedStorage: LocalStorage['storage'] | null = null
@@ -151,8 +143,6 @@ export class SyncWorkerContext {
     const domain = config.domain ?? DEFAULT_SYNC_DOMAIN
     this.domain = { ...domain, codec: withSettingsDocPassthrough(domain.codec, config.accountId) }
     this.apiClient = config.apiClient
-    this.session = new SyncSessionState({ isOnline: config.isOnline })
-    this.isVisible = config.isVisible ?? true
     this.statusManager = new SyncStatusManager(config.clientEventHub, this.session)
   }
 
@@ -164,7 +154,7 @@ export class SyncWorkerContext {
     return this._services
   }
 
-  /** Creates the Repo and every component that takes it, once local storage is open */
+  /** Creates the doc storage and every component that takes it, once local storage is open */
   private createComponents(local: LocalStorage): void {
     this.localStorageState = { mode: local.mode, retired: local.retired }
     this.sealedStorage = local.mode === 'sealed' ? local.storage : null
@@ -195,7 +185,8 @@ export class SyncWorkerContext {
 
     const activeTabLock = new ActiveTabLock(accountId, { onDisplaced: () => this.onDisplaced() })
     const foregroundTracker = new ForegroundTracker({
-      isVisible: this.isVisible,
+      // The page reports a hidden tab once the session is ready
+      isVisible: true,
       onActivity: () => signals.raise.activity(),
     })
     const syncProgress = new SyncProgressTracker({
@@ -206,9 +197,9 @@ export class SyncWorkerContext {
 
     const storage = buildStorageLayer(context, {
       local,
-      repoSaveDebounceMs: config.repoSaveDebounceMs,
+      docSaveDelayMs: config.docSaveDelayMs,
       isLocallyUnreadable: documentId => this.unreadableDocuments.has(documentId),
-      onDocHandleReplaced: config.onDocHandleReplaced,
+      onDocChanged: config.onDocChanged,
       onIndexUpdated: config.onIndexUpdated,
     })
     const inbound = buildInboundLayer(context, {
@@ -346,7 +337,7 @@ export class SyncWorkerContext {
       { name: 'DocStore', onStop: () => docStore.shutdown() },
       { name: 'SnapshotPusher', onStop: () => snapshotPusher.shutdown() },
       // Before anything syncs. A failure stops the start, which the main thread retries: without its
-      // records, a session would push no pending edits, and could upload over a held snapshot.
+      // records, a session would push no pending edits, and wouldn't know which snapshots it has merged.
       { name: 'ItemRecords', onStart: () => this.loadItemRecords(services) },
       {
         name: 'SyncLogPuller',
@@ -436,7 +427,7 @@ export class SyncWorkerContext {
     await this.checkDeviceDataVersion()
     // Stores only read the current layout, so the migration runs first. A failure must stop
     // initialization: starting would create an empty index, and a later migration would then keep it
-    // over the old one. Local storage is opened under the same lock, before the Repo reads from it.
+    // over the old one. Local storage is opened under the same lock, before any doc is read from it.
     const local = await this.withLocalDataLock(async () => {
       await this.legacy.migrateLocalData?.(this.accountId)
       const { upgradeLocalEncryption } = this.legacy
@@ -574,7 +565,7 @@ export class SyncWorkerContext {
    */
   private handleOpenFailure(key: string[], error: unknown): void {
     const [documentId] = key
-    // The Repo's own storage ID record isn't a document
+    // automerge-repo, which builds before `LocalDocs` used, stored an ID of its own, which isn't a document
     if (key.length < 2 || this.unreadableDocuments.has(documentId)) return
     this.unreadableDocuments.add(documentId)
     const itemId = toVaultItemIdFromAutomergeId(documentId as DocumentId)
@@ -597,15 +588,19 @@ export class SyncWorkerContext {
   }
 
   /**
-   * Loads the account's items from the server when a session starts, with a poll that runs a manifest
-   * sync. Throws if a device with no items couldn't fetch the manifest, unless the session has
-   * expired, so that starting up is retried; a device with items carries on with them.
+   * Loads what's new on the server when a session starts, with a poll. If that leaves the device with no
+   * items, or in the migration app, it then runs a manifest sync, even if one ran within the hour. Throws
+   * if a device with no items couldn't fetch the manifest, unless the session has expired, so that
+   * starting up is retried; a device with items carries on with them.
    */
   async bootstrapItems(): Promise<void> {
     const { orchestrator, indexManager } = this.services
-    const result = await orchestrator.syncManifest('due')
-    if (result.fetchedManifest || result.success || orchestrator.isAuthPaused) return
-    if ((await indexManager.listItemIds()).length === 0) {
+    const hasItems = async () => (await indexManager.listItemIds()).length > 0
+    await orchestrator.pollNow()
+    if (await hasItems() && !this.legacy.fetchManifestEverySession) return
+    const result = await orchestrator.syncManifest('now')
+    if (result || orchestrator.isAuthPaused) return
+    if (!await hasItems()) {
       throw new Error('Could not load the account\'s items from the server')
     }
   }
@@ -616,7 +611,7 @@ export class SyncWorkerContext {
    */
   async fullResync(): Promise<boolean> {
     const result = await this.services.orchestrator.syncManifest('force')
-    return result.success
+    return result?.success ?? false
   }
 
   /** What this session is waiting on, for a migration app to report when it stalls */
@@ -632,7 +627,6 @@ export class SyncWorkerContext {
    * visible or got focus), so the session polls now if its last poll is stale.
    */
   setVisibility(visible: boolean, returned = false): void {
-    this.isVisible = visible
     if (!this._services) return
     this._services.foregroundTracker.setVisible(visible)
     if (returned) {

@@ -3,6 +3,7 @@ import type { ItemId } from '@vault/shared'
 import { spyOnExports } from '../../test/moduleMocks'
 import type { Keyring } from '../keys/Keyring'
 import { getVaultStorageNames } from '../shared/storageNames'
+import { SYNC_TIMEOUTS } from '../shared/syncConfig'
 import type { VaultDoc } from '../shared/types'
 import { FakeVaultServer } from './__test__/FakeVaultServer'
 import { createAccountKeys, Device, installLocalStorage } from './__test__/syncLogHarness'
@@ -10,7 +11,6 @@ import { createSyncApiClient } from './__test__/vaultServers'
 import * as syncApiClientModule from './SyncApiClient'
 import { SyncOrchestrator } from './SyncOrchestrator'
 import { SyncWorker } from './sync.worker'
-import { toDocumentIdFromItemId } from './utils/automerge'
 
 /**
  * What happens to an item while its doc is loading from storage, as every doc is when a session starts
@@ -92,7 +92,6 @@ describe('docs that are still loading', () => {
     await a.flushDocs([id])
     await a.restart()
     const { docStore, repoManager } = a.services
-    await repoManager.repo.removeFromCache(toDocumentIdFromItemId(id))
     const release = holdLoads(a)
 
     const lookup = docStore.findHandle(id)
@@ -122,6 +121,46 @@ describe('docs that are still loading', () => {
     expect(rootChanges(doc)).toBe(1)
     await a.edit(id, { title: 'after a restart' })
     expect(await a.read(id)).toMatchObject({ title: 'after a restart' })
+  })
+
+  it('gives up at once on a doc that is missing or can not be read, having looked once', async () => {
+    const a = await startDevice('device-a')
+    const id = await a.create('item-1', { title: 'first' })
+    await a.sync()
+    await a.restart({ unreadable: [id] })
+    const { docStore, repoManager } = a.services
+    const restore = vi.spyOn(a.services.itemRecoveryService, 'restoreMissing').mockResolvedValue(undefined)
+    const find = vi.spyOn(repoManager.docs, 'find')
+
+    // Waiting out the lookup timeout would take longer than this test may
+    expect(await docStore.findHandle(id, { knownToExist: true })).toBeUndefined()
+    expect(find).toHaveBeenCalledTimes(1)
+    expect(restore).not.toHaveBeenCalled()
+
+    expect(await docStore.findHandle('missing' as ItemId, { knownToExist: true })).toBeUndefined()
+    expect(find).toHaveBeenCalledTimes(2)
+    expect(restore).toHaveBeenCalledExactlyOnceWith('missing')
+  })
+
+  it('stops waiting for storage that never answers, and finds the doc if it loads later', async () => {
+    const a = await startDevice('device-a')
+    const id = await a.create('item-1', { title: 'first' })
+    await a.flushDocs([id])
+    await a.restart()
+    const { docStore, repoManager } = a.services
+    const release = holdLoads(a)
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      const edit = docStore.changeDocument(id, draft => { draft.title = 'too soon' }, { createIfMissing: true })
+      await vi.waitFor(() => expect(repoManager.storage.loadRange).toHaveBeenCalled())
+      await vi.advanceTimersByTimeAsync(SYNC_TIMEOUTS.docStoreLookup)
+      expect(await edit).toBe(false)
+    } finally {
+      vi.useRealTimers()
+    }
+
+    release()
+    expect(await a.read(id)).toMatchObject({ title: 'first' })
   })
 
   it('keeps a copy that is still loading when the user replaces it from the server', async () => {

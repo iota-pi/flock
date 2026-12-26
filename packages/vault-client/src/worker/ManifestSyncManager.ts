@@ -19,14 +19,11 @@ import { createLogger } from '../utils/logger'
 
 const log = createLogger('ManifestSyncManager')
 
-const MANIFEST_SYNC_MIN_GAP_MS = SYNC_TIMEOUTS.manifestSyncMinGap
 const MANIFEST_SYNC_INTERVAL_MS = SYNC_TIMEOUTS.manifestSyncInterval
 const PULLED_CHANGES_GRACE_MS = SYNC_TIMEOUTS.pulledChangesGrace
 
 /** The parts of a manifest sync that `LegacyHooks` turns on, each absent without its hook */
 export interface LegacySyncSteps {
-  /** Fetches the manifest on every sync, rather than at most every `manifestSyncMinGap` on a device that has items */
-  fetchManifestEverySync?: boolean
   /** Moves settings that predate the settings document into it (see AccountSettings). Level 1. */
   migrateSettings?: () => Promise<void>
   level4?: Pick<Level4Migration, 'queueHeadlessSnapshots' | 'reapplyLostDeletes'>
@@ -68,29 +65,21 @@ export interface ManifestSyncManagerDeps {
   onStrandedEditFound: (itemId: ItemId) => Promise<void>
   /** What only the migration app's syncs do, none of it in the main app */
   legacy?: LegacySyncSteps
-  /**
-   * Called, without waiting for it, after a sync in which every item hydrated, or one skipped because
-   * such a sync ran recently
-   */
+  /** Called, without waiting for it, after a sync in which every item hydrated */
   onSyncedWithoutFailures?: () => void
 }
 
-export type SyncResult = { added: ItemId[], success: boolean }
-
 /**
- * How strongly a manifest sync is wanted, weakest first. `due` is skipped within `manifestSyncMinGap`
- * of the last clean sync (unless the device has no items), `now` ignores that gap, and `force` also
- * fetches quarantined items and every item the server has a newer copy of.
+ * How much a manifest sync fetches. Both fetch the manifest, and `force` also fetches quarantined
+ * items and every item the server has a newer copy of.
  */
-export type ManifestMode = 'due' | 'now' | 'force'
+export type ManifestMode = 'now' | 'force'
 
-/** What a manifest sync came to, and whether it fetched the manifest (a skipped one didn't) */
-export type ManifestPhaseResult = SyncResult & { fetchedManifest: boolean }
-
-const MODE_STRENGTH: Record<ManifestMode, number> = { due: 0, now: 1, force: 2 }
+/** What a manifest sync that fetched the manifest came to: `success` if it merged every item */
+export type ManifestPhaseResult = { success: boolean }
 
 function strongerMode(a: ManifestMode | undefined, b: ManifestMode): ManifestMode {
-  return a !== undefined && MODE_STRENGTH[a] >= MODE_STRENGTH[b] ? a : b
+  return a === 'force' ? a : b
 }
 
 /**
@@ -129,10 +118,9 @@ export class ManifestSyncManager {
   }
 
   /**
-   * When `runDue` next has work, for scheduling polls: now while a sync is requested,
-   * otherwise `manifestSyncMinGap` after the last clean sync or `manifestSyncInterval` after the last
-   * one that fetched the manifest, whichever is later. Undefined once the session is shutting down,
-   * and before the last clean sync's time has been read.
+   * When `runDue` next has work, for scheduling polls: now while a sync is requested, otherwise
+   * `manifestSyncInterval` after the last clean sync, or after the last this session if that's later.
+   * Undefined once the session is shutting down, and before the last clean sync's time has been read.
    */
   getDueAt(now = Date.now()): number | undefined {
     if (!this.isAlive()) return undefined
@@ -142,33 +130,23 @@ export class ManifestSyncManager {
 
   private getPeriodicDueAt(now: number): number | undefined {
     if (this.lastCleanAt === undefined) return undefined
-    return Math.max(
-      ignoreFutureTime(this.lastCleanAt, now) + MANIFEST_SYNC_MIN_GAP_MS,
-      ignoreFutureTime(this.lastAttemptAt, now) + MANIFEST_SYNC_INTERVAL_MS,
-    )
-  }
-
-  /** The time of the last clean sync, which is read from storage once per session */
-  private async loadLastCleanAt(): Promise<number> {
-    this.lastCleanAt ??= await this.deps.indexManager.getLastManifestSyncTime()
-    return this.lastCleanAt
+    const lastSyncAt = Math.max(ignoreFutureTime(this.lastCleanAt, now), ignoreFutureTime(this.lastAttemptAt, now))
+    return lastSyncAt + MANIFEST_SYNC_INTERVAL_MS
   }
 
   /** Runs a sync if one is requested or the periodic one is due, and returns null if not. Throws as `sync` does. */
   async runDue(signal: AbortSignal): Promise<ManifestPhaseResult | null> {
     checkAlive(signal, this.isAlive)
-    await this.loadLastCleanAt()
+    this.lastCleanAt ??= await this.deps.indexManager.getLastManifestSyncTime()
     const now = Date.now()
     const dueAt = this.getDueAt(now)
     if (dueAt !== undefined && now < dueAt) return null
-    return this.sync('due', signal)
+    return this.sync('now', signal)
   }
 
   /**
    * Runs a sync at `mode`, or at the requested one if that's stronger. It takes the request as it
-   * starts, so one made while it runs waits for the next sync, and puts it back if it throws. A `now`
-   * or `force` sync always fetches the manifest or throws. A `due` one may skip itself, which still
-   * uses up a `due` request, or that would keep the poll due.
+   * starts, so one made while it runs waits for the next sync, and puts it back if it throws.
    *
    * A manifest that can't be fetched throws, which fails the poll (rule 4). An abort or a shutdown
    * throws too, so the poll stops there. Items that fail to hydrate don't throw: they are left for the
@@ -186,11 +164,6 @@ export class ManifestSyncManager {
       if (requested !== undefined) this.request(requested)
       throw error
     }
-  }
-
-  private shouldSkipSync(mode: ManifestMode, hasKnownItems: boolean, timeSinceLastSync: number): boolean {
-    if (this.deps.legacy?.fetchManifestEverySync) return false
-    return mode === 'due' && hasKnownItems && timeSinceLastSync < MANIFEST_SYNC_MIN_GAP_MS
   }
 
   /** Throws if the manifest can't be fetched, so the poll fails and backs off (rule 4) */
@@ -221,23 +194,6 @@ export class ManifestSyncManager {
     return { tombstoneItemIds, quarantinedMap, baseVersions }
   }
 
-  private async checkGating(
-    mode: ManifestMode,
-    signal: AbortSignal,
-  ): Promise<{ skip: boolean; hasKnownItems: boolean; knownItemIds: ItemId[] }> {
-    checkAlive(signal, this.isAlive)
-    const knownItemIds = await this.deps.indexManager.listItemIds()
-    const lastCleanAt = await this.loadLastCleanAt()
-    const now = Date.now()
-    const lastManifestSyncTime = ignoreFutureTime(lastCleanAt, now)
-
-    const hasKnownItems = knownItemIds.length > 0
-    const timeSinceLastSync = lastManifestSyncTime > 0 ? now - lastManifestSyncTime : Infinity
-    const skip = this.shouldSkipSync(mode, hasKnownItems, timeSinceLastSync)
-
-    return { skip, hasKnownItems, knownItemIds }
-  }
-
   /**
    * Makes every dirty item due, for the poll's snapshot phase to upload once the server's snapshots
    * have merged. Not past a quota deferral, or every manifest sync of an account at its quota would
@@ -263,12 +219,7 @@ export class ManifestSyncManager {
 
   private async executeSync(mode: ManifestMode, signal: AbortSignal): Promise<ManifestPhaseResult> {
     const force = mode === 'force'
-    const gating = await this.checkGating(mode, signal)
-    if (gating.skip) {
-      // Only a sync without failures records the time that lets later syncs be skipped
-      this.deps.onSyncedWithoutFailures?.()
-      return { added: [], success: true, fetchedManifest: false }
-    }
+    const knownItemIds = await this.deps.indexManager.listItemIds()
 
     const manifest = await this.fetchRemoteManifest(signal)
     checkAlive(signal, this.isAlive)
@@ -276,10 +227,10 @@ export class ManifestSyncManager {
     const localState = await this.collectLocalSyncState(signal)
     checkAlive(signal, this.isAlive)
 
-    this.deps.legacy?.level4?.queueHeadlessSnapshots({ manifest, knownItemIds: gating.knownItemIds, ...localState })
+    this.deps.legacy?.level4?.queueHeadlessSnapshots({ manifest, knownItemIds, ...localState })
 
     if (!force) {
-      await this.skipSnapshotsCoveredLocally(manifest, gating.knownItemIds, localState, signal)
+      await this.skipSnapshotsCoveredLocally(manifest, knownItemIds, localState, signal)
       checkAlive(signal, this.isAlive)
     }
 
@@ -287,7 +238,7 @@ export class ManifestSyncManager {
     const deltas = calculateSyncDeltas({
       manifest,
       force,
-      knownItemIds: gating.knownItemIds,
+      knownItemIds,
       tombstoneItemIds: localState.tombstoneItemIds,
       quarantinedMap: localState.quarantinedMap,
       baseVersions: localState.baseVersions,
@@ -297,7 +248,6 @@ export class ManifestSyncManager {
     let hasFailures = !await this.pushLocalUpdates(deltas)
     checkAlive(signal, this.isAlive)
 
-    let added: ItemId[] = []
     let unmerged: ItemId[] = []
 
     // Step 3: Fetch and hydrate remote items
@@ -310,7 +260,6 @@ export class ManifestSyncManager {
         },
         signal,
       )
-      added = hydrationResult.added
       unmerged = hydrationResult.unmerged
       hasFailures ||= hydrationResult.hasFailures
     }
@@ -339,7 +288,7 @@ export class ManifestSyncManager {
       this.deps.onSyncedWithoutFailures?.()
     }
 
-    return { added, success: !hasFailures, fetchedManifest: true }
+    return { success: !hasFailures }
   }
 
   /** Runs after the merge, which moves server heads, and after held items are known */

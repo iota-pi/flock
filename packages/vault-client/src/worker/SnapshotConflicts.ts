@@ -34,21 +34,15 @@ export interface SnapshotConflictsDeps {
  * Otherwise the item is held until `ItemReconciler` has fetched and merged that snapshot.
  */
 export class SnapshotConflicts {
-  /**
-   * This session's live uploads. `refused` counts those the server refused, each either `settledByHeads`
-   * or waiting for a fetch (`neededFetch`), apart from any that replace what the user gave up on.
-   */
-  private readonly counts = { sent: 0, refused: 0, settledByHeads: 0, neededFetch: 0 }
-
   constructor(private readonly deps: SnapshotConflictsDeps) {}
 
   /**
-   * Settles the conflicts in the response to a request that sent `sent` live snapshots. Returns the items
-   * that may go up again now. Throws only if aborted, and the server then refuses the rest again.
+   * Settles the conflicts in the response to an upload. Returns the items that may go up again now.
+   * Throws only if aborted, and the server then refuses the rest again.
    */
-  async settle(conflicts: SnapshotConflict[], sent: number, signal: AbortSignal): Promise<ItemId[]> {
-    if (sent === 0) return []
-    const covered = conflicts.length > 0 ? await this.recordCovered(conflicts, signal) : new Set<ItemId>()
+  async settle(conflicts: SnapshotConflict[], signal: AbortSignal): Promise<ItemId[]> {
+    if (conflicts.length === 0) return []
+    const covered = await this.recordCovered(conflicts, signal)
     const replaced: ItemId[] = []
     for (const { itemId, version } of conflicts) {
       if (covered.has(itemId)) continue
@@ -58,13 +52,6 @@ export class SnapshotConflicts {
         replaced.push(itemId)
       }
     }
-
-    this.counts.sent += sent
-    this.counts.refused += conflicts.length
-    this.counts.settledByHeads += covered.size
-    this.counts.neededFetch += conflicts.length - covered.size - replaced.length
-    // Counts only, for judging how common conflicts are
-    log.info('Snapshot uploads this session', { ...this.counts })
     return [...covered, ...replaced]
   }
 
