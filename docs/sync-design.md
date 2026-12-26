@@ -393,6 +393,7 @@ Items that can't be synced are quarantined in `manualRecoveryStore` and shown to
 [local-encryption.md](local-encryption.md) covers which stores are sealed, and how. All names come from `VaultStorageNames`; renaming one orphans its data.
 
 - **Automerge docs:** `VaultIndexedDBStorageAdapter`.
+- **The docs and the sync log database each hold one `IndexedDBConnection`**, which applies the rules below. A transaction resolves only once it commits, and one the browser aborted rejects with a plain error, since an `AbortError` would look like a cancelled poll. `close` waits for the transactions in progress.
 - **A `versionchange` event closes these databases for good.** Another tab is deleting the account's data, or its newer build is upgrading the database. The session's later requests reject.
   - **Never reopen instead.** After a deletion that recreates an empty database, and the sealed one would lack its device storage key, so records saved to it would make the next start report the local data as unreadable. After an upgrade an older build can't open it anyway.
   - **The session is stopping as it is:** the other tab took over the active-tab lock, or announced the removal (`announceVaultRemoved`). Until it stops, its edits stay in memory with their marks, so they're still pushed while it's online, and a poll that has to store something fails or keeps the mark.

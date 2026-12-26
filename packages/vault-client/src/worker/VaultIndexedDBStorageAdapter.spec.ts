@@ -1,546 +1,284 @@
-import { VaultIndexedDBStorageAdapter } from './VaultIndexedDBStorageAdapter'
+import {
+  IDBDatabase as FakeIDBDatabase,
+  IDBFactory,
+  IDBKeyRange as FakeIDBKeyRange,
+  IDBObjectStore as FakeIDBObjectStore,
+} from 'fake-indexeddb'
+import type { StorageKey } from './LocalDocs'
+import { deleteDatabase } from '../utils/deleteDatabase'
+import * as storageManager from '../utils/storageManager'
+import { failingRequest, listDatabaseNames, watchCommits } from './__test__/closedDatabase'
+import { readChunk } from './__test__/docStorageHarness'
+import { VaultIndexedDBStorageAdapter, type RecordCodec } from './VaultIndexedDBStorageAdapter'
 
-type Callback = (_: any) => void
+const delay = (ms = 5) => new Promise(resolve => setTimeout(resolve, ms))
 
-const POLL = { interval: 1 }
+/** Reverses the bytes and awaits a timer on both sides, as a cipher would await WebCrypto */
+function createSlowCodec(): RecordCodec {
+  return {
+    encode: async (key, bytes) => {
+      await delay()
+      return { key, sealed: Uint8Array.from(bytes).reverse() }
+    },
+    decode: async (_key, record) => {
+      await delay()
+      const sealed = (record as { sealed?: Uint8Array }).sealed
+      if (!sealed) throw new Error('unreadable record')
+      return Uint8Array.from(sealed).reverse()
+    },
+  }
+}
 
-/** Lets every pending promise callback run, for checking that something has not happened */
-const flushPromises = () => new Promise(resolve => setTimeout(resolve, 0))
-
-/** Waits for the adapter to attach an IndexedDB event handler, so the test can fire it */
-const untilHandler = (target: Record<string, unknown>, name: string) =>
-  vi.waitFor(() => expect(target[name]).toBeTypeOf('function'), POLL)
+function listStores(name: string): Promise<string[]> {
+  return new Promise((resolve, reject) => {
+    const request = indexedDB.open(name)
+    request.onsuccess = () => {
+      const stores = Array.from(request.result.objectStoreNames)
+      const { version } = request.result
+      request.result.close()
+      resolve([`v${version}`, ...stores])
+    }
+    request.onerror = () => reject(request.error)
+  })
+}
 
 describe('VaultIndexedDBStorageAdapter', () => {
   const originalIndexedDB = globalThis.indexedDB
-  let mockOpenRequest: any
-  let mockDb: any
-  let mockTransaction: any
-  let mockStore: any
+  const originalKeyRange = globalThis.IDBKeyRange
+  const adapters: VaultIndexedDBStorageAdapter[] = []
+
+  const create = (...args: ConstructorParameters<typeof VaultIndexedDBStorageAdapter>) => {
+    const adapter = new VaultIndexedDBStorageAdapter(...args)
+    adapters.push(adapter)
+    return adapter
+  }
 
   beforeEach(() => {
-    mockStore = {
-      put: vi.fn(),
-      delete: vi.fn(),
-      openCursor: vi.fn(),
-      openKeyCursor: vi.fn(),
-    }
-
-    mockTransaction = {
-      objectStore: vi.fn().mockReturnValue(mockStore),
-      onerror: null,
-      onabort: null,
-      oncomplete: null,
-      error: null,
-    }
-
-    const listeners: Record<string, Callback[]> = {}
-    mockDb = {
-      transaction: vi.fn().mockReturnValue(mockTransaction),
-      createObjectStore: vi.fn(),
-      addEventListener: vi.fn((event: string, cb: Callback) => {
-        listeners[event] = listeners[event] || []
-        listeners[event].push(cb)
-      }),
-      removeEventListener: vi.fn((event: string, cb: Callback) => {
-        if (listeners[event]) {
-          listeners[event] = listeners[event].filter(fn => fn !== cb)
-        }
-      }),
-      close: vi.fn(),
-      _emit: (event: string, arg?: any) => {
-        if (listeners[event]) {
-          for (const fn of [...listeners[event]]) {
-            fn(arg)
-          }
-        }
-      },
-    }
-
-    mockOpenRequest = {
-      onsuccess: null,
-      onerror: null,
-      onupgradeneeded: null,
-      result: mockDb,
-      error: null,
-    }
-
-    globalThis.indexedDB = {
-      open: vi.fn().mockImplementation(() => {
-        queueMicrotask(() => {
-          if (mockOpenRequest.onsuccess) {
-            mockOpenRequest.onsuccess({ target: mockOpenRequest })
-          }
-        })
-        return mockOpenRequest
-      }),
-    } as any
+    globalThis.indexedDB = new IDBFactory()
+    globalThis.IDBKeyRange = FakeIDBKeyRange as typeof IDBKeyRange
   })
 
-  afterEach(() => {
+  afterEach(async () => {
+    await Promise.all(adapters.splice(0).map(adapter => adapter.close()))
     globalThis.indexedDB = originalIndexedDB
+    globalThis.IDBKeyRange = originalKeyRange
   })
 
-  const untilConnected = () => vi.waitFor(() => {
-    expect(mockDb.addEventListener).toHaveBeenCalledWith('versionchange', expect.any(Function))
-  }, POLL)
+  it('stores plaintext records as { key, binary } by default', async () => {
+    const adapter = create('plain-db')
+    await adapter.save(['doc', 'snapshot', 'a'], new Uint8Array([1, 2, 3]))
+    expect(await readChunk(adapter, ['doc', 'snapshot', 'a'])).toEqual(new Uint8Array([1, 2, 3]))
+    await adapter.close()
 
-  describe('read-write transaction failures', () => {
-    it('rejects when transaction.onerror fires', async () => {
-      const adapter = new VaultIndexedDBStorageAdapter('test-db', { storeName: 'documents' })
-
-      const savePromise = adapter.save(['doc-1'], new Uint8Array([1]))
-      await untilHandler(mockTransaction, 'onerror')
-
-      const testError = new Error('Transaction failed')
-      mockTransaction.error = testError
-      mockTransaction.onerror()
-
-      await expect(savePromise).rejects.toThrow('Transaction failed')
+    const raw = await new Promise<unknown>((resolve, reject) => {
+      const request = indexedDB.open('plain-db')
+      request.onsuccess = () => {
+        const get = request.result.transaction('documents').objectStore('documents').get(['doc', 'snapshot', 'a'])
+        get.onsuccess = () => {
+          request.result.close()
+          resolve(get.result)
+        }
+        get.onerror = () => reject(get.error)
+      }
     })
-
-    it('rejects when transaction.onabort fires', async () => {
-      const adapter = new VaultIndexedDBStorageAdapter('test-db', { storeName: 'documents' })
-
-      const savePromise = adapter.save(['doc-1'], new Uint8Array([1]))
-      await untilHandler(mockTransaction, 'onabort')
-
-      mockTransaction.error = null
-      mockTransaction.onabort()
-
-      await expect(savePromise).rejects.toThrow('Transaction aborted')
-    })
+    expect(raw).toEqual({ key: ['doc', 'snapshot', 'a'], binary: new Uint8Array([1, 2, 3]) })
   })
 
-  describe('save() and remove()', () => {
-    it('save() waits for transaction.oncomplete', async () => {
-      const adapter = new VaultIndexedDBStorageAdapter('test-db', { storeName: 'documents' })
-      let resolved = false
-      const savePromise = adapter.save(['doc-1'], new Uint8Array([1, 2, 3])).then(() => {
-        resolved = true
-      })
+  it('round trips through a codec in loadRange and has', async () => {
+    const decode = vi.fn(createSlowCodec().decode)
+    const adapter = create('sealed-db', { version: 1, extraStores: ['meta'], codec: { ...createSlowCodec(), decode } })
 
-      await untilHandler(mockTransaction, 'oncomplete')
-      expect(mockStore.put).toHaveBeenCalledWith(
-        { key: ['doc-1'], binary: new Uint8Array([1, 2, 3]) },
-        ['doc-1']
-      )
-      expect(resolved).toBe(false)
+    await adapter.save(['doc', 'incremental', '1'], new Uint8Array([1, 2]))
+    await adapter.save(['doc', 'incremental', '2'], new Uint8Array([3, 4]))
+    await adapter.save(['other', 'snapshot', '1'], new Uint8Array([9]))
 
-      mockTransaction.oncomplete()
-      await savePromise
-      expect(resolved).toBe(true)
-    })
+    expect(await readChunk(adapter, ['doc', 'incremental', '1'])).toEqual(new Uint8Array([1, 2]))
+    expect(await readChunk(adapter, ['missing'])).toBeUndefined()
+    expect(await adapter.loadRange(['doc'])).toEqual([
+      { key: ['doc', 'incremental', '1'], data: new Uint8Array([1, 2]) },
+      { key: ['doc', 'incremental', '2'], data: new Uint8Array([3, 4]) },
+    ])
 
-    it('remove() waits for transaction.oncomplete', async () => {
-      const adapter = new VaultIndexedDBStorageAdapter('test-db', { storeName: 'documents' })
-      let resolved = false
-      const removePromise = adapter.remove(['doc-1']).then(() => {
-        resolved = true
-      })
-
-      await untilHandler(mockTransaction, 'oncomplete')
-      expect(mockStore.delete).toHaveBeenCalledWith(['doc-1'])
-      expect(resolved).toBe(false)
-
-      mockTransaction.oncomplete()
-      await removePromise
-      expect(resolved).toBe(true)
-    })
+    decode.mockClear()
+    expect(await adapter.has(['doc'])).toBe(true)
+    expect(await adapter.has(['nothing'])).toBe(false)
+    expect(decode).not.toHaveBeenCalled()
   })
 
-  describe('removeRange()', () => {
+  it('raises no TransactionInactiveError when the codec awaits timers', async () => {
+    const adapter = create('slow-db', { version: 1, extraStores: ['meta'], codec: createSlowCodec() })
+    const keys: StorageKey[] = Array.from({ length: 5 }, (_, i) => ['doc', 'incremental', `${i}`])
+
+    await Promise.all(keys.map((key, i) => adapter.save(key, new Uint8Array([i]))))
+    await expect(Promise.all(keys.map(key => readChunk(adapter, key)))).resolves.toHaveLength(5)
+    await expect(adapter.loadRange(['doc'])).resolves.toHaveLength(5)
+    await expect(adapter.loadPage(undefined, 2)).resolves.toHaveLength(2)
+  })
+
+  it('throws from loadRange when a record fails to decode, and reports it', async () => {
+    const onOpenFailure = vi.fn()
+    const writer = create('corrupt-db', { version: 1, extraStores: ['meta'] })
+    await writer.save(['doc', 'snapshot', 'bad'], new Uint8Array([1]))
+    await writer.close()
+
+    const adapter = create('corrupt-db', { version: 1, extraStores: ['meta'], codec: createSlowCodec(), onOpenFailure })
+    await expect(adapter.loadRange(['doc'])).rejects.toThrow('unreadable record')
+    expect(onOpenFailure).toHaveBeenCalledTimes(1)
+    expect(onOpenFailure).toHaveBeenCalledWith(['doc', 'snapshot', 'bad'], expect.any(Error))
+  })
+
+  describe('when the disk is full', () => {
+    const KEY = ['doc', 'snapshot', 'a']
+    const reporter = vi.fn()
+    let unregister: () => void
+
     beforeEach(() => {
-      if (typeof globalThis.IDBKeyRange === 'undefined') {
-        globalThis.IDBKeyRange = {
-          bound: vi.fn((lower, upper) => ({ lower, upper })),
-        } as any
-      }
+      storageManager.resetQuotaExceededStatus()
+      reporter.mockClear()
+      unregister = storageManager.registerQuotaReporter(reporter)
     })
 
-    it('waits for transaction.oncomplete', async () => {
-      const adapter = new VaultIndexedDBStorageAdapter('test-db', { storeName: 'documents' })
-      let resolved = false
-      const removeRangePromise = adapter.removeRange(['doc-prefix']).then(() => {
-        resolved = true
+    afterEach(() => {
+      unregister()
+      vi.restoreAllMocks()
+    })
+
+    it.each<[string, (adapter: VaultIndexedDBStorageAdapter) => Promise<unknown>]>([
+      ['save', adapter => adapter.save(KEY, new Uint8Array([1]))],
+      ['remove', adapter => adapter.remove(KEY)],
+      ['loadRange', adapter => adapter.loadRange(['doc'])],
+      ['removeRange', adapter => adapter.removeRange(['doc'])],
+      ['has', adapter => adapter.has(['doc'])],
+    ])('reports it once from %s, and rejects', async (_, operate) => {
+      const adapter = create('full-db')
+      await adapter.save(KEY, new Uint8Array([1]))
+      const run = vi.spyOn(storageManager, 'runStorageOperation')
+      vi.spyOn(FakeIDBDatabase.prototype, 'transaction').mockImplementation(() => {
+        throw new DOMException('The disk is full', 'QuotaExceededError')
       })
 
-      await untilHandler(mockTransaction, 'oncomplete')
-      expect(mockStore.delete).toHaveBeenCalled()
-      expect(resolved).toBe(false)
+      await expect(operate(adapter)).rejects.toThrow('The disk is full')
 
-      mockTransaction.oncomplete()
-      await removeRangePromise
-      expect(resolved).toBe(true)
+      expect(reporter).toHaveBeenCalledTimes(1)
+      expect(run).toHaveBeenCalledTimes(1)
     })
   })
 
-  describe('loadRange()', () => {
-    beforeEach(() => {
-      if (typeof globalThis.IDBKeyRange === 'undefined') {
-        globalThis.IDBKeyRange = {
-          bound: vi.fn((lower, upper) => ({ lower, upper })),
-        } as any
-      }
-    })
-
-    it('loads range of chunks using cursor', async () => {
-      const mockRequest: any = {
-        onsuccess: null,
-        onerror: null,
-      }
-      const mockCursor = {
-        value: { binary: new Uint8Array([4, 5, 6]) },
-        key: ['doc-prefix', '1'],
-        continue: vi.fn().mockImplementation(() => {
-          mockRequest.result = null
-          mockRequest.onsuccess()
-        }),
-      }
-      mockRequest.result = mockCursor
-      mockStore.openCursor.mockReturnValue(mockRequest)
-
-      const adapter = new VaultIndexedDBStorageAdapter('test-db', { storeName: 'documents' })
-      const rangePromise = adapter.loadRange(['doc-prefix'])
-      await untilHandler(mockRequest, 'onsuccess')
-
-      mockRequest.onsuccess()
-      const chunks = await rangePromise
-      expect(chunks).toEqual([
-        { key: ['doc-prefix', '1'], data: new Uint8Array([4, 5, 6]) },
-      ])
-      expect(mockCursor.continue).toHaveBeenCalled()
-    })
-
-    it('rejects when cursor request encounters an error', async () => {
-      const mockRequest: any = {
-        onsuccess: null,
-        onerror: null,
-        error: new Error('Cursor failed'),
-      }
-      mockStore.openCursor.mockReturnValue(mockRequest)
-
-      const adapter = new VaultIndexedDBStorageAdapter('test-db', { storeName: 'documents' })
-      const rangePromise = adapter.loadRange(['doc-prefix'])
-      await untilHandler(mockRequest, 'onerror')
-
-      mockRequest.onerror()
-      await expect(rangePromise).rejects.toThrow('Cursor failed')
-    })
+  it('creates the document and meta stores at the given version', async () => {
+    const adapter = create('versioned-db', { version: 1, extraStores: ['meta'] })
+    await adapter.save(['a'], new Uint8Array([1]))
+    await adapter.close()
+    expect(await listStores('versioned-db')).toEqual(['v1', 'documents', 'meta'])
   })
 
-  describe('has()', () => {
-    beforeEach(() => {
-      if (typeof globalThis.IDBKeyRange === 'undefined') {
-        globalThis.IDBKeyRange = {
-          bound: vi.fn((lower, upper) => ({ lower, upper })),
-        } as any
-      }
-    })
+  it('stores meta values, and addMeta rejects a key that exists', async () => {
+    const adapter = create('meta-db', { version: 1, extraStores: ['meta'] })
+    expect(await adapter.getMeta('upgradedAt')).toBeUndefined()
 
-    it('returns true when openKeyCursor finds a matching record without calling continue', async () => {
-      const mockRequest: any = {
-        onsuccess: null,
-        onerror: null,
-      }
-      const mockCursor = {
-        key: ['doc-prefix', 'snapshot', 'hash'],
-        continue: vi.fn(),
-      }
-      mockRequest.result = mockCursor
-      mockStore.openKeyCursor.mockReturnValue(mockRequest)
+    await adapter.addMeta('dsk', { kver: '2' })
+    await expect(adapter.addMeta('dsk', { kver: '3' })).rejects.toMatchObject({ name: 'ConstraintError' })
+    expect(await adapter.getMeta('dsk')).toEqual({ kver: '2' })
 
-      const adapter = new VaultIndexedDBStorageAdapter('test-db', { storeName: 'documents' })
-      const hasPromise = adapter.has(['doc-prefix'])
-      await untilHandler(mockRequest, 'onsuccess')
-
-      mockRequest.onsuccess()
-      const result = await hasPromise
-      expect(result).toBe(true)
-      expect(mockStore.openKeyCursor).toHaveBeenCalled()
-      expect(mockCursor.continue).not.toHaveBeenCalled()
-    })
-
-    it('returns false when openKeyCursor finds no matching records (null cursor)', async () => {
-      const mockRequest: any = {
-        onsuccess: null,
-        onerror: null,
-        result: null,
-      }
-      mockStore.openKeyCursor.mockReturnValue(mockRequest)
-
-      const adapter = new VaultIndexedDBStorageAdapter('test-db', { storeName: 'documents' })
-      const hasPromise = adapter.has(['non-existent-doc'])
-      await untilHandler(mockRequest, 'onsuccess')
-
-      mockRequest.onsuccess()
-      const result = await hasPromise
-      expect(result).toBe(false)
-      expect(mockStore.openKeyCursor).toHaveBeenCalled()
-    })
-
-    it('falls back to openCursor when openKeyCursor is not defined on store', async () => {
-      delete mockStore.openKeyCursor
-      const mockRequest: any = {
-        onsuccess: null,
-        onerror: null,
-      }
-      const mockCursor = {
-        key: ['doc-prefix', '1'],
-        continue: vi.fn(),
-      }
-      mockRequest.result = mockCursor
-      mockStore.openCursor.mockReturnValue(mockRequest)
-
-      const adapter = new VaultIndexedDBStorageAdapter('test-db', { storeName: 'documents' })
-      const hasPromise = adapter.has(['doc-prefix'])
-      await untilHandler(mockRequest, 'onsuccess')
-
-      mockRequest.onsuccess()
-      const result = await hasPromise
-      expect(result).toBe(true)
-      expect(mockStore.openCursor).toHaveBeenCalled()
-      expect(mockCursor.continue).not.toHaveBeenCalled()
-    })
-
-    it('handles empty keyPrefix by querying without range', async () => {
-      const mockRequest: any = {
-        onsuccess: null,
-        onerror: null,
-        result: { key: ['first-key'] },
-      }
-      mockStore.openKeyCursor.mockReturnValue(mockRequest)
-
-      const adapter = new VaultIndexedDBStorageAdapter('test-db', { storeName: 'documents' })
-      const hasPromise = adapter.has([])
-      await untilHandler(mockRequest, 'onsuccess')
-
-      mockRequest.onsuccess()
-      const result = await hasPromise
-      expect(result).toBe(true)
-      expect(mockStore.openKeyCursor).toHaveBeenCalledWith(undefined)
-    })
-
-    it('rejects when cursor request encounters an error', async () => {
-      const mockRequest: any = {
-        onsuccess: null,
-        onerror: null,
-        error: new Error('KeyCursor failed'),
-      }
-      mockStore.openKeyCursor.mockReturnValue(mockRequest)
-
-      const adapter = new VaultIndexedDBStorageAdapter('test-db', { storeName: 'documents' })
-      const hasPromise = adapter.has(['doc-prefix'])
-      await untilHandler(mockRequest, 'onerror')
-
-      mockRequest.onerror()
-      await expect(hasPromise).rejects.toThrow('KeyCursor failed')
-    })
+    await adapter.putMeta('dsk', { kver: '3' })
+    expect(await adapter.getMeta('dsk')).toEqual({ kver: '3' })
   })
 
-  describe('close()', () => {
-    it('awaits in-flight transactions before closing db', async () => {
-      const adapter = new VaultIndexedDBStorageAdapter('test-db', { storeName: 'documents' })
-      let saveFinished = false
-      const savePromise = adapter.save(['doc-1'], new Uint8Array([1])).then(() => {
-        saveFinished = true
-      })
+  it('doesn\'t block another tab deleting the database, or recreate it afterwards', async () => {
+    const adapter = create('deleted-db')
+    await adapter.save(['doc', 'snapshot'], new Uint8Array([1]))
+    const loading = readChunk(adapter, ['doc', 'snapshot'])
 
-      await untilHandler(mockTransaction, 'oncomplete')
-      expect(mockDb.transaction).toHaveBeenCalledWith('documents', 'readwrite')
+    await deleteDatabase('deleted-db')
 
-      let closeResolved = false
-      const closePromise = adapter.close().then(() => {
-        closeResolved = true
-      })
+    expect(await loading).toEqual(new Uint8Array([1]))
+    await expect(adapter.save(['doc', 'snapshot'], new Uint8Array([2]))).rejects.toThrow('another tab')
+    await expect(adapter.has(['doc'])).rejects.toThrow('another tab')
+    await adapter.close()
+    expect(await listDatabaseNames()).not.toContain('deleted-db')
+  })
 
-      // Ensure close is waiting for active transaction
-      await flushPromises()
-      expect(mockDb.close).not.toHaveBeenCalled()
-      expect(closeResolved).toBe(false)
-      expect(saveFinished).toBe(false)
+  it('lets only one of two racing addMeta calls win', async () => {
+    const adapter = create('race-db', { version: 1, extraStores: ['meta'] })
+    const results = await Promise.allSettled([adapter.addMeta('dsk', 'first'), adapter.addMeta('dsk', 'second')])
+    expect(results.map(result => result.status).sort()).toEqual(['fulfilled', 'rejected'])
+  })
 
-      // Complete in-flight transaction
-      mockTransaction.oncomplete()
-      await savePromise
-      expect(saveFinished).toBe(true)
+  it('pages through chunks with an exclusive lower bound', async () => {
+    const adapter = create('page-db', { version: 1, extraStores: ['meta'], codec: createSlowCodec() })
+    for (const id of ['a', 'b', 'c', 'd', 'e']) {
+      await adapter.save([id, 'snapshot'], new Uint8Array([id.charCodeAt(0)]))
+    }
 
-      // Emit close event on database
-      mockDb._emit('close')
-      await closePromise
-      expect(mockDb.close).toHaveBeenCalledTimes(1)
-      expect(closeResolved).toBe(true)
+    const first = await adapter.loadPage(undefined, 2)
+    expect(first.map(chunk => chunk.key)).toEqual([['a', 'snapshot'], ['b', 'snapshot']])
+    const second = await adapter.loadPage(first[1].key, 2)
+    expect(second.map(chunk => chunk.key)).toEqual([['c', 'snapshot'], ['d', 'snapshot']])
+    expect(second[0].data).toEqual(new Uint8Array(['c'.charCodeAt(0)]))
+    const last = await adapter.loadPage(second[1].key, 2)
+    expect(last.map(chunk => chunk.key)).toEqual([['e', 'snapshot']])
+    expect(await adapter.loadPage(last[0].key, 2)).toEqual([])
+  })
+
+  it('opens its database straight away, and tries again if that fails', async () => {
+    const open = vi.spyOn(indexedDB, 'open').mockImplementationOnce(() => {
+      throw new DOMException('Storage fault', 'UnknownError')
+    })
+    const adapter = create('eager-db')
+    expect(open).toHaveBeenCalledTimes(1)
+    await delay()
+
+    await adapter.save(['doc', 'snapshot'], new Uint8Array([1]))
+    expect(await readChunk(adapter, ['doc', 'snapshot'])).toEqual(new Uint8Array([1]))
+    expect(open).toHaveBeenCalledTimes(2)
+  })
+
+  it.each<[string, (adapter: VaultIndexedDBStorageAdapter) => Promise<void>, number]>([
+    ['save', adapter => adapter.save(['doc', 'b'], new Uint8Array([2])), 2],
+    ['remove', adapter => adapter.remove(['doc', 'a']), 0],
+    ['removeRange', adapter => adapter.removeRange(['doc']), 0],
+  ])('resolves %s only once it commits', async (_, operate, remaining) => {
+    const adapter = create('commit-db')
+    await adapter.save(['doc', 'a'], new Uint8Array([1]))
+    const commits = watchCommits()
+
+    const committed = await operate(adapter).then(() => commits.count)
+
+    expect(committed).toBe(1)
+    expect(await adapter.loadRange(['doc'])).toHaveLength(remaining)
+  })
+
+  it('looks for any chunk at all when given an empty prefix', async () => {
+    const adapter = create('empty-prefix-db')
+    expect(await adapter.has([])).toBe(false)
+    await adapter.save(['doc', 'snapshot'], new Uint8Array([1]))
+    expect(await adapter.has([])).toBe(true)
+  })
+
+  it("checks for a chunk with openCursor where there's no openKeyCursor", async () => {
+    const adapter = create('no-key-cursor-db')
+    await adapter.save(['doc', 'snapshot'], new Uint8Array([1]))
+    const { openKeyCursor } = FakeIDBObjectStore.prototype
+    const openCursor = vi.spyOn(FakeIDBObjectStore.prototype, 'openCursor')
+    Object.assign(FakeIDBObjectStore.prototype, { openKeyCursor: undefined })
+    try {
+      expect(await adapter.has(['doc'])).toBe(true)
+      expect(await adapter.has(['other'])).toBe(false)
+      expect(openCursor).toHaveBeenCalledTimes(2)
+    } finally {
+      Object.assign(FakeIDBObjectStore.prototype, { openKeyCursor })
+    }
+  })
+
+  it.each<[string, 'openCursor' | 'openKeyCursor', (adapter: VaultIndexedDBStorageAdapter) => Promise<unknown>]>([
+    ['loadRange', 'openCursor', adapter => adapter.loadRange(['doc'])],
+    ['has', 'openKeyCursor', adapter => adapter.has(['doc'])],
+  ])("rejects %s with its cursor's error", async (_, method, operate) => {
+    const adapter = create('cursor-db')
+    await adapter.save(['doc', 'snapshot'], new Uint8Array([1]))
+    vi.spyOn(FakeIDBObjectStore.prototype, method).mockImplementation(function (this: IDBObjectStore) {
+      return failingRequest(this, new DOMException('Cursor failed', 'UnknownError'))
     })
 
-    it('rejects new transactions while closing or once closed', async () => {
-      const adapter = new VaultIndexedDBStorageAdapter('test-db', { storeName: 'documents' })
-      const savePromise = adapter.save(['doc-1'], new Uint8Array([1]))
-      await untilHandler(mockTransaction, 'oncomplete')
-
-      const closePromise = adapter.close()
-
-      // Attempting a new transaction while closing should immediately reject
-      await expect(adapter.has(['doc-1'])).rejects.toThrow('Database is closed')
-
-      mockTransaction.oncomplete()
-      await savePromise
-      mockDb._emit('close')
-      await closePromise
-
-      // Attempting a new transaction after closed should also reject
-      await expect(adapter.save(['doc-1'], new Uint8Array([1, 2, 3]))).rejects.toThrow('Database is closed')
-    })
-
-    it('resolves when IDBDatabase emits close event', async () => {
-      mockDb.close.mockImplementation(() => {
-        mockDb._emit('close')
-      })
-
-      const adapter = new VaultIndexedDBStorageAdapter('test-db', { storeName: 'documents' })
-      await adapter.close()
-
-      expect(mockDb.close).toHaveBeenCalledTimes(1)
-    })
-
-    it('resolves safely via fallback timer if close event is not emitted', async () => {
-      const adapter = new VaultIndexedDBStorageAdapter('test-db', { storeName: 'documents' })
-      // mockDb.close does not emit 'close' event
-      await adapter.close()
-
-      expect(mockDb.close).toHaveBeenCalledTimes(1)
-    })
-
-    it('is idempotent on repeated calls to close()', async () => {
-      mockDb.close.mockImplementation(() => {
-        mockDb._emit('close')
-      })
-
-      const adapter = new VaultIndexedDBStorageAdapter('test-db', { storeName: 'documents' })
-      const p1 = adapter.close()
-      const p2 = adapter.close()
-
-      expect(p1).toBe(p2)
-      await Promise.all([p1, p2])
-
-      expect(mockDb.close).toHaveBeenCalledTimes(1)
-    })
-
-    it('closes database connection on versionchange event', async () => {
-      new VaultIndexedDBStorageAdapter('test-db', { storeName: 'documents' })
-      await untilConnected()
-
-      mockDb._emit('versionchange')
-
-      await vi.waitFor(() => expect(mockDb.close).toHaveBeenCalled(), POLL)
-    })
-
-    it('rejects later operations after a versionchange event, rather than reopening', async () => {
-      const adapter = new VaultIndexedDBStorageAdapter('test-db', { storeName: 'documents' })
-      await untilConnected()
-
-      mockDb._emit('versionchange')
-      mockDb._emit('close')
-
-      await expect(adapter.has(['doc-1'])).rejects.toThrow('another tab')
-      await expect(adapter.save(['doc-1'], new Uint8Array([1]))).rejects.toThrow('another tab')
-      expect(globalThis.indexedDB.open).toHaveBeenCalledTimes(1)
-      await expect(adapter.close()).resolves.toBeUndefined()
-      expect(mockDb.close).toHaveBeenCalledTimes(1)
-    })
-
-    it('retries transaction if connection was closed concurrently with InvalidStateError', async () => {
-      const adapter = new VaultIndexedDBStorageAdapter('test-db', { storeName: 'documents' })
-      await untilConnected()
-
-      // First db.transaction throws InvalidStateError (simulating race with an unexpected close)
-      mockDb.transaction.mockImplementationOnce(() => {
-        throw new DOMException('The database connection is closing.', 'InvalidStateError')
-      })
-
-      // Reconnection returns mockDb2 which succeeds
-      const mockRequest2: any = {
-        onsuccess: null,
-        onerror: null,
-        result: { key: ['doc-retry'] },
-      }
-      const mockStore2 = {
-        ...mockStore,
-        openKeyCursor: vi.fn().mockReturnValue(mockRequest2),
-      }
-      const mockTransaction2: any = {
-        objectStore: vi.fn().mockReturnValue(mockStore2),
-        onerror: null,
-        onabort: null,
-        oncomplete: null,
-        error: null,
-      }
-      const mockDb2 = {
-        ...mockDb,
-        transaction: vi.fn().mockReturnValue(mockTransaction2),
-        addEventListener: vi.fn(),
-        removeEventListener: vi.fn(),
-      }
-      mockOpenRequest.result = mockDb2
-
-      const hasPromise = adapter.has(['doc-retry'])
-      await untilHandler(mockRequest2, 'onsuccess')
-
-      expect(globalThis.indexedDB.open).toHaveBeenCalledTimes(2)
-      mockRequest2.onsuccess()
-
-      expect(await hasPromise).toBe(true)
-    })
-
-    it('clears cached database reference on unexpected close event and reconnects on next operation', async () => {
-      const adapter = new VaultIndexedDBStorageAdapter('test-db', { storeName: 'documents' })
-      await untilConnected()
-      expect(globalThis.indexedDB.open).toHaveBeenCalledTimes(1)
-
-      // Emit unexpected 'close' event on db (without calling adapter.close())
-      mockDb._emit('close')
-
-      const savePromise = adapter.save(['doc-1'], new Uint8Array([1, 2]))
-      await untilHandler(mockTransaction, 'oncomplete')
-
-      expect(globalThis.indexedDB.open).toHaveBeenCalledTimes(2)
-      mockTransaction.oncomplete()
-      await savePromise
-    })
-
-    it('resets dbPromise on connection rejection allowing subsequent attempts to reconnect', async () => {
-      // Make initial open fail
-      globalThis.indexedDB = {
-        open: vi.fn().mockImplementationOnce(() => {
-          queueMicrotask(() => {
-            mockOpenRequest.error = new Error('Initial open failed')
-            if (mockOpenRequest.onerror) {
-              mockOpenRequest.onerror({ target: mockOpenRequest })
-            }
-          })
-          return mockOpenRequest
-        }).mockImplementation(() => {
-          queueMicrotask(() => {
-            mockOpenRequest.error = null
-            mockOpenRequest.result = mockDb
-            if (mockOpenRequest.onsuccess) {
-              mockOpenRequest.onsuccess({ target: mockOpenRequest })
-            }
-          })
-          return mockOpenRequest
-        }),
-      } as any
-
-      const adapter = new VaultIndexedDBStorageAdapter('test-db', { storeName: 'documents' })
-      await vi.waitFor(() => expect((adapter as any).dbPromise).toBeNull(), POLL)
-
-      // Subsequent operation should attempt a new connection and succeed
-      const savePromise = adapter.save(['doc-1'], new Uint8Array([5]))
-      await untilHandler(mockTransaction, 'oncomplete')
-
-      expect(globalThis.indexedDB.open).toHaveBeenCalledTimes(2)
-      mockTransaction.oncomplete()
-      await savePromise
-    })
+    await expect(operate(adapter)).rejects.toMatchObject({ name: 'UnknownError' })
   })
 })
-
