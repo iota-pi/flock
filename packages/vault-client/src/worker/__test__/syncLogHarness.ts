@@ -154,9 +154,9 @@ export class Device {
     const unreadable = new Set<string>(itemIds.map(toDocumentIdFromItemId))
     const loadRange = storage.loadRange.bind(storage)
     const removeRange = storage.removeRange.bind(storage)
-    vi.spyOn(storage, 'loadRange').mockImplementation(async key => {
+    vi.spyOn(storage, 'loadRange').mockImplementation(async (key, isWanted) => {
       if (unreadable.has(key[0])) throw new Error('This copy can\'t be read')
-      return loadRange(key)
+      return loadRange(key, isWanted)
     })
     vi.spyOn(storage, 'removeRange').mockImplementation(async key => {
       await removeRange(key)

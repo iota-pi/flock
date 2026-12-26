@@ -22,7 +22,11 @@ export interface Chunk {
 
 /** The parts of the storage adapter that docs are kept in */
 export interface DocChunkStorage {
-  loadRange(prefix: StorageKey): Promise<Chunk[]>
+  /**
+   * Every chunk under the prefix, read in one transaction. Records whose keys `isWanted` refuses are left
+   * out without being decoded, so one that can't be opened doesn't fail the read.
+   */
+  loadRange(prefix: StorageKey, isWanted?: (key: StorageKey) => boolean): Promise<Chunk[]>
   save(key: StorageKey, data: Uint8Array): Promise<void>
   remove(key: StorageKey): Promise<void>
   removeRange(prefix: StorageKey): Promise<void>
@@ -111,6 +115,14 @@ function concatenate(parts: Uint8Array[]): Uint8Array<ArrayBuffer> {
 async function sha256Hex(bytes: Uint8Array): Promise<string> {
   const digest = await crypto.subtle.digest('SHA-256', bytes as Uint8Array<ArrayBuffer>)
   return Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('')
+}
+
+/**
+ * Whether a record holds changes of its doc. automerge-repo could also keep a `sync-state` record for each
+ * peer under the doc's ID, which isn't part of the doc, so it's neither loaded nor compacted away.
+ */
+function isDocChunk([, type]: StorageKey): boolean {
+  return type === 'snapshot' || type === 'incremental'
 }
 
 function sizeOf(chunks: StoredChunk[], type: 'snapshot' | 'incremental'): number {
@@ -218,11 +230,15 @@ export class LocalDocs {
     this.options.onChange?.(entry.doc.documentId, entry.doc.doc())
   }
 
+  /**
+   * Reads the doc's chunks, snapshots first. It takes one read: a thawed tab that compacted the doc between
+   * two would hide the changes it moved from the incremental chunks to a new snapshot.
+   */
   private async readChunks(documentId: DocumentId): Promise<{ data: Uint8Array; chunks: StoredChunk[] }> {
-    const read = [
-      ...await this.storage.loadRange([documentId, 'snapshot']),
-      ...await this.storage.loadRange([documentId, 'incremental']),
-    ].flatMap(({ key, data }) => (data ? [{ key, data }] : []))
+    const found = (await this.storage.loadRange([documentId], isDocChunk))
+      .flatMap(({ key, data }) => (data ? [{ key, data }] : []))
+    const isSnapshot = ({ key }: { key: StorageKey }) => key[1] === 'snapshot'
+    const read = [...found.filter(isSnapshot), ...found.filter(chunk => !isSnapshot(chunk))]
     return {
       data: concatenate(read.map(({ data }) => data)),
       chunks: read.map(({ key, data }) => ({ key, size: data.length })),

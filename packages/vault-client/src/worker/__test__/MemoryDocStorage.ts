@@ -13,8 +13,11 @@ export class MemoryDocStorage implements DocChunkStorage, DocStorageChecker {
     this.chunks.delete(key.join('/'))
   }
 
-  async loadRange(prefix: string[]): Promise<{ key: string[]; data: Uint8Array }[]> {
-    return this.list(prefix)
+  async loadRange(
+    prefix: string[],
+    isWanted: (key: string[]) => boolean = () => true,
+  ): Promise<{ key: string[]; data: Uint8Array }[]> {
+    return this.list(prefix).filter(({ key }) => isWanted(key))
   }
 
   async removeRange(prefix: string[]): Promise<void> {

@@ -89,8 +89,8 @@ export class TestDisk {
     return new TestDisk(await createTestLocalCipher())
   }
 
-  openAdapter(cipher = this.cipher): VaultIndexedDBStorageAdapter {
-    return new VaultIndexedDBStorageAdapter('docs', { codec: createSealedRecordCodec(() => cipher) })
+  openAdapter(cipher = this.cipher, onOpenFailure?: () => void): VaultIndexedDBStorageAdapter {
+    return new VaultIndexedDBStorageAdapter('docs', { codec: createSealedRecordCodec(() => cipher), onOpenFailure })
   }
 
   private async withAdapter<T>(task: (adapter: VaultIndexedDBStorageAdapter) => Promise<T>, cipher?: LocalCipher): Promise<T> {
@@ -112,6 +112,10 @@ export class TestDisk {
 
   write(key: string[], data: Uint8Array): Promise<void> {
     return this.withAdapter(adapter => adapter.save(key, data))
+  }
+
+  has(key: string[]): Promise<boolean> {
+    return this.withAdapter(adapter => adapter.has(key))
   }
 
   /** Stores a chunk that this device's key can't open */

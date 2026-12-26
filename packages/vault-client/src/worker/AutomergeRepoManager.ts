@@ -25,8 +25,8 @@ class QuotaHandlingStorageAdapter implements AutomergeStorageAdapter {
     return runStorageOperation(() => this.delegate.remove(key))
   }
 
-  async loadRange(keyPrefix: string[]): Promise<Chunk[]> {
-    return runStorageOperation(() => this.delegate.loadRange(keyPrefix))
+  async loadRange(keyPrefix: string[], isWanted?: (key: string[]) => boolean): Promise<Chunk[]> {
+    return runStorageOperation(() => this.delegate.loadRange(keyPrefix, isWanted))
   }
 
   async removeRange(keyPrefix: string[]): Promise<void> {

@@ -94,9 +94,9 @@ describe('Document Hydration Race Condition (C4)', () => {
 
     const storageDelay = Promise.withResolvers<void>()
     const loadRange = storage.loadRange.bind(storage)
-    vi.spyOn(storage, 'loadRange').mockImplementation(async key => {
+    vi.spyOn(storage, 'loadRange').mockImplementation(async (...args) => {
       await storageDelay.promise
-      return loadRange(key)
+      return loadRange(...args)
     })
 
     // 1. Start hydration, which holds the item lock while storage is reading

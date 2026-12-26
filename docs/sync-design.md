@@ -409,7 +409,7 @@ Items that can't be synced are quarantined in `manualRecoveryStore` and shown to
 
 `LocalDocs` loads, saves and compacts the docs. It holds the only copy of edits that haven't synced (rule 1), so `docStorage.integration.spec.ts` crashes it at every write.
 
-- **Chunks.** A doc is one or more chunks in the `documents` store: whole snapshots at `[documentId, 'snapshot', hash of the heads]`, and the changes since the last save at `[documentId, 'incremental', hash of the bytes]`. A load merges every chunk, in any order.
+- **Chunks.** A doc is one or more chunks in the `documents` store: whole snapshots at `[documentId, 'snapshot', hash of the heads]`, and the changes since the last save at `[documentId, 'incremental', hash of the bytes]`. A load merges every chunk, in any order. It reads them in one transaction, or a thawed tab that compacted the doc between two could hide changes from it. Anything else stored under the ID, such as automerge-repo's `sync-state`, is left alone.
 - **The format is automerge-repo's**, which builds before `LocalDocs` used. Either can open what the other wrote, so a release can be rolled back. `LocalDocs.spec.ts` checks both directions. Don't change the keys or hashes without a migration.
 - **Compaction** saves the doc whole once its incremental chunks are as large as its snapshot, or while the snapshot is under 1 KB. The old chunks are removed only once the new snapshot is stored. A crash part way leaves chunks that repeat what the snapshot has, which the next compaction removes.
 - **Only chunks that were loaded or saved here are removed.** Another tab, frozen and then thawed, may have written one this tab never read.
