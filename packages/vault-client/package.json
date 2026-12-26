@@ -34,7 +34,7 @@
     "@vault/server": "workspace:*"
   },
   "devDependencies": {
-    "@automerge/automerge-repo": "2.6.0-alpha.3",
+    "@automerge/automerge-repo": "3.0.0",
     "@vault/server": "workspace:*",
     "fake-indexeddb": "^6",
     "fast-check": "^4.11.0",
