@@ -1,10 +1,10 @@
 import type { ItemId } from '@vault/shared'
 import type { AutomergeDocStore } from './docStore'
-import type { AutomergeRepoManager } from './AutomergeRepoManager'
 import type { ChangeOutbox } from './ChangeOutbox'
 import type { ItemOperations } from './ItemOperations'
 import type { ItemReconciler } from './ItemReconciler'
 import type { ItemSyncState } from './ItemSyncState'
+import type { LocalDocs } from './LocalDocs'
 import type { ManifestSyncManager } from './ManifestSyncManager'
 import type { OversizedItems } from './OversizedItems'
 import type { RecoveryManager } from './RecoveryManager'
@@ -17,7 +17,7 @@ import { createLogger } from '../utils/logger'
 const log = createLogger('ItemRecoveryService')
 
 export interface ItemRecoveryServiceDeps {
-  repoManager: AutomergeRepoManager
+  docs: Pick<LocalDocs, 'delete'>
   docStore: AutomergeDocStore
   recoveryManager: RecoveryManager
   snapshotSchedule: Pick<SnapshotSchedule, 'markItemDirty'>
@@ -49,7 +49,7 @@ export class ItemRecoveryService {
    */
   async replaceFromServer(itemId: ItemId): Promise<void> {
     const {
-      repoManager, docStore, recoveryManager, orchestrator, puller, itemSyncState, manifestSyncManager, reconciler,
+      docs, docStore, recoveryManager, orchestrator, puller, itemSyncState, manifestSyncManager, reconciler,
     } = this.deps
     const documentId = toDocumentIdFromItemId(itemId)
     // Between polls, so none can move the cursor past the item's rows again before the copy is gone
@@ -65,7 +65,7 @@ export class ItemRecoveryService {
       await itemSyncState.resetBaseVersion(itemId)
       if (!isReadable) {
         this.rewoundFor.add(itemId)
-        await repoManager.docs.delete(documentId)
+        await docs.delete(documentId)
         this.deps.onLocalCopyDiscarded(documentId)
       }
       // Fetched on its own too, as manifest sync may skip a quarantined item. The hydrator merges into

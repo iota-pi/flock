@@ -168,7 +168,7 @@ describe('StorageRecoveryService', () => {
       expect(result.error).toContain('still exceeded while saving documents')
     })
 
-    it("sees a quota error inside the AggregateError the Repo's flush throws", async () => {
+    it("sees a quota error inside the AggregateError the docs' flush throws", async () => {
       const quotaErr = new DOMException('Quota exceeded', 'QuotaExceededError')
       mockDocStore.flushToStorage.mockRejectedValueOnce(new AggregateError([quotaErr], 'flush: 1 of 1 document save(s) failed'))
 

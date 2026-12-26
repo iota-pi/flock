@@ -150,7 +150,7 @@ export class Device {
   /** Fails every read of these items' docs in this session, until something removes the stored copy */
   private failReads(itemIds: ItemId[]): void {
     if (itemIds.length === 0) return
-    const { storage } = this.services.repoManager
+    const { docStorage: storage } = this.services
     const unreadable = new Set<string>(itemIds.map(toDocumentIdFromItemId))
     const loadRange = storage.loadRange.bind(storage)
     const removeRange = storage.removeRange.bind(storage)
@@ -193,7 +193,7 @@ export class Device {
    * Returns a function that lets the writes through again.
    */
   failDocWrites(): () => void {
-    const save = vi.spyOn(this.services.repoManager.storage, 'save')
+    const save = vi.spyOn(this.services.docStorage, 'save')
       .mockRejectedValue(new DOMException('The disk is full', 'QuotaExceededError'))
     return () => save.mockRestore()
   }

@@ -14,6 +14,7 @@ import { LocalCipher, LocalKeyUnavailableError } from './localEncryption/LocalCi
 import { toDocumentIdFromItemId } from './utils/automerge'
 import { DSK_KEY } from './localEncryption/openLocalStorage'
 import { IDBFactory, IDBKeyRange as FakeIDBKeyRange } from 'fake-indexeddb'
+import { readChunk } from './__test__/docStorageHarness'
 import { VaultIndexedDBStorageAdapter } from './VaultIndexedDBStorageAdapter'
 import { getAutomergeDBName, getSealedAutomergeDBName } from '../shared/localDatabaseNames'
 import type { ChangeOutboxDeps } from './ChangeOutbox'
@@ -34,7 +35,6 @@ import * as syncMetadataStorageModule from '../shared/syncMetadataStorage'
 import * as indexStoreModule from './stores/IndexStore'
 import * as syncLogDatabaseModule from './stores/SyncLogDatabase'
 import * as docStoreModule from './docStore'
-import * as automergeRepoManager from './AutomergeRepoManager'
 import * as snapshotScheduleModule from './SnapshotSchedule'
 import * as snapshotPusherModule from './SnapshotPusher'
 import * as syncOrchestrator from './SyncOrchestrator'
@@ -135,13 +135,6 @@ beforeEach(() => {
       addItemIds = vi.fn()
       getMetadata = vi.fn().mockResolvedValue({})
       close = vi.fn()
-    },
-  })
-  spyOnExports(automergeRepoManager, {
-    AutomergeRepoManager: class MockAutomergeRepoManager {
-      repo = {} /* mock Repo */
-      storage = { has: vi.fn().mockResolvedValue(false), removeRange: vi.fn().mockResolvedValue(undefined) }
-      close = vi.fn().mockResolvedValue(undefined)
     },
   })
   spyOnExports(snapshotScheduleModule, {
@@ -768,7 +761,7 @@ describe('SyncWorkerContext', () => {
         await expect(readMaxDeviceVersion(ctx)()).resolves.toBe(Number.POSITIVE_INFINITY)
         const reopened = new VaultIndexedDBStorageAdapter(getAutomergeDBName(accountId))
         try {
-          expect(await reopened.load(chunkKey)).toEqual(chunk)
+          expect(await readChunk(reopened, chunkKey)).toEqual(chunk)
         } finally {
           await reopened.close()
         }
@@ -1069,7 +1062,7 @@ describe('SyncWorkerContext', () => {
       }
     })
 
-    it('creates no Repo when shut down while waiting for the lock', async () => {
+    it('opens no docs when shut down while waiting for the lock', async () => {
       let releaseLock!: () => void
       const lockWait = new Promise<void>(resolve => {
         releaseLock = resolve
@@ -1271,7 +1264,8 @@ describe('SyncWorkerContext', () => {
     expect(serviceNames).toEqual([
       'ActiveTabLock',
       'SyncLogDatabase',
-      'RepoManager',
+      'DocStorage',
+      'LocalDocs',
       'ItemSyncState',
       'StorageRecoveryService',
       'IndexDocument',

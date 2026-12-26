@@ -1,4 +1,5 @@
 import { createLogger } from '../utils/logger'
+import { runStorageOperation } from '../utils/storageManager'
 import type { Chunk, DocChunkStorage, StorageKey } from './LocalDocs'
 import { YIELDED_DATABASE_MESSAGE } from './utils/yieldedDatabase'
 
@@ -220,7 +221,16 @@ export class VaultIndexedDBStorageAdapter implements DocChunkStorage {
     return this.closePromise
   }
 
-  private async withTransaction<T = void>(
+  /** Runs a transaction, reporting a full disk to the app. Everything that reads or writes goes through here. */
+  private withTransaction<T = void>(
+    storeName: string,
+    mode: IDBTransactionMode,
+    callback: (store: IDBObjectStore, transaction: IDBTransaction) => Promise<T> | T | void
+  ): Promise<T> {
+    return runStorageOperation(() => this.runTransaction(storeName, mode, callback))
+  }
+
+  private async runTransaction<T>(
     storeName: string,
     mode: IDBTransactionMode,
     callback: (store: IDBObjectStore, transaction: IDBTransaction) => Promise<T> | T | void
@@ -351,20 +361,6 @@ export class VaultIndexedDBStorageAdapter implements DocChunkStorage {
         }
       })
     })
-  }
-
-  async load(key: string[]): Promise<Uint8Array | undefined> {
-    const record = await this.withTransaction<unknown>(this.storeName, 'readonly', store => {
-      return new Promise((resolve, reject) => {
-        const request = store.get(key)
-        request.onerror = () => reject(request.error)
-        request.onsuccess = () => resolve(request.result)
-      })
-    })
-    if (record === undefined) {
-      return undefined
-    }
-    return this.decode(key, record)
   }
 
   async save(key: string[], binary: Uint8Array): Promise<void> {

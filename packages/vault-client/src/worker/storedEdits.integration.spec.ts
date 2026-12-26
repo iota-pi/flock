@@ -1,4 +1,6 @@
+import { IDBDatabase } from 'fake-indexeddb'
 import type { Keyring } from '../keys/Keyring'
+import { getSealedAutomergeDBName } from '../shared/localDatabaseNames'
 import type { VaultDoc } from '../shared/types'
 import { resetQuotaExceededStatus } from '../utils/storageManager'
 import { FakeVaultServer } from './__test__/FakeVaultServer'
@@ -102,9 +104,15 @@ describe('storing edits', () => {
     await device.sync()
     device.setOnline(false)
     const events = listen()
-    // Below the layer that reports a full disk
-    const save = vi.spyOn(device.services.repoManager['indexedDbAdapter'], 'save')
-      .mockRejectedValue(new DOMException('The disk is full', 'QuotaExceededError'))
+    const docsDatabase = getSealedAutomergeDBName(device.name)
+    const { transaction } = IDBDatabase.prototype
+    const fullDisk = vi.spyOn(IDBDatabase.prototype, 'transaction')
+      .mockImplementation(function (this: IDBDatabase, stores, mode) {
+        if (this.name === docsDatabase && mode === 'readwrite') {
+          throw new DOMException('The disk is full', 'QuotaExceededError')
+        }
+        return transaction.call(this, stores, mode)
+      })
 
     await device.edit(itemId, { title: 'two' })
 
@@ -113,7 +121,7 @@ describe('storing edits', () => {
     expect(await device.read(itemId)).toMatchObject({ title: 'two' })
     expect(await device.pending()).toEqual([itemId])
 
-    save.mockRestore()
+    fullDisk.mockRestore()
     expect(await device.context.retrySave()).toEqual({ success: true })
     await restartAfterCrash()
     expect(await device.read(itemId)).toMatchObject({ title: 'two' })
@@ -144,6 +152,42 @@ describe('storing edits', () => {
     await device.restart()
 
     expect(await device.read(itemId)).toMatchObject({ title: 'two' })
+  })
+
+  it.each([
+    ['', undefined],
+    [', even if a doc can\'t be stored', new Error('The disk failed')],
+  ])('stores the docs, then closes their database, then the sync log\'s, clearing nothing%s', async (_, failure) => {
+    const itemId = await device.create('item-1', { title: 'one' })
+    const { docs, docStorage, syncLogDatabase } = device.services
+    vi.spyOn(docs, 'flush').mockRejectedValueOnce(new Error('The disk failed'))
+    await device.edit(itemId, { title: 'two' })
+    const steps: string[] = []
+    const save = docStorage.save.bind(docStorage)
+    vi.spyOn(docStorage, 'save').mockImplementation(async (...args) => {
+      steps.push('save')
+      if (failure) throw failure
+      await save(...args)
+    })
+    const closeDocs = docStorage.close.bind(docStorage)
+    vi.spyOn(docStorage, 'close').mockImplementation(async () => {
+      steps.push('close docs')
+      await closeDocs()
+    })
+    const closeLog = syncLogDatabase.close.bind(syncLogDatabase)
+    vi.spyOn(syncLogDatabase, 'close').mockImplementation(async () => {
+      steps.push('close sync log')
+      await closeLog()
+    })
+    const removeRange = vi.spyOn(docStorage, 'removeRange')
+
+    await device.stop()
+    await device.stop()
+
+    expect(steps).toEqual(['save', 'close docs', 'close sync log'])
+    expect(removeRange).not.toHaveBeenCalled()
+    await device.start()
+    expect(await device.read(itemId)).toMatchObject({ title: failure ? 'one' : 'two' })
   })
 
   it('keeps references repointed to a recreated item through a crash', async () => {

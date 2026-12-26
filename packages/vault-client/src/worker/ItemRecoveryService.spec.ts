@@ -4,7 +4,7 @@ import { ItemRecoveryService } from './ItemRecoveryService'
 import { toDocumentIdFromItemId, type DocumentId } from './utils/automerge'
 
 describe('ItemRecoveryService', () => {
-  let mockRepoManager: any
+  let mockDocs: any
   let mockDocStore: any
   let mockRecoveryManager: any
   let mockSnapshotSchedule: any
@@ -20,9 +20,7 @@ describe('ItemRecoveryService', () => {
   let service: ItemRecoveryService
 
   beforeEach(() => {
-    mockRepoManager = {
-      docs: { delete: vi.fn() },
-    }
+    mockDocs = { delete: vi.fn() }
     mockDocStore = {
       hasDataInStorage: vi.fn().mockResolvedValue(true),
       readLoadedDoc: vi.fn().mockReturnValue(undefined),
@@ -62,7 +60,7 @@ describe('ItemRecoveryService', () => {
     mockManifestSyncManager = { request: vi.fn() }
     onLocalCopyDiscarded = vi.fn()
     service = new ItemRecoveryService({
-      repoManager: mockRepoManager,
+      docs: mockDocs,
       docStore: mockDocStore,
       recoveryManager: mockRecoveryManager,
       snapshotSchedule: mockSnapshotSchedule,
@@ -85,11 +83,11 @@ describe('ItemRecoveryService', () => {
 
       await service.replaceFromServer(itemId)
 
-      expect(mockRepoManager.docs.delete).toHaveBeenCalledWith(documentId)
+      expect(mockDocs.delete).toHaveBeenCalledWith(documentId)
       expect(onLocalCopyDiscarded).toHaveBeenCalledWith(documentId)
       expect(mockReconciler.reconcile).toHaveBeenCalledWith(itemId, { fetch: true })
       expect(mockManifestSyncManager.request).toHaveBeenCalledWith('now')
-      expect(mockRepoManager.docs.delete.mock.invocationCallOrder[0])
+      expect(mockDocs.delete.mock.invocationCallOrder[0])
         .toBeLessThan(mockOrchestrator.pollNow.mock.invocationCallOrder[0])
       expect(mockRecoveryManager.unquarantine).toHaveBeenCalledWith(itemId)
     })
@@ -98,13 +96,13 @@ describe('ItemRecoveryService', () => {
       await service.replaceFromServer('item-1' as ItemId)
 
       expect(mockPuller.rewind.mock.invocationCallOrder[0])
-        .toBeLessThan(mockRepoManager.docs.delete.mock.invocationCallOrder[0])
+        .toBeLessThan(mockDocs.delete.mock.invocationCallOrder[0])
 
-      mockRepoManager.docs.delete.mockClear()
+      mockDocs.delete.mockClear()
       mockPuller.rewind.mockRejectedValueOnce(new Error('disk full'))
       await expect(service.replaceFromServer('item-1' as ItemId)).rejects.toThrow('disk full')
 
-      expect(mockRepoManager.docs.delete).not.toHaveBeenCalled()
+      expect(mockDocs.delete).not.toHaveBeenCalled()
     })
 
     it('resets the base version before it removes the local copy, and removes nothing if that fails', async () => {
@@ -112,13 +110,13 @@ describe('ItemRecoveryService', () => {
 
       expect(mockItemSyncState.resetBaseVersion).toHaveBeenCalledWith('item-1')
       expect(mockItemSyncState.resetBaseVersion.mock.invocationCallOrder[0])
-        .toBeLessThan(mockRepoManager.docs.delete.mock.invocationCallOrder[0])
+        .toBeLessThan(mockDocs.delete.mock.invocationCallOrder[0])
 
-      mockRepoManager.docs.delete.mockClear()
+      mockDocs.delete.mockClear()
       mockItemSyncState.resetBaseVersion.mockRejectedValueOnce(new Error('disk full'))
       await expect(service.replaceFromServer('item-1' as ItemId)).rejects.toThrow('disk full')
 
-      expect(mockRepoManager.docs.delete).not.toHaveBeenCalled()
+      expect(mockDocs.delete).not.toHaveBeenCalled()
     })
 
     it('only fetches the item again when its copy has loaded, such as after an earlier try restored it', async () => {

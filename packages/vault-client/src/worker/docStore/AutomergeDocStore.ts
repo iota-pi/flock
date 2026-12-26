@@ -12,7 +12,6 @@ import { checkAlive, withTimeout } from '../../utils/abort'
 const log = createLogger('AutomergeDocStore')
 
 export type RepoDoc = Record<string, unknown>
-export type RepoDocHandle = LocalDocHandle | undefined
 
 export interface HydrateDocumentResult {
   hasLocalChanges: boolean
@@ -108,7 +107,7 @@ export class AutomergeDocStore implements ItemLockCoordinator {
   async findHandle(
     itemId: ItemId,
     options: Pick<ChangeDocumentOptions, 'knownToExist'> = {},
-  ): Promise<RepoDocHandle> {
+  ): Promise<LocalDocHandle | undefined> {
     await this.itemMutex.waitForIdle(itemId)
     return this.findHandleInternal(itemId, options)
   }
@@ -116,7 +115,7 @@ export class AutomergeDocStore implements ItemLockCoordinator {
   private async findHandleInternal(
     itemId: ItemId,
     options: Pick<ChangeDocumentOptions, 'knownToExist'> = {},
-  ): Promise<RepoDocHandle> {
+  ): Promise<LocalDocHandle | undefined> {
     try {
       return await this.findStoredHandle(itemId, options)
     } catch (error) {
@@ -132,7 +131,7 @@ export class AutomergeDocStore implements ItemLockCoordinator {
   private async findStoredHandle(
     itemId: ItemId,
     options: Pick<ChangeDocumentOptions, 'knownToExist'>,
-  ): Promise<RepoDocHandle> {
+  ): Promise<LocalDocHandle | undefined> {
     const documentId = toDocumentIdFromItemId(itemId)
     const loaded = this.deps.docs.get(documentId)
     if (loaded) return loaded

@@ -1641,7 +1641,7 @@ describe('sync log', () => {
 
     it('restores the edit to an indexed item found with no local data, rewinding once', async () => {
       const { a, itemId } = await editedSinceSnapshot()
-      await a.services.repoManager.storage.removeRange([toDocumentIdFromItemId(itemId)])
+      await a.services.docStorage.removeRange([toDocumentIdFromItemId(itemId)])
       const rewind = vi.spyOn(a.services.puller, 'rewind')
 
       await a.services.itemRecoveryService.restoreMissing(itemId)

@@ -22,7 +22,6 @@ describe('VaultIndexedDBStorageAdapter', () => {
     mockStore = {
       put: vi.fn(),
       delete: vi.fn(),
-      get: vi.fn(),
       openCursor: vi.fn(),
       openKeyCursor: vi.fn(),
     }
@@ -173,47 +172,6 @@ describe('VaultIndexedDBStorageAdapter', () => {
       mockTransaction.oncomplete()
       await removeRangePromise
       expect(resolved).toBe(true)
-    })
-  })
-
-  describe('load()', () => {
-    it('loads binary data successfully', async () => {
-      const mockRequest: any = { onsuccess: null, onerror: null, result: { binary: new Uint8Array([1, 2, 3]) } }
-      mockStore.get.mockReturnValue(mockRequest)
-
-      const adapter = new VaultIndexedDBStorageAdapter('test-db', { storeName: 'documents' })
-      const loadPromise = adapter.load(['doc-1'])
-      await untilHandler(mockRequest, 'onsuccess')
-
-      mockRequest.onsuccess()
-      const result = await loadPromise
-      expect(result).toEqual(new Uint8Array([1, 2, 3]))
-      expect(mockStore.get).toHaveBeenCalledWith(['doc-1'])
-    })
-
-    it('returns undefined if result has no binary', async () => {
-      const mockRequest: any = { onsuccess: null, onerror: null, result: undefined }
-      mockStore.get.mockReturnValue(mockRequest)
-
-      const adapter = new VaultIndexedDBStorageAdapter('test-db', { storeName: 'documents' })
-      const loadPromise = adapter.load(['doc-1'])
-      await untilHandler(mockRequest, 'onsuccess')
-
-      mockRequest.onsuccess()
-      const result = await loadPromise
-      expect(result).toBeUndefined()
-    })
-
-    it('rejects when request.onerror fires', async () => {
-      const mockRequest: any = { onsuccess: null, onerror: null, error: new Error('Get failed') }
-      mockStore.get.mockReturnValue(mockRequest)
-
-      const adapter = new VaultIndexedDBStorageAdapter('test-db', { storeName: 'documents' })
-      const loadPromise = adapter.load(['doc-1'])
-      await untilHandler(mockRequest, 'onerror')
-
-      mockRequest.onerror()
-      await expect(loadPromise).rejects.toThrow('Get failed')
     })
   })
 
@@ -422,7 +380,7 @@ describe('VaultIndexedDBStorageAdapter', () => {
       const closePromise = adapter.close()
 
       // Attempting a new transaction while closing should immediately reject
-      await expect(adapter.load(['doc-1'])).rejects.toThrow('Database is closed')
+      await expect(adapter.has(['doc-1'])).rejects.toThrow('Database is closed')
 
       mockTransaction.oncomplete()
       await savePromise
@@ -483,7 +441,7 @@ describe('VaultIndexedDBStorageAdapter', () => {
       mockDb._emit('versionchange')
       mockDb._emit('close')
 
-      await expect(adapter.load(['doc-1'])).rejects.toThrow('another tab')
+      await expect(adapter.has(['doc-1'])).rejects.toThrow('another tab')
       await expect(adapter.save(['doc-1'], new Uint8Array([1]))).rejects.toThrow('another tab')
       expect(globalThis.indexedDB.open).toHaveBeenCalledTimes(1)
       await expect(adapter.close()).resolves.toBeUndefined()
@@ -503,11 +461,11 @@ describe('VaultIndexedDBStorageAdapter', () => {
       const mockRequest2: any = {
         onsuccess: null,
         onerror: null,
-        result: { binary: new Uint8Array([42]) },
+        result: { key: ['doc-retry'] },
       }
       const mockStore2 = {
         ...mockStore,
-        get: vi.fn().mockReturnValue(mockRequest2),
+        openKeyCursor: vi.fn().mockReturnValue(mockRequest2),
       }
       const mockTransaction2: any = {
         objectStore: vi.fn().mockReturnValue(mockStore2),
@@ -524,14 +482,13 @@ describe('VaultIndexedDBStorageAdapter', () => {
       }
       mockOpenRequest.result = mockDb2
 
-      const loadPromise = adapter.load(['doc-retry'])
+      const hasPromise = adapter.has(['doc-retry'])
       await untilHandler(mockRequest2, 'onsuccess')
 
       expect(globalThis.indexedDB.open).toHaveBeenCalledTimes(2)
       mockRequest2.onsuccess()
 
-      const result = await loadPromise
-      expect(result).toEqual(new Uint8Array([42]))
+      expect(await hasPromise).toBe(true)
     })
 
     it('clears cached database reference on unexpected close event and reconnects on next operation', async () => {

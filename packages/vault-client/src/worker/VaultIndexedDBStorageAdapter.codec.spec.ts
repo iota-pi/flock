@@ -1,7 +1,9 @@
-import { IDBFactory, IDBKeyRange as FakeIDBKeyRange } from 'fake-indexeddb'
+import { IDBFactory, IDBKeyRange as FakeIDBKeyRange, IDBDatabase as FakeIDBDatabase } from 'fake-indexeddb'
 import type { StorageKey } from './LocalDocs'
 import { deleteDatabase } from '../utils/deleteDatabase'
+import * as storageManager from '../utils/storageManager'
 import { closeUnexpectedly, collectConnections, listDatabaseNames } from './__test__/closedDatabase'
+import { readChunk } from './__test__/docStorageHarness'
 import { VaultIndexedDBStorageAdapter, type RecordCodec } from './VaultIndexedDBStorageAdapter'
 
 const delay = (ms = 5) => new Promise(resolve => setTimeout(resolve, ms))
@@ -60,7 +62,7 @@ describe('VaultIndexedDBStorageAdapter with fake-indexeddb', () => {
   it('stores plaintext records as { key, binary } by default', async () => {
     const adapter = create('plain-db')
     await adapter.save(['doc', 'snapshot', 'a'], new Uint8Array([1, 2, 3]))
-    expect(await adapter.load(['doc', 'snapshot', 'a'])).toEqual(new Uint8Array([1, 2, 3]))
+    expect(await readChunk(adapter, ['doc', 'snapshot', 'a'])).toEqual(new Uint8Array([1, 2, 3]))
     await adapter.close()
 
     const raw = await new Promise<unknown>((resolve, reject) => {
@@ -77,7 +79,7 @@ describe('VaultIndexedDBStorageAdapter with fake-indexeddb', () => {
     expect(raw).toEqual({ key: ['doc', 'snapshot', 'a'], binary: new Uint8Array([1, 2, 3]) })
   })
 
-  it('round trips through a codec in load, loadRange and has', async () => {
+  it('round trips through a codec in loadRange and has', async () => {
     const decode = vi.fn(createSlowCodec().decode)
     const adapter = create('sealed-db', { version: 1, extraStores: ['meta'], codec: { ...createSlowCodec(), decode } })
 
@@ -85,8 +87,8 @@ describe('VaultIndexedDBStorageAdapter with fake-indexeddb', () => {
     await adapter.save(['doc', 'incremental', '2'], new Uint8Array([3, 4]))
     await adapter.save(['other', 'snapshot', '1'], new Uint8Array([9]))
 
-    expect(await adapter.load(['doc', 'incremental', '1'])).toEqual(new Uint8Array([1, 2]))
-    expect(await adapter.load(['missing'])).toBeUndefined()
+    expect(await readChunk(adapter, ['doc', 'incremental', '1'])).toEqual(new Uint8Array([1, 2]))
+    expect(await readChunk(adapter, ['missing'])).toBeUndefined()
     expect(await adapter.loadRange(['doc'])).toEqual([
       { key: ['doc', 'incremental', '1'], data: new Uint8Array([1, 2]) },
       { key: ['doc', 'incremental', '2'], data: new Uint8Array([3, 4]) },
@@ -103,22 +105,58 @@ describe('VaultIndexedDBStorageAdapter with fake-indexeddb', () => {
     const keys: StorageKey[] = Array.from({ length: 5 }, (_, i) => ['doc', 'incremental', `${i}`])
 
     await Promise.all(keys.map((key, i) => adapter.save(key, new Uint8Array([i]))))
-    await expect(Promise.all(keys.map(key => adapter.load(key)))).resolves.toHaveLength(5)
+    await expect(Promise.all(keys.map(key => readChunk(adapter, key)))).resolves.toHaveLength(5)
     await expect(adapter.loadRange(['doc'])).resolves.toHaveLength(5)
     await expect(adapter.loadPage(undefined, 2)).resolves.toHaveLength(2)
   })
 
-  it('throws from load and loadRange when a record fails to decode, and reports it', async () => {
+  it('throws from loadRange when a record fails to decode, and reports it', async () => {
     const onOpenFailure = vi.fn()
     const writer = create('corrupt-db', { version: 1, extraStores: ['meta'] })
     await writer.save(['doc', 'snapshot', 'bad'], new Uint8Array([1]))
     await writer.close()
 
     const adapter = create('corrupt-db', { version: 1, extraStores: ['meta'], codec: createSlowCodec(), onOpenFailure })
-    await expect(adapter.load(['doc', 'snapshot', 'bad'])).rejects.toThrow('unreadable record')
     await expect(adapter.loadRange(['doc'])).rejects.toThrow('unreadable record')
-    expect(onOpenFailure).toHaveBeenCalledTimes(2)
+    expect(onOpenFailure).toHaveBeenCalledTimes(1)
     expect(onOpenFailure).toHaveBeenCalledWith(['doc', 'snapshot', 'bad'], expect.any(Error))
+  })
+
+  describe('when the disk is full', () => {
+    const KEY = ['doc', 'snapshot', 'a']
+    const reporter = vi.fn()
+    let unregister: () => void
+
+    beforeEach(() => {
+      storageManager.resetQuotaExceededStatus()
+      reporter.mockClear()
+      unregister = storageManager.registerQuotaReporter(reporter)
+    })
+
+    afterEach(() => {
+      unregister()
+      vi.restoreAllMocks()
+    })
+
+    it.each<[string, (adapter: VaultIndexedDBStorageAdapter) => Promise<unknown>]>([
+      ['save', adapter => adapter.save(KEY, new Uint8Array([1]))],
+      ['remove', adapter => adapter.remove(KEY)],
+      ['loadRange', adapter => adapter.loadRange(['doc'])],
+      ['removeRange', adapter => adapter.removeRange(['doc'])],
+      ['has', adapter => adapter.has(['doc'])],
+    ])('reports it once from %s, and rejects', async (_, operate) => {
+      const adapter = create('full-db')
+      await adapter.save(KEY, new Uint8Array([1]))
+      const run = vi.spyOn(storageManager, 'runStorageOperation')
+      vi.spyOn(FakeIDBDatabase.prototype, 'transaction').mockImplementation(() => {
+        throw new DOMException('The disk is full', 'QuotaExceededError')
+      })
+
+      await expect(operate(adapter)).rejects.toThrow('The disk is full')
+
+      expect(reporter).toHaveBeenCalledTimes(1)
+      expect(run).toHaveBeenCalledTimes(1)
+    })
   })
 
   it('creates the document and meta stores at the given version', async () => {
@@ -143,7 +181,7 @@ describe('VaultIndexedDBStorageAdapter with fake-indexeddb', () => {
   it('doesn\'t block another tab deleting the database, or recreate it afterwards', async () => {
     const adapter = create('deleted-db')
     await adapter.save(['doc', 'snapshot'], new Uint8Array([1]))
-    const loading = adapter.load(['doc', 'snapshot'])
+    const loading = readChunk(adapter, ['doc', 'snapshot'])
 
     await deleteDatabase('deleted-db')
 
@@ -193,9 +231,9 @@ describe('VaultIndexedDBStorageAdapter with fake-indexeddb', () => {
     it('reopens a database that is still there', async () => {
       closeUnexpectedly(connections)
 
-      expect(await adapter.load(KEY)).toEqual(new Uint8Array([1]))
+      expect(await readChunk(adapter, KEY)).toEqual(new Uint8Array([1]))
       await adapter.save(KEY, new Uint8Array([2]))
-      expect(await adapter.load(KEY)).toEqual(new Uint8Array([2]))
+      expect(await readChunk(adapter, KEY)).toEqual(new Uint8Array([2]))
       expect(await adapter.getMeta('dsk')).toBe('wrapped')
     })
 
@@ -207,7 +245,7 @@ describe('VaultIndexedDBStorageAdapter with fake-indexeddb', () => {
       closeConnections()
       await deleteDatabase(NAME)
 
-      const results = await Promise.allSettled([adapter.save(KEY, new Uint8Array([2])), adapter.load(KEY)])
+      const results = await Promise.allSettled([adapter.save(KEY, new Uint8Array([2])), readChunk(adapter, KEY)])
       for (const result of results) {
         expect(result).toMatchObject({
           status: 'rejected',
@@ -220,16 +258,16 @@ describe('VaultIndexedDBStorageAdapter with fake-indexeddb', () => {
       // The next session's new database isn't this one's to use
       const next = create(NAME, { version: 1, extraStores: ['meta'] })
       await next.save(KEY, new Uint8Array([3]))
-      await expect(adapter.load(KEY)).rejects.toThrow('deleted')
-      expect(await next.load(KEY)).toEqual(new Uint8Array([3]))
+      await expect(readChunk(adapter, KEY)).rejects.toThrow('deleted')
+      expect(await readChunk(next, KEY)).toEqual(new Uint8Array([3]))
     })
 
     it('still closes for good for another tab after reopening', async () => {
       closeUnexpectedly(connections)
-      await adapter.load(KEY)
+      await readChunk(adapter, KEY)
       await deleteDatabase(NAME)
 
-      await expect(adapter.load(KEY)).rejects.toThrow('another tab')
+      await expect(readChunk(adapter, KEY)).rejects.toThrow('another tab')
       expect(await listDatabaseNames()).not.toContain(NAME)
     })
 
@@ -237,7 +275,7 @@ describe('VaultIndexedDBStorageAdapter with fake-indexeddb', () => {
       await adapter.close()
       closeUnexpectedly(connections)
 
-      await expect(adapter.load(KEY)).rejects.toThrow('Database is closed')
+      await expect(readChunk(adapter, KEY)).rejects.toThrow('Database is closed')
     })
   })
 })

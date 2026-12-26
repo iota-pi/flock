@@ -1,10 +1,9 @@
 import { settingsDocId, type ItemId } from '@vault/shared'
 import { AccountSettings } from '../AccountSettings'
-import { AutomergeRepoManager } from '../AutomergeRepoManager'
 import { AutomergeDocStore, AutomergeIndexManager, type RepoDoc } from '../docStore'
 import { ItemOperations } from '../ItemOperations'
 import { ItemSyncState } from '../ItemSyncState'
-import type { LocalDocs } from '../LocalDocs'
+import { LocalDocs } from '../LocalDocs'
 import type { LocalStorage } from '../localEncryption/openLocalStorage'
 import { OversizedItems } from '../OversizedItems'
 import { RecoveryManager } from '../RecoveryManager'
@@ -12,6 +11,7 @@ import { SnapshotSchedule } from '../SnapshotSchedule'
 import { IndexStore } from '../stores/IndexStore'
 import { SyncLogDatabase } from '../stores/SyncLogDatabase'
 import { toDocumentIdFromItemId, toVaultItemIdFromAutomergeId } from '../utils/automerge'
+import type { VaultIndexedDBStorageAdapter } from '../VaultIndexedDBStorageAdapter'
 import type { LayerContext } from './layerContext'
 
 export interface StorageLayerDeps {
@@ -28,7 +28,8 @@ export interface StorageLayer {
   indexStore: IndexStore
   syncLogDatabase: SyncLogDatabase
   itemSyncState: ItemSyncState
-  repoManager: AutomergeRepoManager
+  /** Where the docs are kept. Only `docs` and `docStore` use it. */
+  docStorage: VaultIndexedDBStorageAdapter
   docs: LocalDocs
   docStore: AutomergeDocStore
   indexManager: AutomergeIndexManager
@@ -48,14 +49,14 @@ export function buildStorageLayer(context: LayerContext, deps: StorageLayerDeps)
   const syncLogDatabase = new SyncLogDatabase(accountId)
   const itemSyncState = new ItemSyncState({ db: syncLogDatabase, session })
 
-  const repoManager = new AutomergeRepoManager(accountId, local.storage, {
+  const docStorage = local.storage
+  const docs = new LocalDocs(docStorage, {
     onChange: (documentId, doc) => deps.onDocChanged?.(toVaultItemIdFromAutomergeId(documentId), doc),
   })
-  const { docs } = repoManager
 
   const docStore = new AutomergeDocStore({
     docs,
-    storageAdapter: repoManager.storage,
+    storageAdapter: docStorage,
     codec: domain.codec,
     onLocalDataMissing: itemId => signals.raise.localDataMissing(itemId),
   })
@@ -121,7 +122,7 @@ export function buildStorageLayer(context: LayerContext, deps: StorageLayerDeps)
     indexStore,
     syncLogDatabase,
     itemSyncState,
-    repoManager,
+    docStorage,
     docs,
     docStore,
     indexManager,
