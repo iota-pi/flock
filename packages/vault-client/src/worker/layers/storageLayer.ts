@@ -16,7 +16,6 @@ import type { LayerContext } from './layerContext'
 
 export interface StorageLayerDeps {
   local: LocalStorage
-  docSaveDelayMs?: number
   /** Whether a document's sealed local records failed to decrypt this session */
   isLocallyUnreadable: (documentId: string) => boolean
   onDocChanged?: (itemId: ItemId, doc: RepoDoc) => void
@@ -50,7 +49,6 @@ export function buildStorageLayer(context: LayerContext, deps: StorageLayerDeps)
   const itemSyncState = new ItemSyncState({ db: syncLogDatabase, session })
 
   const repoManager = new AutomergeRepoManager(accountId, local.storage, {
-    saveDelayMs: deps.docSaveDelayMs,
     onChange: (documentId, doc) => deps.onDocChanged?.(toVaultItemIdFromAutomergeId(documentId), doc),
   })
   const { docs } = repoManager

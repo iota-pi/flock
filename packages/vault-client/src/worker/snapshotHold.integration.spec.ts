@@ -731,7 +731,6 @@ describe('holding a snapshot until the server\'s has merged', () => {
       const { a, itemId, version } = await itemEditedWhileAway()
       failFetches(a, 'missing key')
       await a.poll()
-      await a.flushDocs([itemId])
 
       await a.crash()
       await a.start()

@@ -96,8 +96,8 @@ export class AutomergeDocStore implements ItemLockCoordinator {
   }
 
   /**
-   * Writes the loaded docs of these items to storage now, rather than on the throttle. Throws
-   * if any save fails.
+   * Writes the changes to these items' loaded docs to storage, which nothing else does before shutdown.
+   * Throws if any save fails, leaving its changes in memory for the next.
    */
   async flushToStorage(itemIds: ItemId[]): Promise<void> {
     if (itemIds.length === 0) return

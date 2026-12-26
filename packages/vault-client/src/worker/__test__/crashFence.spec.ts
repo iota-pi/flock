@@ -26,20 +26,18 @@ describe('a device crash', () => {
   it('loses an edit the device had not stored', async () => {
     const a = await startDevice('device-a')
     const itemId = await a.create('item-1', { title: 'one' })
-    await a.flushDocs([itemId])
 
-    await a.edit(itemId, { title: 'two' })
-    await a.crash()
+    const edit = a.edit(itemId, { title: 'two' })
+    await a.crash(edit)
     await a.start()
 
     expect((await a.read(itemId))?.title).toBe('one')
   })
 
-  it('keeps an edit the device had stored', async () => {
+  it('keeps an edit that has returned', async () => {
     const a = await startDevice('device-a')
     const itemId = await a.create('item-1', { title: 'one' })
     await a.edit(itemId, { title: 'two' })
-    await a.flushDocs([itemId])
 
     await a.crash()
     await a.start()
@@ -68,7 +66,6 @@ describe('a device crash', () => {
 
     const crash = a.crash()
     await b.edit(itemId, { title: 'two' })
-    await b.flushDocs([itemId])
     await crash
     await b.restart()
 

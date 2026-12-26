@@ -89,7 +89,6 @@ describe('docs that are still loading', () => {
   it('counts a doc as not loaded until its data arrives', async () => {
     const a = await startDevice('device-a')
     const id = await a.create('item-1', { title: 'first' })
-    await a.flushDocs([id])
     await a.restart()
     const { docStore, repoManager } = a.services
     const release = holdLoads(a)
@@ -145,7 +144,6 @@ describe('docs that are still loading', () => {
   it('stops waiting for storage that never answers, and finds the doc if it loads later', async () => {
     const a = await startDevice('device-a')
     const id = await a.create('item-1', { title: 'first' })
-    await a.flushDocs([id])
     await a.restart()
     const { docStore, repoManager } = a.services
     const release = holdLoads(a)
