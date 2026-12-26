@@ -1161,6 +1161,26 @@ describe('sync log', () => {
       expect((await b.read(itemId))?.title).toBe('first')
       expect(b.services.puller.cursor).toBe(server.head)
     })
+
+    // Its name is the one a cancelled poll's error has. The sync stays requested, so without a backoff
+    // the next poll would start at once.
+    it('when the browser aborts a requested manifest sync\'s storage write, and backs off', async () => {
+      const a = await startDevice('device-a')
+      const { indexManager, manifestSyncManager, orchestrator, poller } = a.services
+      const executePoll = vi.spyOn(poller, 'executePoll')
+      vi.spyOn(indexManager, 'updateLastManifestSyncTime')
+        .mockRejectedValueOnce(new DOMException('The transaction was aborted', 'AbortError'))
+      manifestSyncManager.request('now')
+
+      expect(await orchestrator.pollNow()).toBe(false)
+
+      expect(await executePoll.mock.results[0].value).toBe('failure')
+      expect(orchestrator['pollState']).toMatchObject({ attempt: 1, phase: { kind: 'waiting', reason: 'backoff' } })
+      expect(manifestSyncManager.lastResult).toBeUndefined()
+
+      expect(await orchestrator.pollNow()).toBe(true)
+      expect(manifestSyncManager.lastResult).toEqual({ success: true })
+    })
   })
 
   describe('replacing an item from the server', () => {
