@@ -26,7 +26,10 @@ export type HydrateItemResult =
   | {
     status: 'success'
     itemId: ItemId
+    /** The item to list in the index, once its doc is stored */
     hydratedId?: ItemId
+    /** The item to tombstone in the index, once its doc is stored */
+    deletedId?: ItemId
     /** Whether the server has the item deleted, which has to be applied here */
     isServerDelete?: boolean
     /** Content decoded from a legacy format, which has to be uploaded as a snapshot */
@@ -304,10 +307,11 @@ export class ManifestHydrator {
     }
     const merged = stored.map(result => result.merged)
     const hydratedIds = stored.flatMap(({ hydratedId }) => (hydratedId ? [hydratedId] : []))
+    const tombstonedIds = stored.flatMap(({ deletedId }) => (deletedId ? [deletedId] : []))
     /** The items whose server copy merged, or is deleted */
     const settled = stored.map(({ itemId }) => itemId)
 
-    // The docs must be in storage before the index lists them, their base versions say this device
+    // The docs must be in storage before the index lists or tombstones them, their base versions say this device
     // has the snapshot, or their server heads move. Otherwise a crash before the docs are
     // stored leaves an item whose snapshot is never fetched again (rule 1), or heads whose changes it lacks.
     // Deletes are stored already, except for docs that can't be opened, which mustn't be written.
@@ -322,6 +326,9 @@ export class ManifestHydrator {
 
     if (hydratedIds.length > 0) {
       await this.deps.indexManager.addItemIds(hydratedIds)
+    }
+    if (tombstonedIds.length > 0) {
+      await this.deps.indexManager.removeItemIds(tombstonedIds)
     }
 
     // Before recording the base versions, which would stop manifest sync fetching the items again if this fails
@@ -428,12 +435,6 @@ export class ManifestHydrator {
     })
 
     const isDeleted = Boolean(hydrationResult?.isDeleted || tombstoneSet.has(itemId))
-    if (isDeleted) {
-      // The doc's delete goes first, or a crash between them leaves a tombstone over a live doc
-      await this.deps.docStore.flushToStorage([itemId])
-      await this.deps.indexManager.removeItemIds([itemId])
-    }
-
     if (hydrationResult?.hasLocalChanges) {
       this.deps.snapshotSchedule.markItemDirty(itemId, 0)
       await this.deps.onLocalChangesFound?.(itemId)
@@ -443,6 +444,7 @@ export class ManifestHydrator {
       status: 'success',
       itemId,
       hydratedId: isDeleted ? undefined : itemId,
+      deletedId: isDeleted ? itemId : undefined,
       merged: { itemId, version: serverVersion, heads: hydrationResult?.incomingHeads },
     }
   }
