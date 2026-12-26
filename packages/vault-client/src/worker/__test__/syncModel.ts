@@ -762,7 +762,7 @@ export class PollWithFailedDocWrites extends DeviceCommand {
   }
 }
 
-class AdvanceClock implements SyncCommand {
+export class AdvanceClock implements SyncCommand {
   constructor(readonly ms: number) {}
 
   check(): boolean {
@@ -1115,7 +1115,7 @@ class RaceSnapshots implements SyncCommand {
  * The account goes over one of its quotas, or back under it, so the server turns pushes (the daily
  * log quota) or snapshot uploads (the storage quota) away. Either defers every outbound write.
  */
-class SetQuota implements SyncCommand {
+export class SetQuota implements SyncCommand {
   constructor(readonly quota: 'log' | 'storage', readonly isOver: boolean) {}
 
   check(): boolean {
