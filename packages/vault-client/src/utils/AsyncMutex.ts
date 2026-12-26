@@ -65,15 +65,4 @@ export class KeyedAsyncMutex<K> {
       await lock.catch(() => {})
     }
   }
-
-  /**
-   * Clears in-flight lock tracking for a key, or all keys if omitted.
-   */
-  clear(key?: K): void {
-    if (key !== undefined) {
-      this.locks.delete(key)
-    } else {
-      this.locks.clear()
-    }
-  }
 }

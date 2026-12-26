@@ -103,7 +103,7 @@ describe('edits that lost their pending mark', () => {
     vi.spyOn(a.services.itemSyncState, 'isHeld').mockImplementation(id => id === held)
     const mark = vi.spyOn(a.services.changeOutbox, 'mark')
 
-    await a.services.manifestSyncManager.sync('now', new AbortController().signal)
+    await a.services.manifestSyncManager.sync(new AbortController().signal)
 
     expect(mark).not.toHaveBeenCalled()
   })

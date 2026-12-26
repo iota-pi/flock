@@ -78,10 +78,6 @@ export type ManifestMode = 'now' | 'force'
 /** What a manifest sync that fetched the manifest came to: `success` if it merged every item */
 export type ManifestPhaseResult = { success: boolean }
 
-function strongerMode(a: ManifestMode | undefined, b: ManifestMode): ManifestMode {
-  return a === 'force' ? a : b
-}
-
 /**
  * A time this device recorded, or 0 if it's later than now. The clock was ahead then and has since been
  * corrected, so whatever counts from that time would otherwise wait until real time caught up with it.
@@ -109,7 +105,7 @@ export class ManifestSyncManager {
 
   /** Requests a sync at `mode` or stronger, which the next poll runs unless a sync starts before then */
   request(mode: ManifestMode): void {
-    this.requested = strongerMode(this.requested, mode)
+    if (this.requested !== 'force') this.requested = mode
   }
 
   /** The result of the last sync that didn't throw, a new object each time, or undefined before one */
@@ -141,23 +137,23 @@ export class ManifestSyncManager {
     const now = Date.now()
     const dueAt = this.getDueAt(now)
     if (dueAt !== undefined && now < dueAt) return null
-    return this.sync('now', signal)
+    return this.sync(signal)
   }
 
   /**
-   * Runs a sync at `mode`, or at the requested one if that's stronger. It takes the request as it
+   * Runs a sync at the requested mode, or at `now` if none is requested. It takes the request as it
    * starts, so one made while it runs waits for the next sync, and puts it back if it throws.
    *
    * A manifest that can't be fetched throws, which fails the poll (rule 4). An abort or a shutdown
    * throws too, so the poll stops there. Items that fail to hydrate don't throw: they are left for the
    * next sync.
    */
-  async sync(mode: ManifestMode, signal: AbortSignal): Promise<ManifestPhaseResult> {
+  async sync(signal: AbortSignal): Promise<ManifestPhaseResult> {
     checkAlive(signal, this.isAlive)
     const { requested } = this
     this.requested = undefined
     try {
-      const result = await this.executeSync(strongerMode(requested, mode), signal)
+      const result = await this.executeSync(requested ?? 'now', signal)
       this.lastSyncResult = result
       return result
     } catch (error) {

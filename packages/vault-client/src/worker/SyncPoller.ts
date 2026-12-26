@@ -80,7 +80,7 @@ export class SyncPoller {
   private async catchUp(signal: AbortSignal): Promise<void> {
     const { puller, manifestSync } = this.deps
     if (puller.isCaughtUp) return
-    await manifestSync.sync('now', signal)
+    await manifestSync.sync(signal)
     puller.onCatchUpSynced()
   }
 }

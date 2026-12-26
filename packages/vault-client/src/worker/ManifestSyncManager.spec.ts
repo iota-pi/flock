@@ -178,7 +178,7 @@ describe('ManifestSyncManager', () => {
     it('stops the poll, with nothing requested, and never talks to the server', async () => {
       const manager = createManager({ ...depsObj, session: shutDownSession() })
 
-      await expect(manager.sync('now', new AbortController().signal)).rejects.toThrow(AbortError)
+      await expect(manager.sync(new AbortController().signal)).rejects.toThrow(AbortError)
       await expect(manager.runDue(new AbortController().signal)).rejects.toThrow(AbortError)
       expect(manager.getDueAt()).toBeUndefined()
 
@@ -385,7 +385,7 @@ describe('ManifestSyncManager', () => {
       it('uses up the request with a sync the poll runs itself, so nothing is left for later', async () => {
         manifestSyncManager.request('now')
 
-        await manifestSyncManager.sync('now', signal())
+        await manifestSyncManager.sync(signal())
 
         expect(mockFetchManifest).toHaveBeenCalledTimes(1)
         expect(await manifestSyncManager.runDue(signal())).toBeNull()
@@ -398,16 +398,16 @@ describe('ManifestSyncManager', () => {
           mockFetchSnapshotsByIds.mockResolvedValue({ items: [] })
         })
 
-        it('isn\'t fetched at the mode the poll runs a sync at', async () => {
-          await manifestSyncManager.sync('now', signal())
+        it('isn\'t fetched by a sync the poll runs with nothing requested', async () => {
+          await manifestSyncManager.sync(signal())
 
           expect(mockFetchSnapshotsByIds).not.toHaveBeenCalled()
         })
 
-        it('runs at the requested mode if it\'s stronger than the poll\'s', async () => {
+        it('is fetched by a sync the poll runs itself once a forced one is requested', async () => {
           manifestSyncManager.request('force')
 
-          await manifestSyncManager.sync('now', signal())
+          await manifestSyncManager.sync(signal())
 
           expect(mockFetchSnapshotsByIds).toHaveBeenCalledTimes(1)
         })
@@ -476,7 +476,7 @@ describe('ManifestSyncManager', () => {
       it('leaves nothing requested when a sync the poll runs itself throws', async () => {
         mockFetchManifest.mockRejectedValueOnce(new TypeError(FETCH_FAILED))
 
-        await expect(manifestSyncManager.sync('now', signal())).rejects.toThrow(FETCH_FAILED)
+        await expect(manifestSyncManager.sync(signal())).rejects.toThrow(FETCH_FAILED)
 
         expect(isRequested()).toBe(false)
       })

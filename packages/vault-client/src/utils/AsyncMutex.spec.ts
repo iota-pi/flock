@@ -162,17 +162,4 @@ describe('KeyedAsyncMutex', () => {
     await idle
     expect(done).toBe(true)
   })
-
-  it('supports clear()', async () => {
-    const mutex = new KeyedAsyncMutex<string>()
-    let release!: () => void
-    const task = new Promise<void>(r => { release = r })
-
-    void mutex.runExclusive('a', () => task)
-    let idleAfterClear = false
-    mutex.clear('a')
-    await mutex.waitForIdle('a').then(() => { idleAfterClear = true })
-    expect(idleAfterClear).toBe(true)
-    release()
-  })
 })

@@ -55,7 +55,8 @@ export class ItemRecoveryService {
     // Between polls, so none can move the cursor past the item's rows again before the copy is gone
     await orchestrator.runBetweenPolls(async () => {
       // A copy that has loaded is readable, such as one an earlier try restored before it failed. It's
-      // only fetched again, rather than deleting a copy that may hold changes the server lacks. This waits for one that's still loading, since it may hold changes that were never pushed.
+      // only fetched again, rather than deleting a copy that may hold changes the server lacks. This waits
+      // for one that's still loading, since it may hold changes that were never pushed.
       const loaded = await docStore.readItemSnapshot(itemId)
       const isReadable = loaded !== null && Object.keys(loaded).length > 0
       // Both saved first. A crash then can't leave the copy gone and the cursor past the rows that restore
