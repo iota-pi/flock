@@ -563,7 +563,7 @@ export class SyncWorkerContext {
    */
   private handleOpenFailure(key: string[], error: unknown): void {
     const [documentId] = key
-    // automerge-repo, which builds before `LocalDocs` used, stored an ID of its own, which isn't a document
+    // Builds before `LocalDocs` also stored an ID for the storage itself, which isn't a document
     if (key.length < 2 || this.unreadableDocuments.has(documentId)) return
     this.unreadableDocuments.add(documentId)
     const itemId = toVaultItemIdFromAutomergeId(documentId as DocumentId)

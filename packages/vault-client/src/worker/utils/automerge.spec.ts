@@ -1,7 +1,5 @@
-import { interpretAsDocumentId, stringifyAutomergeUrl, type BinaryDocumentId } from '@automerge/automerge-repo/slim'
 import * as Automerge from '@automerge/automerge/slim'
 import bs58check from 'bs58check'
-import { assert, property, string } from 'fast-check'
 import type { ItemId } from '@vault/shared'
 import {
   frontierOf,
@@ -25,13 +23,6 @@ describe('automerge utils', () => {
     ])('stores %j under %s', (itemId, documentId) => {
       expect(toDocumentIdFromItemId(itemId as ItemId)).toBe(documentId)
       expect(toVaultItemIdFromAutomergeId(documentId as DocumentId)).toBe(itemId)
-    })
-
-    it('gives the IDs that automerge-repo does, which older builds stored docs under', () => {
-      assert(property(string({ unit: 'binary' }), itemId => {
-        const binary = new TextEncoder().encode(itemId) as BinaryDocumentId
-        expect(toDocumentIdFromItemId(itemId as ItemId)).toBe(interpretAsDocumentId(stringifyAutomergeUrl(binary)))
-      }))
     })
 
     it('returns IDs it did not encode as they are', () => {

@@ -17,23 +17,7 @@ __metadata:
   languageName: node
   linkType: hard
 
-"@automerge/automerge-repo@npm:2.6.0-alpha.3":
-  version: 2.6.0-alpha.3
-  resolution: "@automerge/automerge-repo@npm:2.6.0-alpha.3"
-  dependencies:
-    "@automerge/automerge": "npm:^3.2.6"
-    bs58check: "npm:^4.0.0"
-    cbor-x: "npm:^1.6.4"
-    debug: "npm:^4.4.3"
-    eventemitter3: "npm:^5.0.4"
-    fast-sha256: "npm:^1.3.0"
-    uuid: "npm:^14.0.1"
-    xstate: "npm:^5.32.4"
-  checksum: 10c0/ee4a3ee145c03bbb054347c8228c3d28095284410d3b9e4c1de68125918baa48ccefae295f9839757e8bbf328cce72a1958ca04d644ed9bd4071d8cb6bff91aa
-  languageName: node
-  linkType: hard
-
-"@automerge/automerge@npm:^3.2.6, @automerge/automerge@npm:^3.5.0":
+"@automerge/automerge@npm:^3.5.0":
   version: 3.5.0
   resolution: "@automerge/automerge@npm:3.5.0"
   checksum: 10c0/84c69eef62cb7af0024895fe2136dada677001df73d7cea7e0a3a7eb77fc9d8b03dab00c8178754a579d4399eea75601cea7d481cd16f1100568725cf67129b6
@@ -1754,48 +1738,6 @@ __metadata:
     hashery: "npm:^1.5.1"
     keyv: "npm:^5.6.0"
   checksum: 10c0/99e901accd71eeb0bce91484d6c66d7ef2c731b541561eb5dc9ea7fed78bdc0b65e5dd2a80edde50191143bcfc5f238fc4742475b32e82d43b43eea224038e35
-  languageName: node
-  linkType: hard
-
-"@cbor-extract/cbor-extract-darwin-arm64@npm:2.2.2":
-  version: 2.2.2
-  resolution: "@cbor-extract/cbor-extract-darwin-arm64@npm:2.2.2"
-  conditions: os=darwin & cpu=arm64
-  languageName: node
-  linkType: hard
-
-"@cbor-extract/cbor-extract-darwin-x64@npm:2.2.2":
-  version: 2.2.2
-  resolution: "@cbor-extract/cbor-extract-darwin-x64@npm:2.2.2"
-  conditions: os=darwin & cpu=x64
-  languageName: node
-  linkType: hard
-
-"@cbor-extract/cbor-extract-linux-arm64@npm:2.2.2":
-  version: 2.2.2
-  resolution: "@cbor-extract/cbor-extract-linux-arm64@npm:2.2.2"
-  conditions: os=linux & cpu=arm64
-  languageName: node
-  linkType: hard
-
-"@cbor-extract/cbor-extract-linux-arm@npm:2.2.2":
-  version: 2.2.2
-  resolution: "@cbor-extract/cbor-extract-linux-arm@npm:2.2.2"
-  conditions: os=linux & cpu=arm
-  languageName: node
-  linkType: hard
-
-"@cbor-extract/cbor-extract-linux-x64@npm:2.2.2":
-  version: 2.2.2
-  resolution: "@cbor-extract/cbor-extract-linux-x64@npm:2.2.2"
-  conditions: os=linux & cpu=x64
-  languageName: node
-  linkType: hard
-
-"@cbor-extract/cbor-extract-win32-x64@npm:2.2.2":
-  version: 2.2.2
-  resolution: "@cbor-extract/cbor-extract-win32-x64@npm:2.2.2"
-  conditions: os=win32 & cpu=x64
   languageName: node
   linkType: hard
 
@@ -4853,7 +4795,6 @@ __metadata:
   resolution: "@vault/client@workspace:packages/vault-client"
   dependencies:
     "@automerge/automerge": "npm:^3.5.0"
-    "@automerge/automerge-repo": "npm:2.6.0-alpha.3"
     "@trpc/client": "npm:^11.36.14"
     "@trpc/server": "npm:^11.36.14"
     "@vault/server": "workspace:*"
@@ -5746,49 +5687,6 @@ __metadata:
   languageName: node
   linkType: hard
 
-"cbor-extract@npm:^2.2.2":
-  version: 2.2.2
-  resolution: "cbor-extract@npm:2.2.2"
-  dependencies:
-    "@cbor-extract/cbor-extract-darwin-arm64": "npm:2.2.2"
-    "@cbor-extract/cbor-extract-darwin-x64": "npm:2.2.2"
-    "@cbor-extract/cbor-extract-linux-arm": "npm:2.2.2"
-    "@cbor-extract/cbor-extract-linux-arm64": "npm:2.2.2"
-    "@cbor-extract/cbor-extract-linux-x64": "npm:2.2.2"
-    "@cbor-extract/cbor-extract-win32-x64": "npm:2.2.2"
-    node-gyp: "npm:latest"
-    node-gyp-build-optional-packages: "npm:5.1.1"
-  dependenciesMeta:
-    "@cbor-extract/cbor-extract-darwin-arm64":
-      optional: true
-    "@cbor-extract/cbor-extract-darwin-x64":
-      optional: true
-    "@cbor-extract/cbor-extract-linux-arm":
-      optional: true
-    "@cbor-extract/cbor-extract-linux-arm64":
-      optional: true
-    "@cbor-extract/cbor-extract-linux-x64":
-      optional: true
-    "@cbor-extract/cbor-extract-win32-x64":
-      optional: true
-  bin:
-    download-cbor-prebuilds: bin/download-prebuilds.js
-  checksum: 10c0/2559078c8c6ad2f25424fd50b9f81ce59138bb1ab483b82f2fd43c9531699a5cf3c87fe9e5ab2ffc244967bc2ff9546afa712fcedde485c617a34ff14f8fd90a
-  languageName: node
-  linkType: hard
-
-"cbor-x@npm:^1.6.4":
-  version: 1.6.6
-  resolution: "cbor-x@npm:1.6.6"
-  dependencies:
-    cbor-extract: "npm:^2.2.2"
-  dependenciesMeta:
-    cbor-extract:
-      optional: true
-  checksum: 10c0/674e952750dad24f8546a84e7fde3955bcf601397d7d40337f0d222d98d2e9ebe463b33694380f3330942a0ec607a8ddee02358fe023d3706722273cf963b73b
-  languageName: node
-  linkType: hard
-
 "chai@npm:^6.3.0":
   version: 6.3.0
   resolution: "chai@npm:6.3.0"
@@ -6333,7 +6231,7 @@ __metadata:
   languageName: node
   linkType: hard
 
-"detect-libc@npm:^2.0.1, detect-libc@npm:^2.0.3":
+"detect-libc@npm:^2.0.3":
   version: 2.1.2
   resolution: "detect-libc@npm:2.1.2"
   checksum: 10c0/acc675c29a5649fa1fb6e255f993b8ee829e510b6b56b0910666949c80c364738833417d0edb5f90e4e46be17228b0f2b66a010513984e18b15deeeac49369c4
@@ -7109,7 +7007,7 @@ __metadata:
   languageName: node
   linkType: hard
 
-"eventemitter3@npm:^5.0.1, eventemitter3@npm:^5.0.4":
+"eventemitter3@npm:^5.0.1":
   version: 5.0.4
   resolution: "eventemitter3@npm:5.0.4"
   checksum: 10c0/575b8cac8d709e1473da46f8f15ef311b57ff7609445a7c71af5cd42598583eee6f098fa7a593e30f27e94b8865642baa0689e8fa97c016f742abdb3b1bf6d9a
@@ -7241,13 +7139,6 @@ __metadata:
   dependencies:
     fast-decode-uri-component: "npm:^1.0.1"
   checksum: 10c0/e8223273a9b199722f760f5a047a77ad049a14bd444b821502cb8218f5925e3a5fffb56b64389bca73ab2ac6f1aa7aebbe4e203e5f6e53ff5978de97c0fde4e3
-  languageName: node
-  linkType: hard
-
-"fast-sha256@npm:^1.3.0":
-  version: 1.3.0
-  resolution: "fast-sha256@npm:1.3.0"
-  checksum: 10c0/87f9e4baa7639576cf60a2b6235c9f436e1a1c52323abbd8a705b5bea8355500acf176f2aed0c14f2ecd6d6007e26151461bab2f27b8953bcca8d9d6b76a86e4
   languageName: node
   linkType: hard
 
@@ -9304,19 +9195,6 @@ __metadata:
   version: 1.4.0
   resolution: "natural-compare@npm:1.4.0"
   checksum: 10c0/f5f9a7974bfb28a91afafa254b197f0f22c684d4a1731763dda960d2c8e375b36c7d690e0d9dc8fba774c537af14a7e979129bca23d88d052fbeb9466955e447
-  languageName: node
-  linkType: hard
-
-"node-gyp-build-optional-packages@npm:5.1.1":
-  version: 5.1.1
-  resolution: "node-gyp-build-optional-packages@npm:5.1.1"
-  dependencies:
-    detect-libc: "npm:^2.0.1"
-  bin:
-    node-gyp-build-optional-packages: bin.js
-    node-gyp-build-optional-packages-optional: optional.js
-    node-gyp-build-optional-packages-test: build-test.js
-  checksum: 10c0/f9fad2061c48fb0fc90831cd11d6a7670d731d22a5b00c7d3441b43b4003543299ff64ff2729afe2cefd7d14928e560d469336e5bb00f613932ec2cd56b3665b
   languageName: node
   linkType: hard
 
@@ -11925,15 +11803,6 @@ __metadata:
   languageName: node
   linkType: hard
 
-"uuid@npm:^14.0.1":
-  version: 14.0.3
-  resolution: "uuid@npm:14.0.3"
-  bin:
-    uuid: dist-node/bin/uuid
-  checksum: 10c0/e56e610ae3bd1ca099244e01ee5eff502675ede4601d971b80fff993ad97236c80197340113f759e6ead501ee6a8d52648f6deef1332ce9f192c4720f4891f62
-  languageName: node
-  linkType: hard
-
 "verror@npm:1.10.0":
   version: 1.10.0
   resolution: "verror@npm:1.10.0"
@@ -12486,13 +12355,6 @@ __metadata:
     is-wsl: "npm:^3.1.0"
     powershell-utils: "npm:^0.2.0"
   checksum: 10c0/535a7684d63d9dd0b4349997f81ebb38705809031f354bd0d3ec2e74ebaf94d21f2fbbf4f149e1832474827867ced07b5aadc256a17f9cfd3e70d2f9047dee8e
-  languageName: node
-  linkType: hard
-
-"xstate@npm:^5.32.4":
-  version: 5.33.3
-  resolution: "xstate@npm:5.33.3"
-  checksum: 10c0/121a5491dc9e062d960666edfd29cf6429b534e2dd5c4e4d3990ffc436066ec2acf6bf18f61b1c401edd26c52b7ac41c416efaa38db036506734841524e3ffff
   languageName: node
   linkType: hard
 

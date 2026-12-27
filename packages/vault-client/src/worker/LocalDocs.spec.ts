@@ -1,15 +1,14 @@
+import { createHash } from 'node:crypto'
 import * as Automerge from '@automerge/automerge/slim'
 import {
   docIdOf,
   largeDoc,
-  largeDocBinary,
   openEngineDocs,
-  openRepoDocs,
   randomText,
   TestDisk,
   type DocStorage,
-  type OpenDocStorage,
 } from './__test__/docStorageHarness'
+import earlierBuildChunks from './__test__/earlierBuildChunks.json'
 import { LocalDocs, NoStoredChangesError, type LocalDocHandle, type LocalDocsOptions } from './LocalDocs'
 import type { RepoDoc } from './docStore/AutomergeDocStore'
 
@@ -29,118 +28,94 @@ describe('LocalDocs', () => {
 
   const editsIn = (doc: object | null) => Object.keys(doc ?? {}).filter(key => key.startsWith('edit-')).sort()
 
-  describe('on the same disk as automerge-repo', () => {
-    async function session<T>(
-      open: OpenDocStorage,
-      task: (docs: DocStorage, adapter: ReturnType<TestDisk['openAdapter']>) => Promise<T>,
-    ): Promise<T> {
-      const adapter = disk.openAdapter()
-      const docs = open(adapter)
+  // `earlierBuildChunks.json` holds what builds before `LocalDocs` stored for the history below, recorded from
+  // the library they used (automerge-repo 2.6.0-alpha.3): the keys after each version, and every chunk's bytes.
+  // Never regenerate it from `LocalDocs`.
+  describe('on the same disk as an earlier build', () => {
+    const recorded: { steps: string[][]; chunks: Record<string, string> } = earlierBuildChunks
+
+    /** The doc after each step. Its actor and times are fixed, so that its heads are always the same. */
+    function createVersions(): Automerge.Doc<RepoDoc>[] {
+      const empty = Automerge.init<RepoDoc>({ actor: 'aa' })
+      const versions = [Automerge.change(empty, { time: 0 }, draft => { draft.body = randomText(1500, 1) })]
+      for (let n = 0; n < recorded.steps.length - 1; n += 1) {
+        const edited = Automerge.clone(versions[n], { actor: 'aa' })
+        versions.push(Automerge.change(edited, { time: 0 }, draft => { draft[`edit-${n}`] = randomText(400, n + 100) }))
+      }
+      return versions
+    }
+
+    const isSnapshot = (key: string) => key.startsWith('snapshot/')
+    const sha256 = (data: string | Uint8Array) => createHash('sha256').update(data).digest('hex')
+
+    async function writeRecorded(keys: Iterable<string>): Promise<void> {
+      for (const key of keys) {
+        await disk.write([id, ...key.split('/')], new Uint8Array(Buffer.from(recorded.chunks[key], 'base64')))
+      }
+    }
+
+    async function withDocs<T>(task: (docs: DocStorage) => Promise<T>): Promise<T> {
+      const docs = openEngineDocs(disk.openAdapter())
       try {
-        return await task(docs, adapter)
+        return await task(docs)
       } finally {
         await docs.close()
       }
     }
 
-    /** Stores a doc if there is none, then `count` edits one at a time, numbered from `from` */
-    async function write(open: OpenDocStorage, from: number, count: number): Promise<void> {
-      await session(open, async docs => {
-        const isNew = (await disk.keys(id)).length === 0
-        const handle = isNew ? docs.import(largeDocBinary(), id) : await docs.find(id)
-        await docs.flush([id])
-        for (let n = from; n < from + count; n += 1) {
-          edit(handle, n)
-          await docs.flush([id])
-        }
-      })
-    }
-
-    async function read(open: OpenDocStorage): Promise<{ edits: string[]; heads: string[] }> {
-      return session(open, async docs => {
-        const doc = (await docs.find(id)).doc() as Automerge.Doc<RepoDoc>
-        return { edits: editsIn(doc), heads: Automerge.getHeads(doc) }
-      })
-    }
-
-    const kinds = async () => (await disk.keys(id)).map(key => key.split('/')[1])
-
-    describe.each([
-      { from: 'automerge-repo', to: 'LocalDocs', openFirst: openRepoDocs, openSecond: openEngineDocs },
-      { from: 'LocalDocs', to: 'automerge-repo', openFirst: openEngineDocs, openSecond: openRepoDocs },
-    ])('written by $from and opened by $to', ({ openFirst, openSecond }) => {
-      it('has the same doc, from a snapshot alone or with incremental chunks', async () => {
-        await write(openFirst, 0, 0)
-        expect(await kinds()).toEqual(['snapshot'])
-        expect(await read(openSecond)).toEqual(await read(openFirst))
-
-        await write(openFirst, 0, 3)
-        expect(await kinds()).toEqual(['incremental', 'incremental', 'incremental', 'snapshot'])
-        const second = await read(openSecond)
-        expect(second.edits).toHaveLength(3)
-        expect(second).toEqual(await read(openFirst))
-      })
-
-      it('keeps every edit as each takes over from the other, through compactions', async () => {
-        const seen = new Set<number>()
-        for (let round = 0; round < 6; round += 1) {
-          await write(round % 2 === 0 ? openFirst : openSecond, round * 5, 5)
-          seen.add((await kinds()).length)
-          expect((await read(openSecond)).edits).toHaveLength((round + 1) * 5)
-          expect((await read(openFirst)).edits).toHaveLength((round + 1) * 5)
-        }
-        // Some rounds ended with fewer chunks than others, since they compacted
-        expect(seen.size).toBeGreaterThan(1)
-        expect((await kinds()).filter(kind => kind === 'snapshot')).toHaveLength(1)
-      })
-
-      it('opens and clears what an interrupted compaction left', async () => {
-        await write(openFirst, 0, 3)
-        // Stops a compaction as soon as its snapshot is stored
-        let made = 3
-        await session(openFirst, async (docs, adapter) => {
-          const handle = await docs.find(id)
-          vi.spyOn(adapter, 'remove').mockRejectedValue(new Error('The device crashed'))
-          while ((await kinds()).filter(kind => kind === 'snapshot').length < 2) {
-            edit(handle, made)
-            made += 1
-            await docs.flush([id]).catch(() => {})
-          }
-        })
-
-        expect((await read(openSecond)).edits).toHaveLength(made)
-        await write(openSecond, made, 12)
-        expect((await kinds()).filter(kind => kind === 'snapshot')).toHaveLength(1)
-        expect((await read(openSecond)).edits).toHaveLength(made + 12)
-        expect((await read(openFirst)).edits).toHaveLength(made + 12)
-      })
+    it('opens what it stored, with and without incremental chunks', async () => {
+      const versions = createVersions()
+      for (const [step, keys] of recorded.steps.entries()) {
+        disk = await TestDisk.create()
+        await writeRecorded(keys)
+        const doc = await withDocs(async docs => (await docs.find(id)).doc() as Automerge.Doc<RepoDoc>)
+        expect(doc).toEqual(versions[step])
+        expect(Automerge.getHeads(doc)).toEqual(Automerge.getHeads(versions[step]))
+      }
     })
 
-    it('stores the same doc under the same chunk keys', async () => {
-      // One history, applied by each to a disk of its own, so that nothing but the storage differs
-      const versions: Uint8Array[] = [largeDocBinary()]
-      let doc = Automerge.load<RepoDoc>(versions[0])
-      for (let n = 0; n < 12; n += 1) {
-        doc = Automerge.change(doc, draft => { draft[`edit-${n}`] = randomText(600, n) })
-        versions.push(Automerge.save(doc))
+    it('stores the same chunks as it did, so that it can open them after a rollback', async () => {
+      const versions = createVersions()
+      await withDocs(async docs => {
+        for (const [step, version] of versions.entries()) {
+          docs.import(Automerge.save(version), id)
+          await docs.flush([id])
+          const keys = (await disk.keys(id)).map(key => key.slice(id.length + 1))
+          const expected = recorded.steps[step]
+          expect(keys.filter(isSnapshot)).toEqual(expected.filter(isSnapshot))
+          expect(keys).toHaveLength(expected.length)
+        }
+      })
+      // Incremental chunks are compared by how they're keyed, since an Automerge update may compress them differently
+      const recordedChunks = Object.entries(recorded.chunks)
+        .map(([key, data]) => ({ key: key.split('/'), data: Buffer.from(data, 'base64') }))
+      const stored = (await disk.chunks(id)).map(({ key, data }) => ({ key: key.slice(1), data: data! }))
+      for (const chunks of [recordedChunks, stored]) {
+        const incremental = chunks.filter(({ key }) => key[0] === 'incremental')
+        expect(incremental.length).toBeGreaterThan(0)
+        for (const { key, data } of incremental) expect(key).toEqual(['incremental', sha256(data)])
       }
+    })
 
-      async function keysAfterEach(open: OpenDocStorage): Promise<string[][]> {
-        disk = await TestDisk.create()
-        return session(open, async docs => {
-          const keys: string[][] = []
-          for (const version of versions) {
-            docs.import(version, id)
-            await docs.flush([id])
-            keys.push(await disk.keys(id))
-          }
-          return keys
-        })
-      }
+    it('opens and clears what its interrupted compaction left', async () => {
+      const compacted = recorded.steps.findIndex((keys, step) => step > 0 && keys.length === 1)
+      // Its new snapshot was stored, but none of the old chunks removed
+      const keys = new Set([...recorded.steps[compacted - 1], ...recorded.steps[compacted]])
+      expect(Array.from(keys).filter(isSnapshot)).toHaveLength(2)
+      await writeRecorded(keys)
 
-      const keys = await keysAfterEach(openEngineDocs)
-      expect(keys).toEqual(await keysAfterEach(openRepoDocs))
-      expect(keys.map(({ length }) => length)).toEqual(expect.arrayContaining([1, 2, 3]))
+      await withDocs(async docs => {
+        const handle = await docs.find(id)
+        expect(editsIn(handle.doc())).toHaveLength(compacted)
+        let made = compacted
+        do {
+          edit(handle, made)
+          made += 1
+          await docs.flush([id])
+          expect(made).toBeLessThan(50)
+        } while ((await disk.keys(id)).length > 1)
+        expect(editsIn(await disk.readDoc(id))).toHaveLength(made)
+      })
     })
   })
 
@@ -309,7 +284,7 @@ describe('LocalDocs', () => {
       expect(stored).toEqual(expect.arrayContaining([...editsIn(handle.doc()), ...editsIn((await other.docs.find(id)).doc())]))
     })
 
-    it('leaves a sync state that automerge-repo kept alone, even one it can\'t open', async () => {
+    it('leaves a sync state that an earlier build kept alone, even one it can\'t open', async () => {
       await store(2)
       const onOpenFailure = vi.fn()
       const syncState = [id, 'sync-state', 'peer']

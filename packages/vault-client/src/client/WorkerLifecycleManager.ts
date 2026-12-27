@@ -430,7 +430,7 @@ export class WorkerLifecycleManager {
     return session
   }
 
-  /** Opens the account's repo in a new session's worker and loads its items */
+  /** Opens the account's docs in a new session's worker and loads its items */
   private async initSession(
     session: WorkerSession,
     { accountId, vaultKey, onlineState, signal, isCurrent }: {
