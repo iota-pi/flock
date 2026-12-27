@@ -135,7 +135,7 @@ Other items failing to sync changes none of these. The reset is stored, so if th
 - `'success'` resets backoff. Return it only when the whole cycle had no errors.
 - `'failure'` backs off exponentially. Return it whenever any phase throws.
 - `'auth-failure'` pauses polling until a flush, a forced poll (`pollNow`) or a restart, and tells the user the session has expired. Return it only when the server refused the session.
-- `'no-poll'` leaves backoff unchanged, for example when the poll was aborted.
+- `'no-poll'` leaves backoff unchanged. Return it only when the poll's own signal aborted, or the session is offline or shut down. An error's name doesn't show that: a storage transaction the browser aborts throws an `AbortError` too, and is a failure.
 
 If any I/O throws and the poll still reports `'success'`, backoff resets while `hasImmediatePendingPulls()` stays true, and the result is a 0ms re-poll loop. The schedule is a pure function (`transitionPoll` in `pollSchedule.ts`), whose spec pins this: a failure never schedules at 0ms, even with a flush pending or more pages to pull.
 

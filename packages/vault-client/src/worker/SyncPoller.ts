@@ -57,12 +57,12 @@ export class SyncPoller {
       await this.deps.snapshots.pushDue(signal)
       return 'success'
     } catch (error) {
-      const classified = classifySyncError(error)
-      if (classified.isAbort || signal.aborted || !this.isOperational) {
+      // Not by the error's name: a storage transaction the browser aborts throws an `AbortError` too (rule 4)
+      if (signal.aborted || !this.isOperational) {
         return 'no-poll'
       }
 
-      if (classified.isAuth) {
+      if (classifySyncError(error).isAuth) {
         log.error('Auth failure during polling', error)
         return 'auth-failure'
       }

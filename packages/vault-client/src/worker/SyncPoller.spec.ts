@@ -165,6 +165,30 @@ describe('SyncPoller', () => {
       expect(await poller.executePoll()).toBe('auth-failure')
     })
 
+    it.each([
+      ['a storage transaction the browser aborted', () => new DOMException('The transaction was aborted', 'AbortError')],
+      ['a lookup that timed out', () => new AbortError()],
+      ['an error caused by one', () => new Error('Saving failed', { cause: new DOMException('Aborted', 'AbortError') })],
+    ])('reports %s as a failure while the poll itself is live', async (_name, createError) => {
+      manifestSync.runDue.mockRejectedValue(createError())
+
+      expect(await poller.executePoll()).toBe('failure')
+    })
+
+    it.each([
+      ['its signal aborts', (controller: AbortController) => controller.abort()],
+      ['the device goes offline', () => session.setOnline(false)],
+      ['the session shuts down', () => session.markShutdown()],
+    ])('reports no poll when %s while a phase runs, whatever the phase throws', async (_name, cancel) => {
+      const controller = new AbortController()
+      manifestSync.runDue.mockImplementation(async () => {
+        cancel(controller)
+        throw new Error('failed')
+      })
+
+      expect(await poller.executePoll(controller.signal)).toBe('no-poll')
+    })
+
     it('reports an aborted poll as no poll', async () => {
       const controller = new AbortController()
       controller.abort()
