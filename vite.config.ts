@@ -18,7 +18,8 @@ const config: UserConfig = {
       filename: 'service-worker.ts',
       injectManifest: {
         rollupFormat: 'es',
-        maximumFileSizeToCacheInBytes: 4 * 1024 * 1024,
+        // Must fit the Automerge wasm (4.7 MB in 3.6), which the app needs offline. The build fails if it does not.
+        maximumFileSizeToCacheInBytes: 6 * 1024 * 1024,
         globPatterns: ['**/*.{js,css,html,ico,png,svg,wasm,woff2}'],
         // Only needed by some devices, or rarely: the service worker caches them on first use
         globIgnores: [
