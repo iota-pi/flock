@@ -107,9 +107,9 @@ describe.each(engines)('doc storage: $name', ({ open, isRepo }) => {
       const { docs, adapter } = start()
       const loadRange = adapter.loadRange.bind(adapter)
       const held = Promise.withResolvers<void>()
-      vi.spyOn(adapter, 'loadRange').mockImplementation(async key => {
+      vi.spyOn(adapter, 'loadRange').mockImplementation(async (...args) => {
         await held.promise
-        return loadRange(key)
+        return loadRange(...args)
       })
       const found = docs.find(id)
       const early = docs.peek(id)

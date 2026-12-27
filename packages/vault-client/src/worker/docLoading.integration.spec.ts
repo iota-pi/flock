@@ -11,6 +11,8 @@ import { createSyncApiClient } from './__test__/vaultServers'
 import * as syncApiClientModule from './SyncApiClient'
 import { SyncOrchestrator } from './SyncOrchestrator'
 import { SyncWorker } from './sync.worker'
+import { toDocumentIdFromItemId } from './utils/automerge'
+import { VaultIndexedDBStorageAdapter } from './VaultIndexedDBStorageAdapter'
 
 /**
  * What happens to an item while its doc is loading from storage, as every doc is when a session starts
@@ -43,16 +45,23 @@ describe('docs that are still loading', () => {
     return Automerge.getAllChanges(doc).filter(change => Automerge.decodeChange(change).deps.length === 0).length
   }
 
-  /** Keeps every doc from loading until the returned function is called */
-  function holdLoads(device: Device): () => void {
-    const { storage } = device.services.repoManager
-    const loadRange = storage.loadRange.bind(storage)
+  /** Restarts the device, keeping the item's doc from loading, from the start on, until `release` is called */
+  async function restartHoldingLoad(device: Device, itemId: ItemId) {
+    const { prototype } = VaultIndexedDBStorageAdapter
+    const { loadRange } = prototype
+    const documentId = toDocumentIdFromItemId(itemId)
+    const requested = vi.fn()
     const held = Promise.withResolvers<void>()
-    vi.spyOn(storage, 'loadRange').mockImplementation(async key => {
-      await held.promise
-      return loadRange(key)
-    })
-    return held.resolve
+    vi.spyOn(prototype, 'loadRange')
+      .mockImplementation(async function (this: VaultIndexedDBStorageAdapter, ...args) {
+        if (args[0][0] === documentId) {
+          requested()
+          await held.promise
+        }
+        return loadRange.apply(this, args)
+      })
+    await device.restart()
+    return { requested, release: held.resolve }
   }
 
   it('pushes a pending item once its doc loads, rather than clearing its mark', async () => {
@@ -89,12 +98,11 @@ describe('docs that are still loading', () => {
   it('counts a doc as not loaded until its data arrives', async () => {
     const a = await startDevice('device-a')
     const id = await a.create('item-1', { title: 'first' })
-    await a.restart()
-    const { docStore, repoManager } = a.services
-    const release = holdLoads(a)
+    const { requested, release } = await restartHoldingLoad(a, id)
+    const { docStore } = a.services
 
     const lookup = docStore.findHandle(id)
-    await vi.waitFor(() => expect(repoManager.storage.loadRange).toHaveBeenCalled())
+    await vi.waitFor(() => expect(requested).toHaveBeenCalled())
     expect(docStore.readLoadedDoc(id)).toBeUndefined()
 
     release()
@@ -144,13 +152,12 @@ describe('docs that are still loading', () => {
   it('stops waiting for storage that never answers, and finds the doc if it loads later', async () => {
     const a = await startDevice('device-a')
     const id = await a.create('item-1', { title: 'first' })
-    await a.restart()
-    const { docStore, repoManager } = a.services
-    const release = holdLoads(a)
+    const { requested, release } = await restartHoldingLoad(a, id)
+    const { docStore } = a.services
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
     try {
       const edit = docStore.changeDocument(id, draft => { draft.title = 'too soon' }, { createIfMissing: true })
-      await vi.waitFor(() => expect(repoManager.storage.loadRange).toHaveBeenCalled())
+      await vi.waitFor(() => expect(requested).toHaveBeenCalled())
       await vi.advanceTimersByTimeAsync(SYNC_TIMEOUTS.docStoreLookup)
       expect(await edit).toBe(false)
     } finally {

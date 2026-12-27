@@ -147,8 +147,8 @@ describe('LocalDocs', () => {
   describe('handles', () => {
     const adapters: ReturnType<TestDisk['openAdapter']>[] = []
 
-    function start(options: LocalDocsOptions = {}) {
-      const adapter = disk.openAdapter()
+    function start(options: LocalDocsOptions = {}, onOpenFailure?: () => void) {
+      const adapter = disk.openAdapter(undefined, onOpenFailure)
       adapters.push(adapter)
       return { adapter, docs: new LocalDocs(adapter, options) }
     }
@@ -173,10 +173,10 @@ describe('LocalDocs', () => {
       const loadRange = adapter.loadRange.bind(adapter)
       const reading = Promise.withResolvers<void>()
       const held = Promise.withResolvers<void>()
-      vi.spyOn(adapter, 'loadRange').mockImplementationOnce(async key => {
+      vi.spyOn(adapter, 'loadRange').mockImplementationOnce(async (...args) => {
         reading.resolve()
         await held.promise
-        return loadRange(key)
+        return loadRange(...args)
       })
       return { reading: reading.promise, release: held.resolve }
     }
@@ -279,6 +279,56 @@ describe('LocalDocs', () => {
       expect(editsIn(await disk.readDoc(id))).toEqual(['edit-0', 'edit-1', 'edit-imported'])
     })
 
+    it('loses nothing when another connection compacts the doc while this one reads it', async () => {
+      await store(3)
+      const { docs, adapter } = start()
+      const other = start()
+      const loadRange = adapter.loadRange.bind(adapter)
+      const spy = vi.spyOn(adapter, 'loadRange').mockImplementationOnce(async (...args) => {
+        const chunks = await loadRange(...args)
+        // As a tab that thaws would, once this read is done
+        const handle = await other.docs.find(id)
+        for (let n = 3; (await disk.keys(id)).length > 1; n += 1) {
+          edit(handle, n)
+          await other.docs.flush()
+        }
+        return chunks
+      })
+
+      const handle = await docs.find(id)
+
+      expect(spy).toHaveBeenCalled()
+      expect(editsIn(handle.doc())).toEqual(expect.arrayContaining(['edit-0', 'edit-1', 'edit-2']))
+
+      // Nor does compacting from what it read
+      for (let n = 100; n < 120; n += 1) {
+        edit(handle, n)
+        await docs.flush()
+      }
+      const stored = editsIn(await disk.readDoc(id))
+      expect(stored).toEqual(expect.arrayContaining([...editsIn(handle.doc()), ...editsIn((await other.docs.find(id)).doc())]))
+    })
+
+    it('leaves a sync state that automerge-repo kept alone, even one it can\'t open', async () => {
+      await store(2)
+      const onOpenFailure = vi.fn()
+      const syncState = [id, 'sync-state', 'peer']
+      await disk.writeUnreadable(syncState)
+      const { docs, adapter } = start({}, onOpenFailure)
+
+      const handle = await docs.find(id)
+
+      expect(onOpenFailure).not.toHaveBeenCalled()
+      expect(editsIn(handle.doc())).toEqual(['edit-0', 'edit-1'])
+      const remove = vi.spyOn(adapter, 'remove')
+      for (let n = 2; remove.mock.calls.length === 0; n += 1) {
+        edit(handle, n)
+        await docs.flush()
+      }
+      expect(remove).not.toHaveBeenCalledWith(syncState)
+      expect(await disk.has(syncState)).toBe(true)
+    })
+
     it('stops waiting when its caller does, and carries on loading', async () => {
       await store(1)
       const { docs, adapter } = start()
@@ -290,8 +340,7 @@ describe('LocalDocs', () => {
       await expect(found).rejects.toThrow('aborted')
       release()
       expect(editsIn((await docs.find(id)).doc())).toEqual(['edit-0'])
-      // Once for the snapshots and once for the incremental chunks
-      expect(adapter.loadRange).toHaveBeenCalledTimes(2)
+      expect(adapter.loadRange).toHaveBeenCalledTimes(1)
     })
 
     it('does not open a doc with only changes that wait for others', async () => {

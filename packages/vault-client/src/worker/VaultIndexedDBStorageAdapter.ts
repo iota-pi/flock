@@ -380,12 +380,13 @@ export class VaultIndexedDBStorageAdapter implements DocChunkStorage {
     })
   }
 
-  async loadRange(keyPrefix: string[]): Promise<Chunk[]> {
+  async loadRange(keyPrefix: string[], isWanted: (key: StorageKey) => boolean = () => true): Promise<Chunk[]> {
     const lowerBound = keyPrefix
     const upperBound = [...keyPrefix, '\uffff']
     const range = IDBKeyRange.bound(lowerBound, upperBound)
 
-    return this.decodeChunks(await this.readRecords(range))
+    const records = await this.readRecords(range)
+    return this.decodeChunks(records.filter(({ key }) => isWanted(key)))
   }
 
   /** Up to `limit` chunks in key order, starting after `afterKey` (exclusive), or from the start */
