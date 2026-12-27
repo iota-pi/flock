@@ -11,8 +11,8 @@ import { toDocumentIdFromItemId, type DocumentId } from '../utils/automerge'
 import { VaultIndexedDBStorageAdapter } from '../VaultIndexedDBStorageAdapter'
 import { createTestLocalCipher, seededRandom } from './testUtils'
 
-/** Long enough that a doc is stored only when a test flushes it */
-export const NEVER_SAVE_MS = 60_000
+/** Long enough that automerge-repo stores a doc only when a test flushes it */
+const NEVER_SAVE_MS = 60_000
 
 export type Handle = Pick<LocalDocHandle, 'doc' | 'change'>
 
@@ -28,11 +28,11 @@ export interface DocStorage {
   close(): Promise<void>
 }
 
-export type OpenDocStorage = (adapter: VaultIndexedDBStorageAdapter, saveDelayMs: number) => DocStorage
+export type OpenDocStorage = (adapter: VaultIndexedDBStorageAdapter) => DocStorage
 
 /** Storage as the engine sets it up */
-export const openEngineDocs: OpenDocStorage = (adapter, saveDelayMs) => {
-  const manager = new AutomergeRepoManager('account', adapter, { saveDelayMs })
+export const openEngineDocs: OpenDocStorage = adapter => {
+  const manager = new AutomergeRepoManager('account', adapter)
   const { docs } = manager
   return {
     find: id => docs.find(id),
@@ -45,7 +45,7 @@ export const openEngineDocs: OpenDocStorage = (adapter, saveDelayMs) => {
 }
 
 /** Storage as builds before `LocalDocs` set it up, with automerge-repo */
-export const openRepoDocs: OpenDocStorage = (adapter, saveDelayMs) => {
+export const openRepoDocs: OpenDocStorage = adapter => {
   let isFlushed = false
   const storage = {
     load: (key: string[]) => adapter.load(key),
@@ -55,7 +55,7 @@ export const openRepoDocs: OpenDocStorage = (adapter, saveDelayMs) => {
     loadRange: (prefix: string[]) => adapter.loadRange(prefix),
     removeRange: (prefix: string[]) => adapter.removeRange(prefix),
   }
-  const repo = new Repo({ storage, network: [], saveDebounceRate: saveDelayMs })
+  const repo = new Repo({ storage, network: [], saveDebounceRate: NEVER_SAVE_MS })
   let closing: Promise<void> | undefined
   return {
     find: id => repo.find<RepoDoc>(id) as Promise<Handle>,

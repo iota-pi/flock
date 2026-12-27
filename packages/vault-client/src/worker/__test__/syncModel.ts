@@ -38,7 +38,7 @@ const LOG_TTL = SYNC_LOG_TTL_DAYS * DAY
 const DEVICE_NAMES = ['device-a', 'device-b', 'device-c', 'device-d'] as const
 /**
  * How far ahead a device's wrong clock runs: well past everything the engine waits on, but within the 24 days
- * a timer can hold. `LocalDocs` times its saves by the clock, and a longer wait would make it save at once.
+ * a timer can hold, since a longer wait would end at once
  */
 const FAST_CLOCK_LEAD = 20 * DAY
 const EDIT_KEY = /^e\d+$/
@@ -49,11 +49,6 @@ const SETTINGS_DOMAIN: SyncDomain = {
 }
 /** Rounds a quiesce may take before the system counts as not converging */
 const MAX_QUIESCE_ROUNDS = 8
-/**
- * Longer than any run, so that a doc reaches storage only when something stores it, and a crash loses
- * every change the model counts as unstored
- */
-const REPO_SAVE_DEBOUNCE_MS = 24 * HOUR
 /** Past the debounced saves that run in real time, such as the log cursor's */
 const IDLE_MS = 1500
 
@@ -66,8 +61,6 @@ export interface Model {
   settingsDocs: Set<ItemId>
   nextItem: number
   nextEdit: number
-  /** What each device has done that it may not have stored yet, so that a crash may lose it */
-  unstored: Map<number, Change[]>
   /** Edits that must survive, by item */
   durableEdits: Map<ItemId, Set<string>>
   durableCreates: Set<ItemId>
@@ -138,50 +131,21 @@ function deviceName(index: number): string {
   return DEVICE_NAMES[index]
 }
 
-function record(model: Model, device: number, change: Change): void {
-  const list = model.unstored.get(device) ?? []
-  list.push(change)
-  model.unstored.set(device, list)
-}
-
-/** The device's changes (to `itemIds`, or all of them) are in its storage now, so nothing may lose them */
-function markStored(model: Model, device: number, itemIds?: ItemId[]): void {
-  const isStored = (change: Change) => !itemIds || itemIds.includes(change.itemId)
-  const changes = model.unstored.get(device) ?? []
-  for (const change of changes.filter(isStored)) {
-    if (change.kind === 'create') model.durableCreates.add(change.itemId)
-    if (change.kind === 'delete') model.durableDeletes.add(change.itemId)
-    if (change.kind === 'edit') {
-      const keys = model.durableEdits.get(change.itemId) ?? new Set()
-      keys.add(change.key)
-      model.durableEdits.set(change.itemId, keys)
-    }
-  }
-  const rest = changes.filter(change => !isStored(change))
-  if (rest.length > 0) {
-    model.unstored.set(device, rest)
-  } else {
-    model.unstored.delete(device)
+/** Counts a change that has returned, which nothing may lose from then on, not even a crash straight after */
+function record(model: Model, change: Change): void {
+  if (change.kind === 'create') model.durableCreates.add(change.itemId)
+  if (change.kind === 'delete') model.durableDeletes.add(change.itemId)
+  if (change.kind === 'edit') {
+    const keys = model.durableEdits.get(change.itemId) ?? new Set()
+    keys.add(change.key)
+    model.durableEdits.set(change.itemId, keys)
   }
 }
 
-/**
- * Runs an operation as the device (see `as`), and counts the changes to each item whose mark
- * it cleared as stored: a push clears a mark only once the item's doc is stored, since nothing would
- * bring an acknowledged change back to the device after that
- */
-async function asDevice<T>(model: Model, world: World, device: number, operation: (active: Device) => Promise<T>): Promise<T> {
+/** Runs an operation as one of the devices (see `as`) */
+async function asDevice<T>(world: World, device: number, operation: (active: Device) => Promise<T>): Promise<T> {
   const active = world.devices[device]
-  const before = await active.pending()
-  const result = await as(world, active, () => operation(active))
-  const after = new Set(await active.pending())
-  markStored(model, device, before.filter(itemId => !after.has(itemId)))
-  return result
-}
-
-/** The items the device has changed but may not have stored */
-function unstoredItems(model: Model, device: number): ItemId[] {
-  return Array.from(new Set((model.unstored.get(device) ?? []).map(change => change.itemId)))
+  return as(world, active, () => operation(active))
 }
 
 /** A device's name is its account ID, which each of its requests carries */
@@ -263,7 +227,7 @@ export class Create extends DeviceCommand {
     model.nextItem += 1
     await as(world, device, () => device.create(itemId))
     model.items.push(itemId)
-    record(model, this.device, { kind: 'create', itemId })
+    record(model, { kind: 'create', itemId })
   }
 
   toString(): string {
@@ -288,7 +252,7 @@ export class Edit extends DeviceCommand {
     const key = `e${model.nextEdit}`
     model.nextEdit += 1
     await as(world, device, () => device.edit(itemId, { [key]: model.nextEdit }))
-    record(model, this.device, { kind: 'edit', itemId, key })
+    record(model, { kind: 'edit', itemId, key })
   }
 
   toString(): string {
@@ -297,8 +261,8 @@ export class Edit extends DeviceCommand {
 }
 
 /**
- * Changes an account setting, which counts as stored once the change returns. The harness's devices
- * have their own account IDs, so each has its own settings document, which the others sync as an item.
+ * Changes an account setting. The harness's devices have their own account IDs, so each has its own
+ * settings document, which the others sync as an item.
  */
 export class ChangeSetting extends DeviceCommand {
   async run(model: Model, world: World): Promise<void> {
@@ -308,9 +272,8 @@ export class ChangeSetting extends DeviceCommand {
     model.nextEdit += 1
     await as(world, device, () => device.changeSettings({ [key]: model.nextEdit }))
     model.settingsDocs.add(itemId)
-    record(model, this.device, { kind: 'create', itemId })
-    record(model, this.device, { kind: 'edit', itemId, key })
-    markStored(model, this.device, [itemId])
+    record(model, { kind: 'create', itemId })
+    record(model, { kind: 'edit', itemId, key })
   }
 
   toString(): string {
@@ -332,7 +295,7 @@ export class Delete extends DeviceCommand {
     const itemId = pickItem(model, this.item)
     if (!(await device.liveIds()).includes(itemId)) return
     await as(world, device, () => device.edit(itemId, { deleted: true }))
-    record(model, this.device, { kind: 'delete', itemId })
+    record(model, { kind: 'delete', itemId })
   }
 
   toString(): string {
@@ -341,8 +304,8 @@ export class Delete extends DeviceCommand {
 }
 
 export class Poll extends DeviceCommand {
-  async run(model: Model, world: World): Promise<void> {
-    await asDevice(model, world, this.device, device => device.poll())
+  async run(_model: Model, world: World): Promise<void> {
+    await asDevice(world, this.device, device => device.poll())
   }
 
   toString(): string {
@@ -351,8 +314,8 @@ export class Poll extends DeviceCommand {
 }
 
 export class UploadSnapshots extends DeviceCommand {
-  async run(model: Model, world: World): Promise<void> {
-    await asDevice(model, world, this.device, device => device.uploadSnapshots())
+  async run(_model: Model, world: World): Promise<void> {
+    await asDevice(world, this.device, device => device.uploadSnapshots())
   }
 
   toString(): string {
@@ -361,10 +324,10 @@ export class UploadSnapshots extends DeviceCommand {
 }
 
 export class ManifestSync extends DeviceCommand {
-  async run(model: Model, world: World): Promise<void> {
+  async run(_model: Model, world: World): Promise<void> {
     const device = world.devices[this.device]
     try {
-      await asDevice(model, world, this.device, active => active.manifestSync())
+      await asDevice(world, this.device, active => active.manifestSync())
     } catch (error) {
       // A device that knows no items yet has no local data to fall back on, so it throws offline
       if (device.isOnline) throw error
@@ -373,19 +336,6 @@ export class ManifestSync extends DeviceCommand {
 
   toString(): string {
     return `manifestSync(${deviceName(this.device)})`
-  }
-}
-
-/** Stores what the device changed, as the throttled save eventually does */
-export class Store extends DeviceCommand {
-  async run(model: Model, world: World): Promise<void> {
-    const device = world.devices[this.device]
-    await device.flushDocs(unstoredItems(model, this.device))
-    markStored(model, this.device)
-  }
-
-  toString(): string {
-    return `store(${deviceName(this.device)})`
   }
 }
 
@@ -405,12 +355,11 @@ export class SetOnline extends DeviceCommand {
 
 /** Closes the app and opens it again, which stores everything first */
 class Restart extends DeviceCommand {
-  async run(model: Model, world: World): Promise<void> {
+  async run(_model: Model, world: World): Promise<void> {
     const device = world.devices[this.device]
     const isOnline = device.isOnline
     await device.restart()
     device.setOnline(isOnline)
-    markStored(model, this.device)
   }
 
   toString(): string {
@@ -423,13 +372,12 @@ class Restart extends DeviceCommand {
  * server heads and log cursor and marks every item pending (`resetSyncState`), keeping its docs
  */
 class ResetSync extends DeviceCommand {
-  async run(model: Model, world: World): Promise<void> {
+  async run(_model: Model, world: World): Promise<void> {
     const device = world.devices[this.device]
     const isOnline = device.isOnline
     await device.rewindToOldBuild()
     await device.start()
     device.setOnline(isOnline)
-    markStored(model, this.device)
   }
 
   toString(): string {
@@ -482,8 +430,7 @@ export class ReplaceFromServer extends DeviceCommand {
     world.server.loseNextResponse = false
     await device.receiveKeys(world.keys)
     await device.restart({ unreadable: [itemId] })
-    markStored(model, this.device)
-    await asDevice(model, world, this.device, active => active.replaceFromServer(itemId))
+    await asDevice(world, this.device, active => active.replaceFromServer(itemId))
     const doc = await device.readDoc(itemId)
     if (!doc || !Automerge.hasHeads(doc, heads!)) {
       throw new Error(`Replacing ${itemId} on ${device.name} lost changes the server holds`)
@@ -528,7 +475,6 @@ export class ReplaceWithFailedFetch extends DeviceCommand {
     world.server.loseNextResponse = false
     await device.receiveKeys(world.keys)
     await device.restart({ unreadable: [itemId] })
-    markStored(model, this.device)
 
     world.server.unfetchable = itemId
     try {
@@ -543,9 +489,7 @@ export class ReplaceWithFailedFetch extends DeviceCommand {
         const key = `e${model.nextEdit}`
         model.nextEdit += 1
         await as(world, device, () => device.edit(itemId, { [key]: model.nextEdit }))
-        await device.flushDocs([itemId])
-        record(model, this.device, { kind: 'edit', itemId, key })
-        markStored(model, this.device)
+        record(model, { kind: 'edit', itemId, key })
       }
       await as(world, device, () => device.uploadSnapshots())
       // The log may have restored all the snapshot holds, and then the device may replace it with more
@@ -592,7 +536,7 @@ export class ManifestSyncWithFailedFetch extends DeviceCommand {
       const { manifestSyncManager } = device.services
       const previous = manifestSyncManager.lastResult
       manifestSyncManager.request('now')
-      await asDevice(model, world, this.device, active => active.poll())
+      await asDevice(world, this.device, active => active.poll())
       // A sync that failed as a whole, as with a lost response, hasn't shown the device the snapshot
       if (manifestSyncManager.lastResult === previous) return
       // Read only now, since the sync first uploads the device's own snapshot
@@ -602,9 +546,9 @@ export class ManifestSyncWithFailedFetch extends DeviceCommand {
         const key = `e${model.nextEdit}`
         model.nextEdit += 1
         await as(world, device, () => device.edit(itemId, { [key]: model.nextEdit }))
-        record(model, this.device, { kind: 'edit', itemId, key })
+        record(model, { kind: 'edit', itemId, key })
       }
-      await asDevice(model, world, this.device, active => active.uploadSnapshots())
+      await asDevice(world, this.device, active => active.uploadSnapshots())
       if (!snapshot || world.server.items.get(itemId)?.deleted) return
       if (mayReplace(world, device.name, itemId, { version, snapshot: payload! })) return
       const after = await readSnapshot(world, itemId)
@@ -626,12 +570,12 @@ export class ManifestSyncWithFailedFetch extends DeviceCommand {
  * times it recorded meanwhile mustn't hold off its next periodic manifest sync.
  */
 export class ManifestSyncWithFastClock extends DeviceCommand {
-  async run(model: Model, world: World): Promise<void> {
+  async run(_model: Model, world: World): Promise<void> {
     const device = world.devices[this.device]
     if (!device.isOnline) return
     world.deviceClockLead = FAST_CLOCK_LEAD
     try {
-      await asDevice(model, world, this.device, active => active.manifestSync())
+      await asDevice(world, this.device, active => active.manifestSync())
     } finally {
       world.deviceClockLead = 0
     }
@@ -639,7 +583,7 @@ export class ManifestSyncWithFastClock extends DeviceCommand {
     if (dueAt !== undefined && dueAt > Date.now() + SYNC_TIMEOUTS.manifestSyncInterval) {
       throw new Error(`${device.name} won't run a manifest sync until its clock catches up`)
     }
-    await asDevice(model, world, this.device, active => active.poll())
+    await asDevice(world, this.device, active => active.poll())
   }
 
   toString(): string {
@@ -664,7 +608,7 @@ export class Crash extends DeviceCommand {
     super(device)
   }
 
-  async run(model: Model, world: World): Promise<void> {
+  async run(_model: Model, world: World): Promise<void> {
     const device = world.devices[this.device]
     const isOnline = device.isOnline
     world.server.isDown = !isOnline
@@ -674,8 +618,6 @@ export class Crash extends DeviceCommand {
     }
     await device.crash(operation)
     world.server.isDown = false
-    // Whatever it hadn't stored may be lost, so nothing more is known of it
-    model.unstored.delete(this.device)
     await device.start()
     device.setOnline(isOnline)
   }
@@ -689,21 +631,16 @@ export class Crash extends DeviceCommand {
 /**
  * The user switches to another tab of the app on the device, which takes the account over (see "One
  * active tab" in docs/sync-design.md). The old tab's engine stops, storing what it changed, unless
- * it was frozen and is closed before it handles the takeover (`clean: false`), when whatever it hadn't
- * stored may be lost. The new tab's engine starts on the same storage.
+ * it was frozen and is closed before it handles the takeover (`clean: false`), when it stores nothing
+ * more. The new tab's engine starts on the same storage.
  */
 export class SwitchTab extends DeviceCommand {
   constructor(device: number, readonly clean: boolean) {
     super(device)
   }
 
-  async run(model: Model, world: World): Promise<void> {
+  async run(_model: Model, world: World): Promise<void> {
     await world.devices[this.device].takeOver({ clean: this.clean })
-    if (this.clean) {
-      markStored(model, this.device)
-    } else {
-      model.unstored.delete(this.device)
-    }
   }
 
   toString(): string {
@@ -746,10 +683,10 @@ export class PollWithFailedDocWrites extends DeviceCommand {
     super(device)
   }
 
-  async run(model: Model, world: World): Promise<void> {
+  async run(_model: Model, world: World): Promise<void> {
     const allowDocWrites = world.devices[this.device].failDocWrites()
     try {
-      await asDevice(model, world, this.device, device => startOperation(device, this.during))
+      await asDevice(world, this.device, device => startOperation(device, this.during))
     } catch {
       // The operation may throw where a poll reports a failure, and must leave nothing behind either way
     } finally {
@@ -860,7 +797,6 @@ async function overwriteItem(model: Model, world: World, device: number, entry: 
     throw error
   }
   world.overwrittenVersions.set(key, told)
-  markStored(model, device, [itemId])
   return true
 }
 
@@ -948,10 +884,10 @@ export class ReadDamagedRow extends DeviceCommand {
     const row = unread[this.row % unread.length]
     // A damaged row excuses no missing edit, since its author still owes a snapshot, so none are recorded
     row.encryptedMessage = damage(world, row.itemId, row.encryptedMessage)
-    await asDevice(model, world, this.device, active => active.poll())
+    await asDevice(world, this.device, active => active.poll())
     for (let i = 0; i < MAX_PULL_RETRIES && (await device.parkedRows()).some(({ seq }) => seq === row.seq); i += 1) {
       device.services.itemReconciler.reconcile(row.itemId, { fetch: false })
-      await asDevice(model, world, this.device, active => active.poll())
+      await asDevice(world, this.device, active => active.poll())
     }
     if (this.snapshot !== 'none') await new UploadSnapshots(this.author).run(model, world)
     if (this.snapshot === 'merged') await new ManifestSync(this.device).run(model, world)
@@ -1046,7 +982,7 @@ export class PollWithHiddenRow extends DeviceCommand {
     const { seq } = hideable[this.row % hideable.length]
     world.server.hiddenSeqs.add(seq)
     try {
-      await asDevice(model, world, this.device, active => active.poll())
+      await asDevice(world, this.device, active => active.poll())
     } finally {
       world.server.hiddenSeqs.clear()
     }
@@ -1171,7 +1107,6 @@ export function commandArbitrary(deviceCount: number): fc.Arbitrary<SyncCommand>
     { weight: 10, arbitrary: device.map(d => new Poll(d)) },
     { weight: 3, arbitrary: device.map(d => new UploadSnapshots(d)) },
     { weight: 2, arbitrary: device.map(d => new ManifestSync(d)) },
-    { weight: 4, arbitrary: device.map(d => new Store(d)) },
     { weight: 1, arbitrary: device.map(d => new SetOnline(d, false)) },
     { weight: 2, arbitrary: device.map(d => new SetOnline(d, true)) },
     { weight: 1, arbitrary: device.map(d => new Restart(d)) },
@@ -1258,7 +1193,7 @@ export async function createWorld(deviceCount: number): Promise<{ model: Model; 
   watchServer(world)
   for (let i = 0; i < deviceCount; i += 1) {
     world.devices.push(await new Device(deviceName(i), world.server, await createDeviceKeys(world.keys), {
-      config: { docSaveDelayMs: REPO_SAVE_DEBOUNCE_MS, domain: SETTINGS_DOMAIN },
+      config: { domain: SETTINGS_DOMAIN },
     }).start())
   }
   for (const device of world.devices) {
@@ -1270,7 +1205,6 @@ export async function createWorld(deviceCount: number): Promise<{ model: Model; 
     settingsDocs: new Set(),
     nextItem: 1,
     nextEdit: 1,
-    unstored: new Map(),
     durableEdits: new Map(),
     durableCreates: new Set(),
     durableDeletes: new Set(),
@@ -1381,7 +1315,7 @@ async function settleQuarantines(world: World, model: Model, trace: string[]): P
     const key = `e${model.nextEdit}`
     model.nextEdit += 1
     await as(world, world.devices[holder], () => world.devices[holder].edit(itemId, { [key]: model.nextEdit }))
-    record(model, holder, { kind: 'edit', itemId, key })
+    record(model, { kind: 'edit', itemId, key })
     hasEdited = true
   }
   if (hasEdited) await syncRounds(world, model, trace)

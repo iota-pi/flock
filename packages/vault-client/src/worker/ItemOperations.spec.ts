@@ -173,6 +173,52 @@ describe('ItemOperations', () => {
       expect(emitMock).not.toHaveBeenCalled()
     })
 
+    it('marks the item, then stores its doc, before it returns', async () => {
+      const calls: string[] = []
+      changeDocumentMock.mockImplementation(async () => { calls.push('change'); return true })
+      markDocumentDirtyMock.mockImplementation(async () => { calls.push('mark') })
+      flushToStorageMock.mockImplementation(async () => { calls.push('store') })
+
+      await operations.mutateItem(itemId, changes)
+
+      expect(calls).toEqual(['change', 'mark', 'store'])
+      expect(flushToStorageMock).toHaveBeenCalledExactlyOnceWith([itemId])
+    })
+
+    it('tells the user when the doc cannot be stored, and sends the state it still has', async () => {
+      const docs = { [itemId]: { id: itemId, text: 'old' } }
+      backChangesWithDocs(docs)
+      flushToStorageMock.mockRejectedValue(new Error('disk error'))
+
+      await operations.mutateItem(itemId, changes)
+
+      expect(markDocumentDirtyMock).toHaveBeenCalledWith(itemId)
+      expect(emitMock.mock.calls.map(([event]: any[]) => event)).toEqual([
+        { type: 'mutationFailed', mutationType: 'edit', error: 'disk error' },
+        { type: 'itemUpdated', id: itemId, item: { id: itemId, text: 'updated text' } },
+      ])
+    })
+
+    it('leaves a full disk to its own warning, as the edit and its mark wait for `retrySave`', async () => {
+      changeDocumentMock.mockResolvedValue(true)
+      flushToStorageMock.mockRejectedValue(new AggregateError([new DOMException('Full', 'QuotaExceededError')]))
+
+      await operations.mutateItem(itemId, changes)
+
+      expect(markDocumentDirtyMock).toHaveBeenCalledWith(itemId)
+      expect(emitMock).not.toHaveBeenCalled()
+    })
+
+    it('leaves the index alone when a full disk keeps a deleted doc from being stored', async () => {
+      changeDocumentMock.mockResolvedValue(true)
+      flushToStorageMock.mockRejectedValue(new DOMException('Full', 'QuotaExceededError'))
+
+      await operations.mutateItem(itemId, { deleted: true })
+
+      expect(removeItemIdsMock).not.toHaveBeenCalled()
+      expect(emitMock).toHaveBeenCalledWith(expect.objectContaining({ type: 'mutationFailed' }))
+    })
+
     it('stores a deleted doc before the index records its tombstone', async () => {
       changeDocumentMock.mockResolvedValue(true)
 

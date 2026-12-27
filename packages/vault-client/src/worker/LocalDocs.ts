@@ -6,7 +6,6 @@ import { areHeadsEqual, type DocumentId } from './utils/automerge'
 
 const log = createLogger('LocalDocs')
 
-const DEFAULT_SAVE_DELAY_MS = 100
 /** A doc whose snapshot is smaller than this is always saved whole */
 const MIN_INCREMENTAL_SNAPSHOT_BYTES = 1024
 
@@ -37,7 +36,18 @@ export class NoStoredChangesError extends Error {
   }
 }
 
-/** A doc that has loaded. Edits throw once it has been deleted, since nothing would store them. */
+/** Refuses an edit made once the docs have shut down */
+class DocsShutDownError extends Error {
+  constructor(documentId: DocumentId) {
+    super(`Document ${documentId} can't be changed, as the docs have shut down`)
+    this.name = 'DocsShutDownError'
+  }
+}
+
+/**
+ * A doc that has loaded. A change is only in memory until `LocalDocs.flush` stores it. Edits throw once the
+ * doc has been deleted or the docs have shut down, since nothing would store them.
+ */
 export interface LocalDocHandle {
   readonly documentId: DocumentId
   doc(): Doc
@@ -53,6 +63,7 @@ class LocalDoc implements LocalDocHandle {
   constructor(
     readonly documentId: DocumentId,
     private current: Doc,
+    private readonly docs: { readonly isShutDown: boolean },
     private readonly onNewChanges: () => void,
   ) {}
 
@@ -66,6 +77,7 @@ class LocalDoc implements LocalDocHandle {
 
   update(update: (doc: Doc) => Doc): void {
     if (this.isDeleted) throw new Error(`Document ${this.documentId} has been deleted`)
+    if (this.docs.isShutDown) throw new DocsShutDownError(this.documentId)
     const before = Automerge.getHeads(this.current)
     this.current = update(this.current)
     if (areHeadsEqual(before, Automerge.getHeads(this.current))) return
@@ -84,8 +96,6 @@ interface DocEntry {
   storedHeads: string[]
   /** The chunks on disk whose changes the doc is known to have, so a snapshot of it can replace them */
   chunks: StoredChunk[]
-  saveTimer?: ReturnType<typeof setTimeout>
-  lastSavedAt: number
 }
 
 function concatenate(parts: Uint8Array[]): Uint8Array<ArrayBuffer> {
@@ -108,16 +118,16 @@ function sizeOf(chunks: StoredChunk[], type: 'snapshot' | 'incremental'): number
 }
 
 export interface LocalDocsOptions {
-  /** The least time between a doc's saves, other than flushes */
-  saveDelayMs?: number
   /** Called when a doc gets new changes, or is added, but not when it loads */
   onChange?: (documentId: DocumentId, doc: Doc) => void
 }
 
 /**
- * The account's docs: loads each one once, saves it as it changes, and compacts it. This holds the only
+ * The account's docs: loads each one once, saves it when told to, and compacts it. This holds the only
  * copy of edits that haven't synced, so it follows these rules:
  *
+ * - A change is saved only by `flush`, or by `shutdown`. Whatever changes a doc flushes it before it reports
+ *   success. If that fails, the change stays in memory, and the next flush includes it.
  * - A doc is visible only once everything stored for it has loaded. A failed read rejects, and the next
  *   `find` reads again.
  * - A doc's loads, saves and removals run one at a time.
@@ -134,7 +144,7 @@ export class LocalDocs {
   private readonly loads = new Map<DocumentId, Promise<LocalDocHandle>>()
   /** Runs one load, save or removal of a doc at a time */
   private readonly storageQueue = new KeyedAsyncMutex<DocumentId>()
-  private isShutDown = false
+  isShutDown = false
 
   constructor(private readonly storage: DocChunkStorage, private readonly options: LocalDocsOptions = {}) {}
 
@@ -197,8 +207,7 @@ export class LocalDocs {
     stored: Pick<DocEntry, 'storedHeads' | 'chunks'> = { storedHeads: [], chunks: [] },
   ): DocEntry {
     const entry: DocEntry = {
-      doc: new LocalDoc(documentId, doc, () => this.handleNewChanges(entry)),
-      lastSavedAt: Date.now(),
+      doc: new LocalDoc(documentId, doc, this, () => this.handleNewChanges(entry)),
       ...stored,
     }
     this.entries.set(documentId, entry)
@@ -206,7 +215,6 @@ export class LocalDocs {
   }
 
   private handleNewChanges(entry: DocEntry): void {
-    this.scheduleSave(entry)
     this.options.onChange?.(entry.doc.documentId, entry.doc.doc())
   }
 
@@ -232,21 +240,10 @@ export class LocalDocs {
       existing.update(doc => Automerge.merge(doc, incoming))
       return existing
     }
+    if (this.isShutDown) throw new DocsShutDownError(documentId)
     const entry = this.addEntry(documentId, incoming)
     this.handleNewChanges(entry)
     return entry.doc
-  }
-
-  private scheduleSave(entry: DocEntry): void {
-    if (this.isShutDown || entry.saveTimer !== undefined) return
-    const wait = Math.max(0, entry.lastSavedAt + (this.options.saveDelayMs ?? DEFAULT_SAVE_DELAY_MS) - Date.now())
-    entry.saveTimer = setTimeout(() => {
-      entry.saveTimer = undefined
-      this.save(entry).catch((error: unknown) => {
-        // The edits stay in memory, and the next save or flush includes them
-        log.error(`Failed to save ${entry.doc.documentId}:`, error)
-      })
-    }, wait)
   }
 
   private save(entry: DocEntry): Promise<void> {
@@ -258,14 +255,10 @@ export class LocalDocs {
       const doc = entry.doc.doc()
       const heads = Automerge.getHeads(doc)
       if (areHeadsEqual(heads, entry.storedHeads)) return
-      try {
-        if (this.shouldCompact(entry)) {
-          await this.saveSnapshot(entry, doc, heads)
-        } else {
-          await this.saveIncremental(entry, doc, heads)
-        }
-      } finally {
-        entry.lastSavedAt = Date.now()
+      if (this.shouldCompact(entry)) {
+        await this.saveSnapshot(entry, doc, heads)
+      } else {
+        await this.saveIncremental(entry, doc, heads)
       }
     })
   }
@@ -322,7 +315,6 @@ export class LocalDocs {
     this.loads.delete(documentId)
     const entry = this.entries.get(documentId)
     if (entry) {
-      clearTimeout(entry.saveTimer)
       entry.doc.isDeleted = true
       this.entries.delete(documentId)
     }
@@ -330,10 +322,12 @@ export class LocalDocs {
     await this.storageQueue.runExclusive(documentId, () => this.storage.removeRange([documentId]))
   }
 
-  /** Stores what hasn't been saved. Edits made after this aren't saved. */
+  /**
+   * Refuses edits from now on, and stores what hasn't been: changes whose save failed, and those of
+   * operations that were stopped before they flushed
+   */
   async shutdown(): Promise<void> {
     this.isShutDown = true
-    for (const entry of this.entries.values()) clearTimeout(entry.saveTimer)
     await this.flush()
   }
 }

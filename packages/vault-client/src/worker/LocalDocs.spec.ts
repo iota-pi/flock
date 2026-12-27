@@ -3,7 +3,6 @@ import {
   docIdOf,
   largeDoc,
   largeDocBinary,
-  NEVER_SAVE_MS,
   openEngineDocs,
   openRepoDocs,
   randomText,
@@ -36,7 +35,7 @@ describe('LocalDocs', () => {
       task: (docs: DocStorage, adapter: ReturnType<TestDisk['openAdapter']>) => Promise<T>,
     ): Promise<T> {
       const adapter = disk.openAdapter()
-      const docs = open(adapter, NEVER_SAVE_MS)
+      const docs = open(adapter)
       try {
         return await task(docs, adapter)
       } finally {
@@ -151,7 +150,7 @@ describe('LocalDocs', () => {
     function start(options: LocalDocsOptions = {}) {
       const adapter = disk.openAdapter()
       adapters.push(adapter)
-      return { adapter, docs: new LocalDocs(adapter, { saveDelayMs: NEVER_SAVE_MS, ...options }) }
+      return { adapter, docs: new LocalDocs(adapter, options) }
     }
 
     afterEach(async () => {
@@ -198,11 +197,25 @@ describe('LocalDocs', () => {
       expect(onChange).toHaveBeenLastCalledWith(added.documentId, added.doc())
     })
 
-    it('stores a new doc by itself, even when the listener throws', async () => {
-      const { docs } = start({ saveDelayMs: 1, onChange: () => { throw new Error('The listener failed') } })
+    it('stores a new doc at the next flush, even when the listener throws', async () => {
+      const { docs } = start({ onChange: () => { throw new Error('The listener failed') } })
       const doc = largeDoc()
       expect(() => docs.import(id, doc)).toThrow('The listener failed')
-      await vi.waitFor(async () => expect(await disk.readDoc(id)).toEqual(doc))
+      await docs.flush([id])
+      expect(await disk.readDoc(id)).toEqual(doc)
+    })
+
+    it('stores a burst of edits, each flushed as it is made, in a few writes', async () => {
+      const { docs, adapter } = start()
+      const handle = docs.import(id, largeDoc())
+      const save = vi.spyOn(adapter, 'save')
+      const flushes = Array.from({ length: 50 }, async (_, n) => {
+        edit(handle, n, 10)
+        await docs.flush([id])
+      })
+      await Promise.all(flushes)
+      expect(editsIn(await disk.readDoc(id))).toHaveLength(50)
+      expect(save.mock.calls.length).toBeLessThanOrEqual(3)
     })
 
     it('refuses edits through the handle of a deleted doc, which nothing would store', async () => {
@@ -300,16 +313,17 @@ describe('LocalDocs', () => {
       expect(editsIn(await disk.readDoc(id))).toEqual(['edit-1'])
     })
 
-    it('saves nothing by itself once it has shut down', async () => {
-      const { docs, adapter } = start({ saveDelayMs: 1 })
+    it('refuses edits and new docs from the moment it shuts down, which nothing would store', async () => {
+      const { docs } = start()
       const handle = docs.import(id, largeDoc())
       edit(handle, 1)
-      await docs.shutdown()
-      const save = vi.spyOn(adapter, 'save')
-      edit(handle, 2)
-      await new Promise(resolve => setTimeout(resolve, 20))
-      expect(save).not.toHaveBeenCalled()
+      const shutdown = docs.shutdown()
+      expect(() => edit(handle, 2)).toThrow('the docs have shut down')
+      expect(() => docs.import(docIdOf('item-2'), largeDoc())).toThrow('the docs have shut down')
+      await shutdown
+      expect(editsIn(handle.doc())).toEqual(['edit-1'])
       expect(editsIn(await disk.readDoc(id))).toEqual(['edit-1'])
+      expect(docs.get(docIdOf('item-2'))).toBeUndefined()
     })
 
     it('counts a doc as stored when only an old chunk of it can not be removed', async () => {

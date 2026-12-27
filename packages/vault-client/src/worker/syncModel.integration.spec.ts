@@ -36,7 +36,6 @@ import {
   ReceiveKeys,
   RotateKey,
   runScenario,
-  Store,
   SwitchTab,
   UploadSnapshots,
   type Model,
@@ -93,7 +92,6 @@ describe('sync model', () => {
       new Edit(0, 0),
       new SwitchTab(0, true),
       new Create(0),
-      new Store(0),
       new LoseResponse(),
       new Poll(0),
       new FailStateSave(0),
@@ -223,7 +221,7 @@ describe('sync model', () => {
   })
 
   // A crash lost an acknowledged edit from its author's doc, whose log cursor had moved past the row
-  it('keeps an acknowledged edit through a crash before the Repo stores its doc', { timeout: 60_000 }, async () => {
+  it('keeps an acknowledged edit through a crash', { timeout: 60_000 }, async () => {
     await expect(runScenario(1, [
       new Create(0),
       new Poll(0),
@@ -386,7 +384,6 @@ describe('sync model', () => {
       await a.edit(itemId, { e1: 1 })
       await a.poll()
       await a.uploadSnapshots()
-      await a.flushDocs([itemId])
       recordStoredEdit(setup.model, itemId, 'e1')
       const pushedHeads = a.services.itemSyncState.getServerHeads(itemId)
       expect(pushedHeads).toEqual(await a.heads(itemId))
@@ -398,7 +395,6 @@ describe('sync model', () => {
         await b.edit(itemId, { e2: 2 })
         await b.poll()
         await w.server.withoutBaseVersions(() => b.uploadSnapshots())
-        await b.flushDocs([itemId])
         recordStoredEdit(setup.model, itemId, 'e2')
         w.server.hiddenSeqs.add(w.server.head)
         await a.manifestSync()
@@ -421,7 +417,6 @@ describe('sync model', () => {
       const { setup, world: w, a, b, itemId } = await sharedItem()
       await a.edit(itemId, { e1: 1 })
       await a.poll()
-      await a.flushDocs([itemId])
       recordStoredEdit(setup.model, itemId, 'e1')
 
       // B's doc store fails (a full disk, say) while it pulls the edit and its cursor save comes due
@@ -448,7 +443,6 @@ describe('sync model', () => {
       await a.poll()
       await a.edit(itemId, { e2: 2 })
       await a.poll()
-      await a.flushDocs([itemId])
       recordStoredEdit(setup.model, itemId, 'e1')
       recordStoredEdit(setup.model, itemId, 'e2')
       w.server.loseRow(w.server.head - 1)
@@ -477,7 +471,6 @@ describe('sync model', () => {
       await a.edit(itemId, { e1: 1 })
       await b.edit(itemId, { deleted: true })
       await b.sync()
-      await b.flushDocs([itemId])
       setup.model.durableDeletes.add(itemId)
 
       // A pushes its edit and uploads its live snapshot before it can see the delete
@@ -514,8 +507,8 @@ describe('sync model', () => {
     })
 
     // Found by the property (seed 24301, path 10:4:4:2:4:4:23:28:30:5:17:1:4:7:7, replay path
-    // 5AFABA/OABA//u:VrD). Creating an item stored its index entry at once but left its doc to the
-    // Repo's throttled save, so a crash in between left C listing an item it had no doc for.
+    // 5AFABA/OABA//u:VrD). Creating an item stored its index entry at once but left its doc to a
+    // later save, so a crash in between left C listing an item it had no doc for.
     it('never indexes a created item whose doc a crash lost', async () => {
       const setup = await createWorld(3)
       world = setup.real
@@ -536,8 +529,8 @@ describe('sync model', () => {
     })
 
     // The first settings write creates the settings document. Its index entry and pending mark were
-    // stored at once but the doc was left to the Repo's throttled save, so a crash in between left a
-    // listed doc with no data, which was quarantined, and the setting was lost.
+    // stored at once but the doc was left to a later save, so a crash in between left a listed doc
+    // with no data, which was quarantined, and the setting was lost.
     it('keeps the first settings change through a crash', { timeout: 60_000 }, async () => {
       await expect(runScenario(2, [
         new ChangeSetting(0),
@@ -560,6 +553,9 @@ describe('sync model', () => {
       await a.crash()
       await a.start()
       expect(await a.liveIds()).toEqual([])
+      // Marked first, so that no doc is stored without one. The push finds nothing to send, and clears the mark.
+      expect(await a.pending()).toEqual([a.settingsId])
+      await a.poll()
       expect(await a.pending()).toEqual([])
 
       await quiesce(world, setup.model)
@@ -567,8 +563,8 @@ describe('sync model', () => {
     })
 
     // Found by the property (seed 31337, path 12:10:11:21, replay path BAABCACB//x:Vd). Deleting an
-    // item stored its tombstone in the index at once but left the doc's delete to the Repo's throttled
-    // save, so a frozen tab's close left C with a tombstone over a live doc. Every manifest sync then
+    // item stored its tombstone in the index at once but left the doc's delete to a later save,
+    // so a frozen tab's close left C with a tombstone over a live doc. Every manifest sync then
     // uploaded that live doc, since the server's copy wasn't deleted, and nothing ever settled.
     it('never tombstones an item whose delete a crash lost', async () => {
       const setup = await createWorld(3)
@@ -592,7 +588,7 @@ describe('sync model', () => {
 
     // Found by the property with deletes weighted up (seed 1, path 0:3:3:4:6:7:14:8:8:6:5:5, replay
     // path FjB/s:a). Deleting an item stored its index tombstone at once but left the doc's delete to
-    // the Repo's throttled save, so a crash in between left a tombstone over a live doc. Manifest sync
+    // a later save, so a crash in between left a tombstone over a live doc. Manifest sync
     // then pushed a live snapshot every round, and the server's version climbed for good.
     it('converges when a crash follows a delete', { timeout: 60_000 }, async () => {
       await expect(runScenario(3, [
@@ -645,7 +641,6 @@ describe('sync model', () => {
       w.devices = [b]
       await b.poll()
       expect(await b.read(itemId)).toMatchObject({ e1: 1 })
-      await b.flushDocs([itemId])
       recordStoredEdit(setup.model, itemId, 'e1')
 
       // Only B holds the edit once the log has gone, so B must upload it after the author's grace

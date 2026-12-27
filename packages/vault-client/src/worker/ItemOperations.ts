@@ -10,6 +10,7 @@ import type { RecoveryManager } from './RecoveryManager'
 import { KeyedSingleFlightGuard } from '../utils/SingleFlightGuard'
 import { createLogger } from '../utils/logger'
 import { errorMessage } from '../utils/errorMessage'
+import { isQuotaError } from '../utils/storageQuota'
 
 const log = createLogger('ItemOperations')
 
@@ -114,15 +115,33 @@ export class ItemOperations {
     }
   }
 
+  /**
+   * Stores an edit already made to the item's doc, before anyone is told it worked. The mark goes first:
+   * a doc stored without one, as a crash between the two would leave it, is an edit nothing pushes.
+   *
+   * If the doc can't be stored, the edit and its mark stay in memory, so it's still pushed, and stored with
+   * the next save. This throws then, except when storage is full, which the user is told about anyway
+   * (`StorageRecoveryService`), as for a mark.
+   */
+  private async storeEdit(id: ItemId): Promise<void> {
+    await this.deps.markDocumentDirty(id)
+    try {
+      await this.deps.docStore.flushToStorage([id])
+    } catch (error) {
+      if (!isQuotaError(error)) throw error
+      log.warn(`Failed to store an edit to ${id} while storage is full`, error)
+    }
+  }
+
   async mutateItem(id: ItemId, changes: Partial<VaultDoc>): Promise<void> {
     try {
       const result = await this.applyDocumentChange(id, changes, { knownToExist: true })
       if (result === 'applied') {
-        await this.deps.markDocumentDirty(id)
+        await this.storeEdit(id)
         if (changes.deleted === true) {
-          // As in `createDocumentOrThrow`, the doc reaches storage before the index records it. A
-          // crash before the throttled save would otherwise leave a tombstone over a live doc,
-          // whose snapshot every manifest sync would push to undo a deletion it doesn't hold.
+          // Throws if a full disk kept the doc from being stored above. The index mustn't record the delete
+          // before the doc does: a crash would leave a tombstone over a live doc, whose snapshot every
+          // manifest sync would push to undo a deletion it doesn't hold.
           await this.deps.docStore.flushToStorage([id])
           await this.deps.indexManager.removeItemIds([id])
         }
@@ -148,8 +167,8 @@ export class ItemOperations {
     if (result !== 'applied') {
       throw new DocumentCreateRefusedError(`Failed to create document ${item.id}`)
     }
-    // The doc must be in storage before the index lists it. Otherwise a crash before the
-    // throttled save leaves an indexed item with no doc, which can never be pushed (rule 1).
+    // The doc must be in storage before the index lists it. Otherwise a crash between
+    // the two leaves an indexed item with no doc, which can never be pushed (rule 1).
     await this.deps.docStore.flushToStorage([item.id])
     await this.deps.indexManager.addItemIds([item.id])
     await this.deps.markDocumentDirty(item.id)
@@ -420,7 +439,7 @@ export class ItemOperations {
             },
             { knownToExist: true },
           )
-          await this.deps.markDocumentDirty(newItemId)
+          await this.storeEdit(newItemId)
         } catch {
           // Cleanup is best-effort; the old item is untouched either way
         }
@@ -443,7 +462,12 @@ export class ItemOperations {
           if (!changes) continue
           const result = await this.applyDocumentChange(id, changes, { knownToExist: true })
           if (result === 'applied') {
-            await this.deps.markDocumentDirty(id)
+            try {
+              await this.storeEdit(id)
+            } catch (error) {
+              // The change stands in memory with its mark, and the other items still have to be repointed
+              log.warn(`Failed to store the new reference in ${id}`, error)
+            }
             const updatedItem = await this.deps.docStore.getAutomergeItem(id)
             this.deps.eventHub.emit({ type: 'itemUpdated', id, item: updatedItem })
           }

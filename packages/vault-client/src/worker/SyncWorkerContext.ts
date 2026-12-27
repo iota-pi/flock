@@ -99,11 +99,6 @@ export interface SyncWorkerContextConfig extends SyncSessionConfig {
    * Part 2). Without it (tests), local data is plaintext.
    */
   localKeys?: LocalKeyWrapper
-  /**
-   * The least time between a doc's saves (`LocalDocs`' default otherwise). Tests lengthen it, so
-   * that a doc reaches storage only when something stores it.
-   */
-  docSaveDelayMs?: number
 }
 
 /** The components `initialize` builds once local storage is open */
@@ -197,7 +192,6 @@ export class SyncWorkerContext {
 
     const storage = buildStorageLayer(context, {
       local,
-      docSaveDelayMs: config.docSaveDelayMs,
       isLocallyUnreadable: documentId => this.unreadableDocuments.has(documentId),
       onDocChanged: config.onDocChanged,
       onIndexUpdated: config.onIndexUpdated,

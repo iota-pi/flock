@@ -1,0 +1,175 @@
+import type { Keyring } from '../keys/Keyring'
+import type { VaultDoc } from '../shared/types'
+import { resetQuotaExceededStatus } from '../utils/storageManager'
+import { FakeVaultServer } from './__test__/FakeVaultServer'
+import { createAccountKeys, Device, installLocalStorage } from './__test__/syncLogHarness'
+import type { SyncDomain } from './domain'
+import { passthroughCodec } from './domain'
+import type { ClientEvent } from './SyncEventHub'
+
+const domain: SyncDomain = {
+  codec: passthroughCodec,
+  syncedMetadataKeys: ['theme'],
+  hooks: {
+    remapReferences: (doc, from, to) => (doc.member === from ? { member: to } as Partial<VaultDoc> : null),
+  },
+}
+
+/** An edit is stored before its caller hears back, or the user is told (see "Doc storage" in docs/sync-design.md) */
+describe('storing edits', () => {
+  let server: FakeVaultServer
+  let device: Device
+
+  beforeEach(async () => {
+    installLocalStorage()
+    resetQuotaExceededStatus()
+    server = new FakeVaultServer()
+    const keys: Keyring = await createAccountKeys()
+    device = await new Device('device-a', server, keys, { config: { domain, localKeys: keys } }).start()
+  })
+
+  afterEach(async () => {
+    vi.restoreAllMocks()
+    if (!device.context.session.isShutdown) await device.stop()
+  })
+
+  function listen(): ClientEvent[] {
+    const events: ClientEvent[] = []
+    device.context.clientEventHub.subscribe(event => { events.push(event) })
+    return events
+  }
+
+  const typesOf = (events: ClientEvent[]) => events.map(({ type }) => type)
+
+  async function restartAfterCrash(): Promise<void> {
+    await device.crash()
+    await device.start()
+  }
+
+  it('keeps an edit and its mark through a crash straight after it returns', async () => {
+    const itemId = await device.create('item-1', { title: 'one' })
+    await device.sync()
+    device.setOnline(false)
+
+    await device.edit(itemId, { title: 'two' })
+    await restartAfterCrash()
+
+    expect(await device.read(itemId)).toMatchObject({ title: 'two' })
+    expect(await device.pending()).toEqual([itemId])
+  })
+
+  it('keeps a setting and its mark through a crash straight after it returns', async () => {
+    await device.changeSettings({ theme: 'light' })
+    await device.sync()
+
+    await device.changeSettings({ theme: 'dark' })
+    await restartAfterCrash()
+
+    expect(await device.read(device.settingsId)).toMatchObject({ theme: 'dark' })
+    expect(await device.pending()).toEqual([device.settingsId])
+  })
+
+  it('never stores a setting without its mark', async () => {
+    await device.changeSettings({ theme: 'light' })
+    await device.sync()
+    vi.spyOn(device.services.changeOutbox, 'mark').mockRejectedValue(new Error('The disk failed'))
+
+    await device.changeSettings({ theme: 'dark' })
+    await restartAfterCrash()
+
+    expect(await device.read(device.settingsId)).toMatchObject({ theme: 'light' })
+  })
+
+  it('tells the user when an edit can not be stored, and stores it with the next save', async () => {
+    const itemId = await device.create('item-1', { title: 'one' })
+    await device.sync()
+    const events = listen()
+    vi.spyOn(device.services.docs, 'flush').mockRejectedValueOnce(new Error('The disk failed'))
+
+    await device.edit(itemId, { title: 'two' })
+
+    expect(events).toContainEqual(expect.objectContaining({ type: 'mutationFailed', mutationType: 'edit' }))
+    expect(await device.read(itemId)).toMatchObject({ title: 'two' })
+    expect(await device.pending()).toEqual([itemId])
+
+    await device.edit(itemId, { body: 'more' })
+    await restartAfterCrash()
+    expect(await device.read(itemId)).toMatchObject({ title: 'two', body: 'more' })
+  })
+
+  it('keeps an edit made while storage is full in memory, for `retrySave` to store', async () => {
+    const itemId = await device.create('item-1', { title: 'one' })
+    await device.sync()
+    device.setOnline(false)
+    const events = listen()
+    // Below the layer that reports a full disk
+    const save = vi.spyOn(device.services.repoManager['indexedDbAdapter'], 'save')
+      .mockRejectedValue(new DOMException('The disk is full', 'QuotaExceededError'))
+
+    await device.edit(itemId, { title: 'two' })
+
+    expect(typesOf(events)).toContain('quotaExceeded')
+    expect(typesOf(events)).not.toContain('mutationFailed')
+    expect(await device.read(itemId)).toMatchObject({ title: 'two' })
+    expect(await device.pending()).toEqual([itemId])
+
+    save.mockRestore()
+    expect(await device.context.retrySave()).toEqual({ success: true })
+    await restartAfterCrash()
+    expect(await device.read(itemId)).toMatchObject({ title: 'two' })
+  })
+
+  it('refuses an edit made once the docs have shut down, and tells the user', async () => {
+    const itemId = await device.create('item-1', { title: 'one' })
+    await device.sync()
+    const events = listen()
+    // The rest of the engine is still running, as it is while a tab that was displaced stops
+    await device.services.docs.shutdown()
+
+    await device.edit(itemId, { title: 'two' })
+    await device.changeSettings({ theme: 'dark' })
+
+    expect(events).toContainEqual(expect.objectContaining({ type: 'mutationFailed', mutationType: 'edit' }))
+    expect(events).toContainEqual(expect.objectContaining({ type: 'mutationFailed', mutationType: 'metadata' }))
+    await device.restart()
+    expect(await device.read(itemId)).toMatchObject({ title: 'one' })
+    expect(await device.pending()).toEqual([])
+  })
+
+  it('stores what a failed save left in memory when it shuts down', async () => {
+    const itemId = await device.create('item-1', { title: 'one' })
+    vi.spyOn(device.services.docs, 'flush').mockRejectedValueOnce(new Error('The disk failed'))
+    await device.edit(itemId, { title: 'two' })
+
+    await device.restart()
+
+    expect(await device.read(itemId)).toMatchObject({ title: 'two' })
+  })
+
+  it('keeps references repointed to a recreated item through a crash', async () => {
+    const itemId = await device.create('item-1', { title: 'one' })
+    const groupId = await device.create('group-1', { member: itemId })
+    const otherId = await device.create('group-2', { member: itemId })
+    await device.sync()
+    const { docs, itemOperations } = device.services
+    // The first of the two fails to store, which mustn't stop the second
+    const flush = docs.flush.bind(docs)
+    let hasFailed = false
+    vi.spyOn(docs, 'flush').mockImplementation(async ids => {
+      const isFirst = !hasFailed && ids?.length === 1 && docs.get(ids[0])?.doc().id === groupId
+      if (isFirst) {
+        hasFailed = true
+        throw new Error('The disk failed')
+      }
+      await flush(ids)
+    })
+
+    const newId = await itemOperations.recreateOversizedItem(itemId)
+
+    expect(hasFailed).toBe(true)
+    expect(await device.read(groupId)).toMatchObject({ member: newId })
+    await restartAfterCrash()
+    expect(await device.read(otherId)).toMatchObject({ member: newId })
+    expect(await device.pending()).toEqual(expect.arrayContaining([groupId, otherId]))
+  })
+})

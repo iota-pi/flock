@@ -555,6 +555,26 @@ describe('ManifestHydrator', () => {
         expect(order).toEqual(['flush', 'index', 'versions'])
       })
 
+      it('stores a doc that a snapshot deletes before the index tombstones it', async () => {
+        mockDocStore.hydrateAutomergeDocumentBinary.mockResolvedValue({ hasLocalChanges: false, isDeleted: true })
+
+        await hydrator.fetchAndHydrateRemoteItems(params())
+
+        expect(mockIndexManager.removeItemIds).toHaveBeenCalledExactlyOnceWith(['item-new', 'item-known'])
+        expect(mockIndexManager.addItemIds).not.toHaveBeenCalled()
+        expect(mockDocStore.flushToStorage.mock.invocationCallOrder[0])
+          .toBeLessThan(mockIndexManager.removeItemIds.mock.invocationCallOrder[0])
+      })
+
+      it('leaves the index alone when a doc that a snapshot deletes can\'t be stored', async () => {
+        mockDocStore.flushToStorage.mockRejectedValue(new Error('QuotaExceededError'))
+        mockDocStore.hydrateAutomergeDocumentBinary.mockResolvedValue({ hasLocalChanges: false, isDeleted: true })
+
+        await hydrator.fetchAndHydrateRemoteItems(params())
+
+        expect(mockIndexManager.removeItemIds).not.toHaveBeenCalled()
+      })
+
       it('fails without recording versions when the items\' quarantines can\'t be cleared, so they are fetched again', async () => {
         onItemsSettledSpy.mockRejectedValueOnce(new Error('store failed'))
 

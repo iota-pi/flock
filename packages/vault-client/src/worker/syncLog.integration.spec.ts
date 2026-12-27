@@ -127,8 +127,7 @@ describe('sync log', () => {
   // The debounced save used to store the docs itself, and forgot a row applied while it did
   it('keeps the stored cursor before a row whose doc failed to store, though a save overlapped its page', async () => {
     const a = await startDevice('device-a')
-    // The Repo never stores a doc by itself here, so a crash loses whatever sync didn't store
-    const b = await startDevice('device-b', { config: { docSaveDelayMs: DAY } })
+    const b = await startDevice('device-b')
     const itemId = await a.create('item-1', { title: 'first' })
     await a.sync()
     await b.sync()
@@ -393,8 +392,7 @@ describe('sync log', () => {
 
   it('stores the doc a parked row heals before deleting the row, so a crash keeps its change', async () => {
     const a = await startDevice('device-a')
-    // Docs reach storage only when something flushes them
-    const b = await startDevice('device-b', { config: { docSaveDelayMs: DAY } })
+    const b = await startDevice('device-b')
     const itemId = await a.create('item-1', { title: 'one' })
     await a.sync()
     const snapshot = server.items.get(itemId)!
@@ -418,7 +416,6 @@ describe('sync log', () => {
     expect((await b.read(itemId))?.title).toBe('two')
     expect(await b.services.syncLogDatabase.getAll(SYNC_LOG_STORES.parked)).toEqual([])
 
-    // Killed before the Repo's throttled save
     await b.crash()
     await b.start()
     await b.poll()
@@ -575,8 +572,7 @@ describe('sync log', () => {
       await b.sync()
 
       await a.edit(itemId, { title: 'just before the switch' })
-      // A frozen tab is closed with only what it had stored: the doc, and the mark written with the edit
-      if (!clean) await a.flushDocs([itemId])
+      // A frozen tab is closed with only what it had stored, which includes the edit and its mark
       expect(await a.pending()).toEqual([itemId])
 
       await a.takeOver({ clean })

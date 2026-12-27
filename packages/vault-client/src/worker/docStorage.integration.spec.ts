@@ -6,7 +6,6 @@ import {
   docIdOf,
   interceptWrites,
   largeDocBinary,
-  NEVER_SAVE_MS,
   openEngineDocs,
   openRepoDocs,
   randomText,
@@ -41,9 +40,9 @@ describe.each(engines)('doc storage: $name', ({ open, isRepo }) => {
     await Promise.all(sessions.splice(0).map(session => session.close()))
   })
 
-  function start(saveDelayMs = NEVER_SAVE_MS): { docs: DocStorage; adapter: VaultIndexedDBStorageAdapter } {
+  function start(): { docs: DocStorage; adapter: VaultIndexedDBStorageAdapter } {
     const adapter = disk.openAdapter()
-    const docs = open(adapter, saveDelayMs)
+    const docs = open(adapter)
     sessions.push(docs)
     return { docs, adapter }
   }
@@ -151,24 +150,6 @@ describe.each(engines)('doc storage: $name', ({ open, isRepo }) => {
   })
 
   describe('saving', () => {
-    it('stores an edit soon after it is made', async () => {
-      const { docs } = start(10)
-      const handle = docs.import(largeDocBinary(), id)
-      edit(handle, 1)
-      await vi.waitFor(async () => expect(editsIn(await disk.readDoc(id))).toEqual(edits(1)))
-      edit(handle, 2)
-      await vi.waitFor(async () => expect(editsIn(await disk.readDoc(id))).toEqual(edits(1, 2)))
-    })
-
-    it('stores a burst of edits in a few writes, ending with the last', async () => {
-      const { docs, adapter } = start(20)
-      const handle = docs.import(largeDocBinary(), id)
-      const save = vi.spyOn(adapter, 'save')
-      for (let n = 0; n < 50; n += 1) edit(handle, n, 10)
-      await vi.waitFor(async () => expect(editsIn(await disk.readDoc(id))).toHaveLength(50))
-      expect(save.mock.calls.filter(([key]) => key[0] === id).length).toBeLessThanOrEqual(3)
-    })
-
     it('has stored every edit once a flush resolves', async () => {
       const { docs } = start()
       const handle = docs.import(largeDocBinary(), id)
@@ -199,7 +180,7 @@ describe.each(engines)('doc storage: $name', ({ open, isRepo }) => {
     })
 
     it('stores edits made while a save is running', async () => {
-      const { docs, adapter } = start(10)
+      const { docs, adapter } = start()
       const handle = docs.import(largeDocBinary(), id)
       await docs.flush([id])
       const started = Promise.withResolvers<void>()
@@ -219,7 +200,8 @@ describe.each(engines)('doc storage: $name', ({ open, isRepo }) => {
       await flushed
       await flushedAgain
       expect(editsIn(await disk.readDoc(id))).toEqual(expect.arrayContaining(edits(1, 2)))
-      await vi.waitFor(async () => expect(editsIn(await disk.readDoc(id))).toEqual(edits(1, 2, 3)))
+      await docs.flush([id])
+      expect(editsIn(await disk.readDoc(id))).toEqual(edits(1, 2, 3))
     })
 
     it('rejects a flush that fails, and stores the edits at the next', async () => {
@@ -232,18 +214,6 @@ describe.each(engines)('doc storage: $name', ({ open, isRepo }) => {
       save.mockRestore()
       await docs.flush([id])
       expect(editsIn(await disk.readDoc(id))).toEqual(edits(1, 2))
-    })
-
-    it('carries on after a throttled save fails, and stores its edits with the next', async () => {
-      const { docs, adapter } = start(10)
-      const handle = docs.import(largeDocBinary(), id)
-      await docs.flush([id])
-      const save = vi.spyOn(adapter, 'save').mockRejectedValue(new DOMException('The disk is full', 'QuotaExceededError'))
-      edit(handle, 1)
-      await vi.waitFor(() => expect(save).toHaveBeenCalled())
-      save.mockRestore()
-      edit(handle, 2)
-      await vi.waitFor(async () => expect(editsIn(await disk.readDoc(id))).toEqual(edits(1, 2)))
     })
   })
 
@@ -515,7 +485,7 @@ describe.each(engines)('doc storage: $name', ({ open, isRepo }) => {
     })
 
     it('writes nothing afterwards', async () => {
-      const { docs, adapter } = start(10)
+      const { docs, adapter } = start()
       const handle = docs.import(largeDocBinary(), id)
       const written: DocumentId[] = []
       edit(handle, 1)
@@ -526,7 +496,7 @@ describe.each(engines)('doc storage: $name', ({ open, isRepo }) => {
       } catch {
         // Refusing the edit would be fine too
       }
-      await new Promise(resolve => setTimeout(resolve, 50))
+      await docs.flush([id]).catch(() => {})
       expect(written).toEqual([])
       expect(editsIn(await disk.readDoc(id))).toEqual(edits(1))
     })
