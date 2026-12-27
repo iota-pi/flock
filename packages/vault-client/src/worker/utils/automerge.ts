@@ -3,7 +3,7 @@ import bs58check from 'bs58check'
 import type { $brand } from 'zod'
 import type { ItemId } from '@vault/shared'
 
-/** An item's ID as its doc is stored under. The same type as automerge-repo's, which chose the encoding. */
+/** An item's ID as its doc is stored under. */
 export type DocumentId = string & { __documentId: true }
 
 export type IndexDocId = string & $brand<'IndexDocId'>

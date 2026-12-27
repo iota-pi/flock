@@ -118,7 +118,7 @@ async function sha256Hex(bytes: Uint8Array): Promise<string> {
 }
 
 /**
- * Whether a record holds changes of its doc. automerge-repo could also keep a `sync-state` record for each
+ * Whether a record holds changes of its doc. Earlier builds could also keep a `sync-state` record for each
  * peer under the doc's ID, which isn't part of the doc, so it's neither loaded nor compacted away.
  */
 function isDocChunk([, type]: StorageKey): boolean {
@@ -146,7 +146,7 @@ export interface LocalDocsOptions {
  * - A chunk is removed only once a snapshot that holds its changes is stored, so a crash at any point
  *   leaves every change on disk. Chunks this never loaded are left alone.
  *
- * It stores what automerge-repo 2.x did, which builds before it used: whole snapshots at
+ * It stores docs as the builds before it did: whole snapshots at
  * `[documentId, 'snapshot', hash of the heads]`, and the changes since the last save at
  * `[documentId, 'incremental', hash of the bytes]`. Both can open each other's data, so a release can be
  * rolled back.

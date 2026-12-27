@@ -7,27 +7,17 @@ import {
   interceptWrites,
   largeDocBinary,
   openEngineDocs,
-  openRepoDocs,
   randomText,
   TestDisk,
   type DocStorage,
   type Handle,
-  type OpenDocStorage,
 } from './__test__/docStorageHarness'
 import type { VaultIndexedDBStorageAdapter } from './VaultIndexedDBStorageAdapter'
 
 const id = docIdOf('item-1')
 
-/**
- * What the engine needs from whatever stores its docs. automerge-repo 2.6.0-alpha.3 fails the cases marked
- * `fails: isRepo`.
- */
-const engines: { name: string; open: OpenDocStorage; isRepo: boolean }[] = [
-  { name: 'the engine\'s docs', open: openEngineDocs, isRepo: false },
-  { name: 'automerge-repo, which older builds use', open: openRepoDocs, isRepo: true },
-]
-
-describe.each(engines)('doc storage: $name', ({ open, isRepo }) => {
+/** What the engine needs from whatever stores its docs */
+describe('doc storage', () => {
   let disk: TestDisk
   const sessions: DocStorage[] = []
 
@@ -42,7 +32,7 @@ describe.each(engines)('doc storage: $name', ({ open, isRepo }) => {
 
   function start(): { docs: DocStorage; adapter: VaultIndexedDBStorageAdapter } {
     const adapter = disk.openAdapter()
-    const docs = open(adapter)
+    const docs = openEngineDocs(adapter)
     sessions.push(docs)
     return { docs, adapter }
   }
@@ -102,7 +92,7 @@ describe.each(engines)('doc storage: $name', ({ open, isRepo }) => {
       expect(reads.length).toBe(new Set(reads).size)
     })
 
-    it('shows a doc only once it has loaded', { fails: isRepo }, async () => {
+    it('shows a doc only once it has loaded', async () => {
       await storeWithIncrementals([1])
       const { docs, adapter } = start()
       const loadRange = adapter.loadRange.bind(adapter)
@@ -129,7 +119,7 @@ describe.each(engines)('doc storage: $name', ({ open, isRepo }) => {
       expect(await disk.keys(id)).toEqual(before)
     })
 
-    it('finds a doc again after a failed read', { fails: isRepo }, async () => {
+    it('finds a doc again after a failed read', async () => {
       await storeWithIncrementals([1])
       const { docs, adapter } = start()
       vi.spyOn(adapter, 'loadRange').mockRejectedValueOnce(new Error('The disk failed'))
@@ -429,7 +419,7 @@ describe.each(engines)('doc storage: $name', ({ open, isRepo }) => {
       await expect(start().docs.find(id)).rejects.toThrow()
     })
 
-    it('leaves nothing behind when a doc is deleted during a save', { fails: isRepo }, async () => {
+    it('leaves nothing behind when a doc is deleted during a save', async () => {
       await storeWithIncrementals([1, 2])
       const { docs, adapter } = start()
       const handle = await docs.find(id)
@@ -462,13 +452,13 @@ describe.each(engines)('doc storage: $name', ({ open, isRepo }) => {
       return (await restart(docs)).find(id)
     }
 
-    it('stores a deleted doc that is imported again with other changes', { fails: isRepo }, async () => {
+    it('stores a deleted doc that is imported again with other changes', async () => {
       await storeWithIncrementals([1, 2])
       const other = Automerge.change((await disk.readDoc(id))!, draft => { draft['edit-3'] = true })
       expect(editsIn((await reimport(Automerge.save(other))).doc())).toEqual(edits(1, 2, 3))
     })
 
-    it('stores a deleted doc that is imported again with the same changes', { fails: isRepo }, async () => {
+    it('stores a deleted doc that is imported again with the same changes', async () => {
       await storeWithIncrementals([1, 2])
       const same = Automerge.save((await disk.readDoc(id))!)
       expect(editsIn((await reimport(same)).doc())).toEqual(edits(1, 2))

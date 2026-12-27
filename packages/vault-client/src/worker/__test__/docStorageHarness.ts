@@ -1,6 +1,5 @@
 import { IDBFactory, IDBKeyRange } from 'fake-indexeddb'
 import * as Automerge from '@automerge/automerge/slim'
-import { Repo } from '@automerge/automerge-repo/slim'
 import type { ItemId } from '@vault/shared'
 import type { RepoDoc } from '../docStore/AutomergeDocStore'
 import { LocalDocs, type DocChunkStorage, type LocalDocHandle } from '../LocalDocs'
@@ -9,9 +8,6 @@ import { createSealedRecordCodec } from '../localEncryption/sealedRecordCodec'
 import { toDocumentIdFromItemId, type DocumentId } from '../utils/automerge'
 import { VaultIndexedDBStorageAdapter } from '../VaultIndexedDBStorageAdapter'
 import { createTestLocalCipher, seededRandom } from './testUtils'
-
-/** Long enough that automerge-repo stores a doc only when a test flushes it */
-const NEVER_SAVE_MS = 60_000
 
 export type Handle = Pick<LocalDocHandle, 'doc' | 'change'>
 
@@ -27,8 +23,6 @@ export interface DocStorage {
   close(): Promise<void>
 }
 
-export type OpenDocStorage = (adapter: VaultIndexedDBStorageAdapter) => DocStorage
-
 /** The bytes stored at exactly this key */
 export async function readChunk(adapter: VaultIndexedDBStorageAdapter, key: string[]): Promise<Uint8Array | undefined> {
   const isKey = (other: string[]) => other.length === key.length
@@ -36,7 +30,7 @@ export async function readChunk(adapter: VaultIndexedDBStorageAdapter, key: stri
 }
 
 /** Storage as the engine sets it up */
-export const openEngineDocs: OpenDocStorage = adapter => {
+export function openEngineDocs(adapter: VaultIndexedDBStorageAdapter): DocStorage {
   const docs = new LocalDocs(adapter)
   return {
     find: id => docs.find(id),
@@ -48,41 +42,6 @@ export const openEngineDocs: OpenDocStorage = adapter => {
       // The engine closes the database even if the docs can't be stored, as after a crash here
       await docs.shutdown().catch(() => {})
       await adapter.close()
-    },
-  }
-}
-
-/** Storage as builds before `LocalDocs` set it up, with automerge-repo */
-export const openRepoDocs: OpenDocStorage = adapter => {
-  let isFlushed = false
-  const storage = {
-    load: (key: string[]) => readChunk(adapter, key),
-    // Its throttled saves can run after it has shut down
-    save: async (key: string[], data: Uint8Array) => (isFlushed ? undefined : adapter.save(key, data)),
-    remove: (key: string[]) => adapter.remove(key),
-    loadRange: (prefix: string[]) => adapter.loadRange(prefix),
-    removeRange: (prefix: string[]) => adapter.removeRange(prefix),
-  }
-  const repo = new Repo({ storage, network: [], saveDebounceRate: NEVER_SAVE_MS })
-  let closing: Promise<void> | undefined
-  return {
-    find: id => repo.find<RepoDoc>(id) as Promise<Handle>,
-    import: (binary, docId) => repo.import<RepoDoc>(binary, { docId }) as Handle,
-    peek: id => repo.handles[id] as Handle | undefined,
-    flush: ids => repo.flush(ids),
-    delete: async id => {
-      repo.delete(id)
-      await adapter.removeRange([id])
-    },
-    close: () => {
-      closing ??= (async () => {
-        // The Repo stores an ID of its own as it starts, and doesn't handle finding the storage closed
-        await repo.storageId()
-        await repo.shutdown()
-        isFlushed = true
-        await adapter.close()
-      })()
-      return closing
     },
   }
 }
