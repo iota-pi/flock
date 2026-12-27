@@ -40,7 +40,7 @@ function watchWrites(device: Device, onWrite: (index: number, stage: 'before' | 
       return result
     })
   }
-  watch(device.services.repoManager.storage, 'save')
+  watch(device.services.docStorage, 'save')
   watch(device.services.itemSyncState, 'markPending')
   watch(device.services.indexManager.indexStore, 'saveIndex')
   return () => count
@@ -162,7 +162,7 @@ describe('restoring a backup', () => {
   it('restores the rest when one doc can\'t be stored, says so, and repairs it when run again', async () => {
     const backup = await backUpUnsyncedItems()
     const device = await startDevice('restorer')
-    const { storage } = device.services.repoManager
+    const { docStorage: storage } = device.services
     const save = storage.save.bind(storage)
     const failing = toDocumentIdFromItemId(ITEM_IDS[1])
     const spy = vi.spyOn(storage, 'save').mockImplementation(async (key, data) => {

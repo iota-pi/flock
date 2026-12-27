@@ -78,7 +78,7 @@ export class Level4Migration {
   /**
    * Deletes the docs of items the index has tombstoned but whose doc is live, which the upstream
    * deltas push because the server copy is live too. That happens when a crash lost the doc's
-   * delete before the Repo saved it, on builds before 2026-11-27 that tombstoned the index first.
+   * delete before the doc was saved, on builds before 2026-11-27 that tombstoned the index first.
    * The tombstone is terminal, so the delete stands. Without this the device would push a live
    * snapshot on every manifest sync, and the server copy would never be deleted. It must run before
    * those items are queued.

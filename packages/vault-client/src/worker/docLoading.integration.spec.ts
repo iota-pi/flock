@@ -135,9 +135,9 @@ describe('docs that are still loading', () => {
     const id = await a.create('item-1', { title: 'first' })
     await a.sync()
     await a.restart({ unreadable: [id] })
-    const { docStore, repoManager } = a.services
+    const { docs, docStore } = a.services
     const restore = vi.spyOn(a.services.itemRecoveryService, 'restoreMissing').mockResolvedValue(undefined)
-    const find = vi.spyOn(repoManager.docs, 'find')
+    const find = vi.spyOn(docs, 'find')
 
     // Waiting out the lookup timeout would take longer than this test may
     expect(await docStore.findHandle(id, { knownToExist: true })).toBeUndefined()

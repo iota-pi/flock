@@ -3,8 +3,7 @@ import * as Automerge from '@automerge/automerge/slim'
 import { Repo } from '@automerge/automerge-repo/slim'
 import type { ItemId } from '@vault/shared'
 import type { RepoDoc } from '../docStore/AutomergeDocStore'
-import { AutomergeRepoManager, type AutomergeStorageAdapter } from '../AutomergeRepoManager'
-import type { LocalDocHandle } from '../LocalDocs'
+import { LocalDocs, type DocChunkStorage, type LocalDocHandle } from '../LocalDocs'
 import type { LocalCipher } from '../localEncryption/LocalCipher'
 import { createSealedRecordCodec } from '../localEncryption/sealedRecordCodec'
 import { toDocumentIdFromItemId, type DocumentId } from '../utils/automerge'
@@ -30,17 +29,26 @@ export interface DocStorage {
 
 export type OpenDocStorage = (adapter: VaultIndexedDBStorageAdapter) => DocStorage
 
+/** The bytes stored at exactly this key */
+export async function readChunk(adapter: VaultIndexedDBStorageAdapter, key: string[]): Promise<Uint8Array | undefined> {
+  const isKey = (other: string[]) => other.length === key.length
+  return (await adapter.loadRange(key, isKey))[0]?.data
+}
+
 /** Storage as the engine sets it up */
 export const openEngineDocs: OpenDocStorage = adapter => {
-  const manager = new AutomergeRepoManager('account', adapter)
-  const { docs } = manager
+  const docs = new LocalDocs(adapter)
   return {
     find: id => docs.find(id),
     import: (binary, id) => docs.import(id, Automerge.load<RepoDoc>(binary)),
     peek: id => docs.get(id),
     flush: ids => docs.flush(ids),
     delete: id => docs.delete(id),
-    close: () => manager.close(),
+    close: async () => {
+      // The engine closes the database even if the docs can't be stored, as after a crash here
+      await docs.shutdown().catch(() => {})
+      await adapter.close()
+    },
   }
 }
 
@@ -48,7 +56,7 @@ export const openEngineDocs: OpenDocStorage = adapter => {
 export const openRepoDocs: OpenDocStorage = adapter => {
   let isFlushed = false
   const storage = {
-    load: (key: string[]) => adapter.load(key),
+    load: (key: string[]) => readChunk(adapter, key),
     // Its throttled saves can run after it has shut down
     save: async (key: string[], data: Uint8Array) => (isFlushed ? undefined : adapter.save(key, data)),
     remove: (key: string[]) => adapter.remove(key),
@@ -143,7 +151,7 @@ const WRITE_METHODS: WriteMethod[] = ['save', 'remove', 'removeRange']
 
 /** Calls `before` ahead of each of the adapter's writes, which waits for it and fails if it throws */
 export function interceptWrites(
-  adapter: AutomergeStorageAdapter,
+  adapter: DocChunkStorage,
   before: (method: WriteMethod, key: string[], write: () => Promise<void>) => Promise<void>,
 ): void {
   for (const method of WRITE_METHODS) {
@@ -159,7 +167,7 @@ export function interceptWrites(
  * write is stored, but its caller never hears.
  */
 export function crashAtWrite(
-  adapter: AutomergeStorageAdapter,
+  adapter: DocChunkStorage,
   n: number,
   { reachesDisk }: { reachesDisk: boolean },
 ): { hasCrashed: () => boolean } {

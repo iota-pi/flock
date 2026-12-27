@@ -295,7 +295,7 @@ export class SyncWorkerContext {
 
   private registerLifecycleServices(services: SyncWorkerServices): void {
     const {
-      activeTabLock, repoManager, syncLogDatabase, storageRecoveryService, indexManager,
+      activeTabLock, docs, docStorage, syncLogDatabase, storageRecoveryService, indexManager,
       docStore, snapshotPusher, itemSyncState, puller, orchestrator, snapshotRewriter, syncProgress,
     } = services
 
@@ -319,7 +319,11 @@ export class SyncWorkerContext {
       },
       // Closed after everything that writes to it, because an open connection blocks a data clear
       { name: 'SyncLogDatabase', onStop: () => syncLogDatabase.close() },
-      { name: 'RepoManager', onStop: () => repoManager.close() },
+      // Closed even if the docs couldn't be stored. It's never cleared here (see the note above): through an
+      // open connection, that would block the main thread deleting the database.
+      { name: 'DocStorage', onStop: () => docStorage.close() },
+      // Stores what is left in memory, so before its database closes
+      { name: 'LocalDocs', onStop: () => docs.shutdown() },
       // Stops after everything that changes the records, and saves what they changed
       { name: 'ItemSyncState', onStop: options => itemSyncState.shutdown(options) },
       {

@@ -126,7 +126,7 @@ describe('holding a snapshot until the server\'s has merged', () => {
       return a.replaceFromServer(itemId).then(() => 'replaced', () => 'failed')
     }
     const documentId = toDocumentIdFromItemId(itemId)
-    await a.services.repoManager.docs.delete(documentId)
+    await a.services.docs.delete(documentId)
     await a.services.itemRecoveryService.restoreMissing(itemId)
     await a.poll()
     return 'restored'
@@ -377,7 +377,7 @@ describe('holding a snapshot until the server\'s has merged', () => {
   it('stores the reset base version before it removes the local copy', async () => {
     const { a, itemId } = await itemWithServerOnlyChange()
     // The app dies as the removal starts
-    vi.spyOn(a.services.repoManager.storage, 'removeRange').mockRejectedValue(new Error('closed'))
+    vi.spyOn(a.services.docStorage, 'removeRange').mockRejectedValue(new Error('closed'))
     await expect(a.services.itemRecoveryService.replaceFromServer(itemId)).rejects.toThrow('closed')
 
     await a.crash()

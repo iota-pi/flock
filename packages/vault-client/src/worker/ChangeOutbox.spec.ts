@@ -98,7 +98,7 @@ describe('ChangeOutbox', () => {
     expect(onMarked).toHaveBeenCalledTimes(1)
   })
 
-  // An edit can land while the engine stops, and the Repo stores its doc as it closes
+  // An edit can land while the engine stops, and the docs are stored as they shut down
   it('marks an item while the session shuts down, and rejects once the database has closed', async () => {
     session.markShutdown()
     await outbox.mark(ITEM)

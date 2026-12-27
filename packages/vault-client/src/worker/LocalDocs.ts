@@ -9,8 +9,8 @@ const log = createLogger('LocalDocs')
 /** A doc whose snapshot is smaller than this is always saved whole */
 const MIN_INCREMENTAL_SNAPSHOT_BYTES = 1024
 
-type RepoDoc = Record<string, unknown>
-type Doc = Automerge.Doc<RepoDoc>
+type DocContents = Record<string, unknown>
+type Doc = Automerge.Doc<DocContents>
 
 export type StorageKey = string[]
 
@@ -55,7 +55,7 @@ class DocsShutDownError extends Error {
 export interface LocalDocHandle {
   readonly documentId: DocumentId
   doc(): Doc
-  change(change: (draft: RepoDoc) => void): void
+  change(change: (draft: DocContents) => void): void
   /** Replaces the doc with what `update` returns, which must hold every change the doc has */
   update(update: (doc: Doc) => Doc): void
 }
@@ -75,7 +75,7 @@ class LocalDoc implements LocalDocHandle {
     return this.current
   }
 
-  change(change: (draft: RepoDoc) => void): void {
+  change(change: (draft: DocContents) => void): void {
     this.update(doc => Automerge.change(doc, change))
   }
 
@@ -196,7 +196,7 @@ export class LocalDocs {
   }
 
   private addLoaded(documentId: DocumentId, data: Uint8Array, chunks: StoredChunk[]): LocalDocHandle {
-    const stored = Automerge.loadIncremental(Automerge.init<RepoDoc>(), data)
+    const stored = Automerge.loadIncremental(Automerge.init<DocContents>(), data)
     const storedHeads = Automerge.getHeads(stored)
     const imported = this.entries.get(documentId)
     if (imported) {

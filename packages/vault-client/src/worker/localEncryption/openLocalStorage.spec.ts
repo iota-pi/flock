@@ -9,6 +9,7 @@ import { clearAccountStoreInstancesCacheForTesting } from '../../shared/createAc
 import { databaseExists } from '../../utils/databaseExists'
 import { IndexStore } from '../stores/IndexStore'
 import type { AutomergeIndexDocument } from '../docStore/AutomergeDocStore'
+import { readChunk } from '../__test__/docStorageHarness'
 import { createMockLocalForagePool, mockLocalForage } from '../__test__/testUtils'
 import { LocalKeyUnavailableError } from './LocalCipher'
 import { DSK_KEY, openLocalStorage, UPGRADED_AT_KEY, type LocalStorage, type OpenLocalStorageOptions } from './openLocalStorage'
@@ -95,7 +96,7 @@ describe('openLocalStorage', () => {
 
     expect(local).toMatchObject({ mode: 'sealed', retired: true })
     expect(await readSealedMeta(DSK_KEY)).toMatchObject({ kver: '2' })
-    expect(await local.storage.load([DOC, 'snapshot', 'heads-1'])).toEqual(SNAPSHOT)
+    expect(await readChunk(local.storage, [DOC, 'snapshot', 'heads-1'])).toEqual(SNAPSHOT)
     expect(retire).not.toHaveBeenCalled()
   })
 
@@ -106,14 +107,14 @@ describe('openLocalStorage', () => {
 
     const second = await open()
 
-    expect(await second.storage.load([DOC, 'snapshot', 'heads-1'])).toEqual(SNAPSHOT)
+    expect(await readChunk(second.storage, [DOC, 'snapshot', 'heads-1'])).toEqual(SNAPSHOT)
   })
 
   it('ends with one device key when two engines start at once', async () => {
     const [first, second] = await Promise.all([open(), open()])
     await first.storage.save([DOC, 'snapshot', 'heads-1'], SNAPSHOT)
 
-    expect(await second.storage.load([DOC, 'snapshot', 'heads-1'])).toEqual(SNAPSHOT)
+    expect(await readChunk(second.storage, [DOC, 'snapshot', 'heads-1'])).toEqual(SNAPSHOT)
   })
 
   describe('while v1, which may be password-derived, is the active data key', () => {
@@ -191,9 +192,9 @@ describe('openLocalStorage', () => {
       const local = await open()
 
       expect(local).toMatchObject({ mode: 'sealed', retired: true })
-      expect(await local.storage.load([DOC, 'snapshot', 'heads-1'])).toEqual(SNAPSHOT)
-      expect(await local.storage.load([DOC, 'incremental', 'change-1'])).toEqual(INCREMENTAL)
-      expect(await local.storage.load(['storage-adapter-id'])).toEqual(new TextEncoder().encode('storage-1'))
+      expect(await readChunk(local.storage, [DOC, 'snapshot', 'heads-1'])).toEqual(SNAPSHOT)
+      expect(await readChunk(local.storage, [DOC, 'incremental', 'change-1'])).toEqual(INCREMENTAL)
+      expect(await readChunk(local.storage, ['storage-adapter-id'])).toEqual(new TextEncoder().encode('storage-1'))
       expect(await local.storage.has([DOC, 'sync-state'])).toBe(false)
       expect(await new IndexStore(ACCOUNT, { cipher: local.cipher }).getIndex()).toEqual(index)
       expect(await readSealedMeta(UPGRADED_AT_KEY)).toEqual(expect.any(Number))
@@ -217,8 +218,8 @@ describe('openLocalStorage', () => {
 
       const second = await open()
 
-      expect(await second.storage.load(['storage-adapter-id'])).toEqual(new TextEncoder().encode('storage-sealed'))
-      expect(await second.storage.load([DOC, 'snapshot', 'heads-1'])).toEqual(SNAPSHOT)
+      expect(await readChunk(second.storage, ['storage-adapter-id'])).toEqual(new TextEncoder().encode('storage-sealed'))
+      expect(await readChunk(second.storage, [DOC, 'snapshot', 'heads-1'])).toEqual(SNAPSHOT)
       const merged = (await new IndexStore(ACCOUNT, { cipher: second.cipher }).getIndex())!
       expect(new Set(merged.itemIds)).toEqual(new Set(['a', 'c']))
       expect(merged.tombstoneIds).toEqual(['b'])
@@ -261,7 +262,7 @@ describe('openLocalStorage', () => {
 
         expect(local.mode).toBe('plaintext')
         expect(onQuotaFallback).toHaveBeenCalledTimes(1)
-        expect(await local.storage.load([DOC, 'snapshot', 'heads-1'])).toEqual(SNAPSHOT)
+        expect(await readChunk(local.storage, [DOC, 'snapshot', 'heads-1'])).toEqual(SNAPSHOT)
       })
 
       it('stays sealed once a copy has finished', async () => {
