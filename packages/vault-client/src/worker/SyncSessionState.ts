@@ -2,8 +2,9 @@ import { OutboundQuota } from './OutboundQuota'
 
 /**
  * The state every component of one sync session reads: whether the device is online, whether the
- * session is shutting down, and whether its outbound writes wait out a quota deferral. Each session has its own, so nothing outlives it. The worker sets the
- * online state, and the context marks the session shut down before stopping its components.
+ * session is shutting down, and whether its outbound writes wait out a quota deferral. Each session has
+ * its own, so nothing outlives it. The worker sets the online state, and the context marks the session
+ * shut down before stopping its components.
  */
 export class SyncSessionState {
   private online = true

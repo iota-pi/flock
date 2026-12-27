@@ -108,7 +108,7 @@ describe('SyncPoller', () => {
 
     await poller.executePoll(controller.signal)
 
-    expect(manifestSync.sync).toHaveBeenCalledExactlyOnceWith('now', controller.signal)
+    expect(manifestSync.sync).toHaveBeenCalledExactlyOnceWith(controller.signal)
     expect(manifestSync.runDue).toHaveBeenCalledExactlyOnceWith(controller.signal)
   })
 

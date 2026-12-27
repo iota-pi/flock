@@ -342,9 +342,10 @@ export class ItemSyncState {
   }
 
   /**
-   * Queues the item for a snapshot and sets its dirty flag: as the session records the acknowledgement of a push (in the same save as the item's server heads), and when sync finds
-   * the server lacks what the item holds. Each marking moves the item's tick, so an edit made while an
-   * upload is in flight keeps it dirty.
+   * Queues the item for a snapshot and sets its dirty flag: as the session records the acknowledgement
+   * of a push (in the same save as the item's server heads), and when sync finds the server lacks what
+   * the item holds. Each marking moves the item's tick, so an edit made while an upload is in flight
+   * keeps it dirty.
    */
   markDirty(itemId: ItemId): void {
     if (this.stopped) return

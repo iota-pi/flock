@@ -75,13 +75,6 @@ export class KeyedSingleFlightGuard<K, T = void> {
   private running = new Map<K, Promise<T>>()
 
   /**
-   * The active in-flight promise for the key, or undefined if idle.
-   */
-  getPromise(key: K): Promise<T> | undefined {
-    return this.running.get(key)
-  }
-
-  /**
    * Executes an async operation for a key, or returns the in-flight promise if one is already running.
    *
    * @param key The partition key for the operation.
@@ -108,18 +101,6 @@ export class KeyedSingleFlightGuard<K, T = void> {
       if (this.running.get(key) === promise) {
         this.running.delete(key)
       }
-    }
-  }
-
-  /**
-   * Resets running state reference(s) without aborting the underlying promises.
-   * If a key is passed, clears only that key. Otherwise clears all keys.
-   */
-  clear(key?: K): void {
-    if (key !== undefined) {
-      this.running.delete(key)
-    } else {
-      this.running.clear()
     }
   }
 }

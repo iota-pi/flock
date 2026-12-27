@@ -209,7 +209,6 @@ describe('KeyedSingleFlightGuard', () => {
 
     const r1 = await guard.run('item1', fn)
     expect(r1).toBe(1)
-    expect(guard.getPromise('item1')).toBeUndefined()
 
     const r2 = await guard.run('item1', fn)
     expect(r2).toBe(2)
@@ -233,44 +232,8 @@ describe('KeyedSingleFlightGuard', () => {
     await expect(p1).rejects.toThrow('Key failure')
     await expect(p2).rejects.toThrow('Key failure')
     expect(attempts).toBe(1)
-    expect(guard.getPromise('itemX')).toBeUndefined()
-  })
 
-  it('provides getPromise for active keys', async () => {
-    const guard = new KeyedSingleFlightGuard<string, string>()
-    let resolveTask!: (val: string) => void
-    const taskPromise = new Promise<string>(r => { resolveTask = r })
-
-    void guard.run('doc1', () => taskPromise)
-
-    const pending = guard.getPromise('doc1')
-    resolveTask('resolved')
-
-    await expect(pending).resolves.toBe('resolved')
-  })
-
-  it('supports clear(key) and clear()', async () => {
-    const guard = new KeyedSingleFlightGuard<string, void>()
-    let resolveA!: () => void
-    let resolveB!: () => void
-    const taskA = new Promise<void>(r => { resolveA = r })
-    const taskB = new Promise<void>(r => { resolveB = r })
-
-    void guard.run('a', () => taskA)
-    void guard.run('b', () => taskB)
-
-    expect(guard.getPromise('a')).toBeDefined()
-    expect(guard.getPromise('b')).toBeDefined()
-
-    guard.clear('a')
-    expect(guard.getPromise('a')).toBeUndefined()
-    expect(guard.getPromise('b')).toBeDefined()
-
-    guard.clear()
-    expect(guard.getPromise('b')).toBeUndefined()
-
-    resolveA()
-    resolveB()
+    await expect(guard.run('itemX', failingFn)).rejects.toThrow('Key failure')
+    expect(attempts).toBe(2)
   })
 })
-
