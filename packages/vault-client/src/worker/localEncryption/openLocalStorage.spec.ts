@@ -1,5 +1,5 @@
 import type { Mock } from 'vitest'
-import { IDBFactory, IDBKeyRange as FakeIDBKeyRange } from 'fake-indexeddb'
+import { IDBFactory, IDBKeyRange as FakeIDBKeyRange, IDBObjectStore } from 'fake-indexeddb'
 import type { ItemId } from '@vault/shared'
 import { Keyring } from '../../keys/Keyring'
 import { generateVaultKey } from '../../keys/crypto'
@@ -242,14 +242,12 @@ describe('openLocalStorage', () => {
 
     describe('running out of space', () => {
       function failSealedSaves(): void {
-        const save = VaultIndexedDBStorageAdapter.prototype.save
-        vi.spyOn(VaultIndexedDBStorageAdapter.prototype, 'save').mockImplementation(async function (
-          this: VaultIndexedDBStorageAdapter, key, data,
-        ) {
-          if ((this as unknown as { databaseName: string }).databaseName === getSealedAutomergeDBName(ACCOUNT)) {
+        const put = IDBObjectStore.prototype.put
+        vi.spyOn(IDBObjectStore.prototype, 'put').mockImplementation(function (this: IDBObjectStore, ...args) {
+          if (this.name === 'documents' && this.transaction.db.name === getSealedAutomergeDBName(ACCOUNT)) {
             throw new DOMException('Quota exceeded', 'QuotaExceededError')
           }
-          return save.call(this, key, data)
+          return put.apply(this, args)
         })
       }
 

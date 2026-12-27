@@ -1,11 +1,5 @@
-import { createLogger } from '../utils/logger'
-import { runStorageOperation } from '../utils/storageManager'
+import { IndexedDBConnection } from './IndexedDBConnection'
 import type { Chunk, DocChunkStorage, StorageKey } from './LocalDocs'
-import { YIELDED_DATABASE_MESSAGE } from './utils/yieldedDatabase'
-
-const log = createLogger('VaultIndexedDBStorageAdapter')
-
-const DELETED_DATABASE_MESSAGE = 'The local database was deleted while this session was using it'
 
 /**
  * Turns a chunk's bytes into the record stored in IndexedDB and back. Both run outside any
@@ -44,290 +38,47 @@ export interface VaultIndexedDBStorageAdapterOptions {
 
 const META_STORE = 'meta'
 
+/** `keyPrefix` itself and every key under it */
+function prefixRange(keyPrefix: string[]): IDBKeyRange {
+  return IDBKeyRange.bound(keyPrefix, [...keyPrefix, '\uffff'])
+}
+
+/** The docs' chunks and the `meta` values, in a database that is opened straight away */
 export class VaultIndexedDBStorageAdapter implements DocChunkStorage {
-  private db: IDBDatabase | null = null
-  private dbPromise: Promise<IDBDatabase> | null = null
-  /**
-   * Why every operation rejects, once `close` or a `versionchange` event has closed this for good, or
-   * a reopen found the database gone, though transactions in flight still finish. Opening again could
-   * recreate a deleted database, empty and without its device storage key.
-   */
-  private closedReason: string | null = null
-  private hasOpened = false
-  private activeTransactions = 0
-  private drained: PromiseWithResolvers<void> | null = null
-  private closePromise: Promise<void> | null = null
+  private readonly connection: IndexedDBConnection
   private readonly storeName: string
-  private readonly version: number | undefined
-  private readonly extraStores: string[]
   private readonly codec: RecordCodec
   private readonly onOpenFailure: ((key: StorageKey, error: unknown) => void) | undefined
 
-  constructor(
-    private readonly databaseName: string,
-    options: VaultIndexedDBStorageAdapterOptions = {}
-  ) {
-    this.storeName = options.storeName ?? 'documents'
-    this.version = options.version
-    this.extraStores = options.extraStores ?? []
+  constructor(databaseName: string, options: VaultIndexedDBStorageAdapterOptions = {}) {
+    const { storeName = 'documents', version, extraStores = [] } = options
+    this.storeName = storeName
     this.codec = options.codec ?? plaintextRecordCodec
     this.onOpenFailure = options.onOpenFailure
-    this.dbPromise = this.connect()
-  }
-
-  private connect(): Promise<IDBDatabase> {
-    const promise = new Promise<IDBDatabase>((resolve, reject) => {
-      const request = this.version === undefined
-        ? indexedDB.open(this.databaseName)
-        : indexedDB.open(this.databaseName, this.version)
-      let isDeleted = false
-
-      request.onerror = () => reject(isDeleted ? new Error(DELETED_DATABASE_MESSAGE) : request.error)
-      request.onsuccess = event => {
-        const db = (event.target as IDBOpenDBRequest).result as IDBDatabase
-        this.db = db
-        this.hasOpened = true
-        db.addEventListener('versionchange', () => {
-          this.handleVersionChange(db)
-        })
-        db.addEventListener('close', () => {
-          this.handleUnexpectedClose(db)
-        })
-        resolve(db)
-      }
-      request.onupgradeneeded = event => {
-        if (this.hasOpened && event.oldVersion === 0) {
-          log.error(`Database ${this.databaseName} was deleted while in use`)
-          isDeleted = true
-          this.closedReason ??= DELETED_DATABASE_MESSAGE
-          // Which leaves no database behind
-          request.transaction?.abort()
-          return
+    this.connection = new IndexedDBConnection(databaseName, {
+      label: 'local database',
+      version,
+      upgrade: db => {
+        for (const name of version === undefined ? [storeName] : [storeName, ...extraStores]) {
+          if (!db.objectStoreNames.contains(name)) db.createObjectStore(name)
         }
-        const db = (event.target as IDBOpenDBRequest).result as IDBDatabase
-        const storeNames = this.version === undefined ? [this.storeName] : [this.storeName, ...this.extraStores]
-        for (const name of storeNames) {
-          if (!db.objectStoreNames || !db.objectStoreNames.contains(name)) {
-            db.createObjectStore(name)
-          }
-        }
-      }
+      },
     })
-
-    promise.catch(() => {
-      if (this.dbPromise === promise) {
-        this.dbPromise = null
-      }
-    })
-
-    return promise
+    // The first operation tries again if this fails
+    this.connection.open().catch(() => {})
   }
 
-  private assertOpen(): void {
-    if (this.closedReason !== null) throw new Error(this.closedReason)
-  }
-
-  private handleVersionChange(db: IDBDatabase): void {
-    log.warn(
-      `Database versionchange event received for ${this.databaseName}. Closing connection to yield to upgrade/deletion.`
-    )
-    this.closedReason ??= YIELDED_DATABASE_MESSAGE
-
-    if (this.db === db) {
-      this.db = null
-      this.dbPromise = null
-    }
-
-    try {
-      db.close()
-    } catch (err) {
-      log.warn(`Error closing db on versionchange:`, err)
-    }
-  }
-
-  private handleUnexpectedClose(db: IDBDatabase): void {
-    if (this.closedReason !== null) {
-      return
-    }
-
-    log.warn(
-      `Database connection unexpectedly closed for ${this.databaseName}.`
-    )
-
-    if (this.db === db) {
-      this.db = null
-      this.dbPromise = null
-    }
-  }
-
-  private async getDB(): Promise<IDBDatabase> {
-    this.assertOpen()
-    if (this.db) return this.db
-    if (this.dbPromise) return this.dbPromise
-
-    this.dbPromise = this.connect()
-    return this.dbPromise
-  }
-
+  /** Closes the database for good, once the operations in progress have finished */
   close(): Promise<void> {
-    if (this.closePromise) {
-      return this.closePromise
-    }
-
-    this.closePromise = (async () => {
-      this.closedReason ??= 'Database is closed'
-
-      // If connection is in progress, wait for it to settle
-      if (this.dbPromise) {
-        try {
-          await this.dbPromise
-        } catch {
-          // Open failed, nothing open to close
-        }
-      }
-
-      // Wait for any active in-flight transactions to drain
-      if (this.activeTransactions > 0) {
-        this.drained = Promise.withResolvers<void>()
-        await this.drained.promise
-      }
-
-      const db = this.db
-      this.db = null
-      this.dbPromise = null
-
-      if (db) {
-        await new Promise<void>(resolve => {
-          let settled = false
-          const done = () => {
-            if (settled) return
-            settled = true
-            db.removeEventListener('close', done)
-            resolve()
-          }
-          db.addEventListener('close', done, { once: true })
-          try {
-            db.close()
-          } catch {
-            done()
-            return
-          }
-          // Fallback timer in case the runtime/browser doesn't fire 'close' on explicit close()
-          setTimeout(done, 25)
-        })
-      }
-    })()
-
-    return this.closePromise
+    return this.connection.close()
   }
 
-  /** Runs a transaction, reporting a full disk to the app. Everything that reads or writes goes through here. */
-  private withTransaction<T = void>(
+  private transact<T = undefined>(
     storeName: string,
     mode: IDBTransactionMode,
-    callback: (store: IDBObjectStore, transaction: IDBTransaction) => Promise<T> | T | void
-  ): Promise<T> {
-    return runStorageOperation(() => this.runTransaction(storeName, mode, callback))
-  }
-
-  private async runTransaction<T>(
-    storeName: string,
-    mode: IDBTransactionMode,
-    callback: (store: IDBObjectStore, transaction: IDBTransaction) => Promise<T> | T | void
-  ): Promise<T> {
-    this.assertOpen()
-
-    const MAX_RETRIES = 2
-    let attempt = 0
-
-    this.activeTransactions += 1
-    try {
-      while (true) {
-        const db = await this.getDB()
-        let transaction: IDBTransaction
-        let store: IDBObjectStore
-
-        try {
-          transaction = db.transaction(storeName, mode)
-          store = transaction.objectStore(storeName)
-        } catch (err) {
-          const isInvalidState =
-            (err instanceof DOMException && err.name === 'InvalidStateError') ||
-            (err instanceof Error && (err.name === 'InvalidStateError' || /closed|closing/i.test(err.message)))
-
-          if (isInvalidState) this.assertOpen()
-          if (isInvalidState && attempt < MAX_RETRIES) {
-            log.warn(
-              `Transaction creation failed on closing/closed connection for ${this.databaseName}. Reconnecting... (attempt ${attempt + 1})`,
-              err
-            )
-            if (this.db === db) {
-              this.db = null
-              this.dbPromise = null
-            }
-            attempt += 1
-            continue
-          }
-          throw err
-        }
-
-        return await new Promise<T>((resolve, reject) => {
-          let isSettled = false
-          let result: T | undefined
-
-          const safeResolve = (val: T) => {
-            if (!isSettled) {
-              isSettled = true
-              resolve(val)
-            }
-          }
-
-          const safeReject = (err: unknown) => {
-            if (!isSettled) {
-              isSettled = true
-              reject(err)
-            }
-          }
-
-          // A failed request's error bubbles here before the transaction's own error is set
-          transaction.onerror = event =>
-            safeReject(transaction.error ?? (event?.target as IDBRequest | null)?.error ?? null)
-          transaction.onabort = () =>
-            safeReject(transaction.error || new DOMException('Transaction aborted', 'AbortError'))
-          transaction.oncomplete = () => {
-            safeResolve(result as T)
-          }
-
-          try {
-            const cbResult = callback(store, transaction)
-            if (cbResult instanceof Promise) {
-              cbResult.then(
-                res => {
-                  result = res
-                  if (mode === 'readonly') {
-                    safeResolve(res)
-                  }
-                },
-                err => safeReject(err)
-              )
-            } else if (cbResult !== undefined) {
-              result = cbResult
-              if (mode === 'readonly') {
-                safeResolve(cbResult)
-              }
-            }
-          } catch (err) {
-            safeReject(err)
-          }
-        })
-      }
-    } finally {
-      this.activeTransactions -= 1
-      if (this.activeTransactions === 0 && this.drained) {
-        this.drained.resolve()
-        this.drained = null
-      }
-    }
+    task: (store: IDBObjectStore) => IDBRequest<T> | void,
+  ): Promise<T | undefined> {
+    return this.connection.run(storeName, mode, transaction => task(transaction.objectStore(storeName)))
   }
 
   private async decode(key: StorageKey, record: unknown): Promise<Uint8Array | undefined> {
@@ -343,45 +94,34 @@ export class VaultIndexedDBStorageAdapter implements DocChunkStorage {
     return Promise.all(records.map(async ({ key, record }) => ({ key, data: await this.decode(key, record) })))
   }
 
-  private readRecords(range: IDBKeyRange | undefined, limit = Infinity): Promise<{ key: StorageKey, record: unknown }[]> {
-    return this.withTransaction(this.storeName, 'readonly', store => {
-      return new Promise((resolve, reject) => {
-        const request = store.openCursor(range)
-        const records: { key: StorageKey, record: unknown }[] = []
-
-        request.onerror = () => reject(request.error)
-        request.onsuccess = () => {
-          const cursor = request.result
-          if (cursor && records.length < limit) {
-            records.push({ key: cursor.key as StorageKey, record: cursor.value })
-            cursor.continue()
-          } else {
-            resolve(records)
-          }
+  private async readRecords(range: IDBKeyRange | undefined, limit = Infinity): Promise<{ key: StorageKey, record: unknown }[]> {
+    const records: { key: StorageKey, record: unknown }[] = []
+    await this.transact(this.storeName, 'readonly', store => {
+      const request = store.openCursor(range)
+      request.onsuccess = () => {
+        const cursor = request.result
+        if (cursor && records.length < limit) {
+          records.push({ key: cursor.key as StorageKey, record: cursor.value })
+          cursor.continue()
         }
-      })
+      }
     })
+    return records
   }
 
   async save(key: string[], binary: Uint8Array): Promise<void> {
     const record = await this.codec.encode(key, binary)
-    return this.withTransaction(this.storeName, 'readwrite', store => {
+    await this.transact(this.storeName, 'readwrite', store => {
       store.put(record, key)
     })
   }
 
   async remove(key: string[]): Promise<void> {
-    return this.withTransaction(this.storeName, 'readwrite', store => {
-      store.delete(key)
-    })
+    await this.transact(this.storeName, 'readwrite', store => store.delete(key))
   }
 
   async loadRange(keyPrefix: string[], isWanted: (key: StorageKey) => boolean = () => true): Promise<Chunk[]> {
-    const lowerBound = keyPrefix
-    const upperBound = [...keyPrefix, '\uffff']
-    const range = IDBKeyRange.bound(lowerBound, upperBound)
-
-    const records = await this.readRecords(range)
+    const records = await this.readRecords(prefixRange(keyPrefix))
     return this.decodeChunks(records.filter(({ key }) => isWanted(key)))
   }
 
@@ -396,59 +136,31 @@ export class VaultIndexedDBStorageAdapter implements DocChunkStorage {
 
   /** Reads a value from the `meta` store, which the database must have been opened with */
   async getMeta<T = unknown>(key: IDBValidKey): Promise<T | undefined> {
-    return this.withTransaction<T | undefined>(META_STORE, 'readonly', store => {
-      return new Promise((resolve, reject) => {
-        const request = store.get(key)
-        request.onerror = () => reject(request.error)
-        request.onsuccess = () => resolve(request.result as T | undefined)
-      })
-    })
+    return this.transact<T>(META_STORE, 'readonly', store => store.get(key))
   }
 
   /** Adds a value to the `meta` store. Rejects with a `ConstraintError` if the key exists. */
   async addMeta(key: IDBValidKey, value: unknown): Promise<void> {
-    return this.withTransaction(META_STORE, 'readwrite', store => {
-      return new Promise<void>((resolve, reject) => {
-        const request = store.add(value, key)
-        request.onerror = () => reject(request.error)
-        request.onsuccess = () => resolve()
-      })
+    await this.transact(META_STORE, 'readwrite', store => {
+      store.add(value, key)
     })
   }
 
   async putMeta(key: IDBValidKey, value: unknown): Promise<void> {
-    return this.withTransaction(META_STORE, 'readwrite', store => {
+    await this.transact(META_STORE, 'readwrite', store => {
       store.put(value, key)
     })
   }
 
   async removeRange(keyPrefix: string[]): Promise<void> {
-    const lowerBound = keyPrefix
-    const upperBound = [...keyPrefix, '\uffff']
-    const range = IDBKeyRange.bound(lowerBound, upperBound)
-
-    return this.withTransaction(this.storeName, 'readwrite', store => {
-      store.delete(range)
-    })
+    await this.transact(this.storeName, 'readwrite', store => store.delete(prefixRange(keyPrefix)))
   }
 
   async has(keyPrefix: string[]): Promise<boolean> {
-    const range = keyPrefix.length > 0
-      ? IDBKeyRange.bound(keyPrefix, [...keyPrefix, '\uffff'])
-      : undefined
-
-    return this.withTransaction(this.storeName, 'readonly', store => {
-      return new Promise((resolve, reject) => {
-        const request = typeof store.openKeyCursor === 'function'
-          ? store.openKeyCursor(range)
-          : store.openCursor(range)
-
-        request.onerror = () => reject(request.error)
-        request.onsuccess = () => {
-          resolve(request.result != null)
-        }
-      })
-    })
+    const range = keyPrefix.length > 0 ? prefixRange(keyPrefix) : undefined
+    const cursor = await this.transact(this.storeName, 'readonly', store => (
+      typeof store.openKeyCursor === 'function' ? store.openKeyCursor(range) : store.openCursor(range)
+    ) as IDBRequest<IDBCursor | null>)
+    return cursor != null
   }
 }
-
