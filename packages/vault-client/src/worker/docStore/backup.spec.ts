@@ -12,8 +12,10 @@ describe('backup operations', () => {
   let docStore: AutomergeDocStore
   let indexManager: AutomergeIndexManager
   let indexStore: IndexStore
+  const markPending = vi.fn<(itemId: ItemId) => Promise<void>>()
 
   beforeEach(async () => {
+    markPending.mockReset()
     indexStore = new IndexStore(accountId)
     docStore = createTestDocStore()
     indexManager = new AutomergeIndexManager({ accountId, indexStore })
@@ -68,7 +70,7 @@ describe('backup operations', () => {
     expect(metadataBefore.prayerGoal).toBeUndefined()
 
     // Restore from binaries
-    const restored = await restoreFromBinaries(docStore, exported.documents, indexManager)
+    const { restored } = await restoreFromBinaries(docStore, exported.documents, indexManager, markPending)
     expect(restored).toContain(item.id)
 
     // Verify item restored
@@ -98,7 +100,7 @@ describe('backup operations', () => {
     const exported = await exportAllBinaries(docStore, indexManager)
     await createItem(newer)
 
-    await restoreFromBinaries(docStore, exported.documents, indexManager)
+    await restoreFromBinaries(docStore, exported.documents, indexManager, markPending)
 
     const itemIds = await indexManager.listItemIds()
     expect(itemIds).toContain(backedUp)
@@ -119,10 +121,113 @@ describe('backup operations', () => {
     }, { knownToExist: true })
     await indexManager.removeItemIds([id])
 
-    await restoreFromBinaries(docStore, exported.documents, indexManager)
+    await restoreFromBinaries(docStore, exported.documents, indexManager, markPending)
 
     expect(await indexManager.listItemIds()).not.toContain(id)
     expect(await indexManager.listTombstoneIds()).toContain(id)
+  })
+
+  describe('order and failures', () => {
+    const ids = ['test-item-a', 'test-item-b', 'test-item-c'] as ItemId[]
+    let documents: Partial<Record<BackupDocId, string>>
+
+    /** Moves to a device with nothing on it */
+    async function useNewDevice(): Promise<void> {
+      docStore = createTestDocStore()
+      await indexStore.clear()
+      indexManager = new AutomergeIndexManager({ accountId, indexStore })
+      await indexManager.ensureIndexDocument()
+    }
+
+    async function createItem(id: ItemId): Promise<void> {
+      await docStore.changeDocument(id, doc => { doc.id = id }, { createIfMissing: true })
+      await indexManager.addItemIds([id])
+    }
+
+    beforeEach(async () => {
+      for (const id of ids) await createItem(id)
+      documents = (await exportAllBinaries(docStore, indexManager)).documents
+      await useNewDevice()
+    })
+
+    it('marks each doc pending, then stores it, and writes the index last', async () => {
+      const steps: string[] = []
+      markPending.mockImplementation(async id => { steps.push(`mark ${id}`) })
+      const flush = docStore.flushToStorage.bind(docStore)
+      vi.spyOn(docStore, 'flushToStorage').mockImplementation(async itemIds => {
+        await flush(itemIds)
+        steps.push(`store ${itemIds.join()}`)
+      })
+      const saveIndex = indexStore.saveIndex.bind(indexStore)
+      vi.spyOn(indexStore, 'saveIndex').mockImplementation(async doc => {
+        steps.push('index')
+        await saveIndex(doc)
+      })
+
+      await restoreFromBinaries(docStore, documents, indexManager, markPending)
+
+      expect(steps.slice(0, 6)).toEqual(ids.flatMap(id => [`mark ${id}`, `store ${id}`]))
+      expect(new Set(steps.slice(6))).toEqual(new Set(['index']))
+    })
+
+    it.each([
+      { name: 'can\'t be stored', fail: () => {
+        const flush = docStore.flushToStorage.bind(docStore)
+        vi.spyOn(docStore, 'flushToStorage').mockImplementation(async itemIds => {
+          if (itemIds.includes(ids[1])) throw new Error('The disk is full')
+          await flush(itemIds)
+        })
+      } },
+      { name: 'can\'t be marked', fail: () => {
+        markPending.mockImplementation(async id => {
+          if (id === ids[1]) throw new Error('The disk is full')
+        })
+      } },
+      { name: 'is damaged', fail: () => { documents[ids[1]] = 'AAAA' } },
+      { name: 'is empty', fail: () => { documents[ids[1]] = '' } },
+    ])('leaves an item out of the index when its doc $name, and restores the rest', async ({ fail }) => {
+      fail()
+      const result = await restoreFromBinaries(docStore, documents, indexManager, markPending)
+      expect(result).toEqual({ restored: [ids[0], ids[2]], failed: [ids[1]], leftOut: [ids[1]] })
+      expect(await indexManager.listItemIds()).toEqual([ids[0], ids[2]])
+      expect(await indexManager.listTombstoneIds()).toEqual([])
+    })
+
+    it('lists an item whose copy in the backup is damaged if its doc is stored here', async () => {
+      await docStore.changeDocument(ids[1], doc => { doc.id = ids[1] }, { createIfMissing: true })
+      await docStore.flushToStorage([ids[1]])
+      documents[ids[1]] = 'AAAA'
+      const result = await restoreFromBinaries(docStore, documents, indexManager, markPending)
+      expect(result).toMatchObject({ failed: [ids[1]], leftOut: [] })
+      expect((await indexManager.listItemIds()).sort()).toEqual(ids)
+    })
+
+    it('takes on the backup\'s tombstones, but not over an item that\'s live here', async () => {
+      const deletedInBackup = 'test-item-deleted-in-backup' as ItemId
+      const liveHere = 'test-item-live-here' as ItemId
+      await createItem(deletedInBackup)
+      await indexManager.removeItemIds([deletedInBackup, liveHere])
+      documents = (await exportAllBinaries(docStore, indexManager)).documents
+      await useNewDevice()
+      await createItem(liveHere)
+
+      await restoreFromBinaries(docStore, documents, indexManager, markPending)
+
+      expect(await indexManager.listItemIds()).toEqual([liveHere])
+      expect(await indexManager.listTombstoneIds()).toEqual([deletedInBackup])
+    })
+
+    it('leaves an item deleted if that happens during the restore', async () => {
+      markPending.mockImplementation(async id => {
+        // Once the first item has been restored
+        if (id !== ids[1]) return
+        await docStore.changeDocument(ids[0], doc => { doc.deleted = true }, { knownToExist: true })
+        await indexManager.removeItemIds([ids[0]])
+      })
+      await restoreFromBinaries(docStore, documents, indexManager, markPending)
+      expect((await indexManager.listItemIds()).sort()).toEqual([ids[1], ids[2]])
+      expect(await indexManager.listTombstoneIds()).toEqual([ids[0]])
+    })
   })
 
   it('should track skipped items when documents fail to load', async () => {

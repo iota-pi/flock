@@ -305,10 +305,27 @@ export class SyncWorker implements SyncApi {
   exportAllBinaries = () =>
     this.withContext(ctx => exportAllBinaries(ctx.services.docStore, ctx.services.indexManager))
 
+  /** Rejects if any of the backup's items couldn't be restored, having restored the rest */
   restoreFromBinaries = (documents: Partial<Record<string, string>>) =>
     this.withContext(async ctx => {
-      const restored = await restoreFromBinaries(ctx.services.docStore, documents, ctx.services.indexManager)
+      const { docStore, indexManager, changeOutbox, manifestSyncManager, orchestrator } = ctx.services
+      const { restored, failed, leftOut } = await restoreFromBinaries(
+        docStore,
+        documents,
+        indexManager,
+        itemId => changeOutbox.mark(itemId),
+      )
+      // Each is pending already. This also asks for their snapshots, which need the docs to be stored.
       await ctx.markRestored(restored)
+      if (failed.length > 0 || leftOut.length > 0) {
+        // The server may have them, and sync fetches what the index doesn't list
+        log.warn('Items in the backup were not restored', { failed, leftOut })
+        manifestSyncManager.request('now')
+        orchestrator.flush()
+      }
+      if (failed.length > 0) {
+        throw new Error(`Failed to restore ${failed.length} of ${failed.length + restored.length} items`)
+      }
       return restored
     })
 
