@@ -31,7 +31,9 @@ export interface InboundLayer {
 }
 
 export function buildInboundLayer(context: LayerContext, deps: InboundLayerDeps): InboundLayer {
-  const { accountId, session, clientEventHub, apiClient, keys, legacy, signals, onKeyVersionMissing } = context
+  const {
+    accountId, syncMetadata, session, clientEventHub, apiClient, keys, legacy, signals, onKeyVersionMissing,
+  } = context
   const {
     syncLogDatabase, itemSyncState, docStore, indexManager, recoveryManager, snapshotSchedule, itemOperations,
     accountSettings, foregroundTracker,
@@ -90,7 +92,7 @@ export function buildInboundLayer(context: LayerContext, deps: InboundLayerDeps)
   })
 
   const puller = new SyncLogPuller({
-    cursorStore: new LogCursorStore(accountId),
+    cursorStore: new LogCursorStore(syncMetadata),
     keys,
     session,
     incoming,

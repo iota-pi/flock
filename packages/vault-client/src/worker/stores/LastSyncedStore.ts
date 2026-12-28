@@ -1,19 +1,16 @@
-import { ScopedMetadataStore, SYNC_METADATA_KEYS } from './syncMetadataStorage'
+import { SYNC_METADATA_KEYS } from '../../shared/syncMetadataStorage'
+import type { KeyValueStore } from '../../utils/KeyValueStore'
 
 /** When this device last completed a sync with the server, shared by the account's tabs */
-export class LastSyncedStore extends ScopedMetadataStore<number> {
-  constructor(accountId: string) {
-    super(accountId, {
-      metadataKey: SYNC_METADATA_KEYS.LAST_SYNCED_AT,
-      normalize: raw => (typeof raw === 'number' && Number.isFinite(raw) ? raw : null),
-    })
-  }
+export class LastSyncedStore {
+  constructor(private readonly store: KeyValueStore) {}
 
   async load(): Promise<number | null> {
-    return this.getScopedData()
+    const stored = await this.store.get<unknown>(SYNC_METADATA_KEYS.LAST_SYNCED_AT)
+    return typeof stored === 'number' && Number.isFinite(stored) ? stored : null
   }
 
   async save(timestamp: number): Promise<void> {
-    await this.setScopedData(timestamp)
+    await this.store.write({ put: { [SYNC_METADATA_KEYS.LAST_SYNCED_AT]: timestamp } })
   }
 }

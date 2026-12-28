@@ -84,6 +84,8 @@ function depsOf<T>(component: unknown): T {
 // ─────────────────────────────────────────────────────────────────────────────
 
 beforeEach(() => {
+  // For the sync metadata, which isn't mocked
+  vi.stubGlobal('indexedDB', new IDBFactory())
   spyOnExports(manualRecoveryStoreModule, {
     readManualRecoveryEntries: vi.fn(async () => Array.from(mockRecoveryEntries.values())),
     readManualRecoveryCount: vi.fn(async () => mockRecoveryEntries.size),
@@ -105,11 +107,9 @@ beforeEach(() => {
   })
   spyOnExports(indexStoreModule, {
     IndexStore: class MockIndexStore {
-      constructor(readonly accountId: string, readonly options: { cipher?: unknown } = {}) {}
-      clear = vi.fn().mockResolvedValue(undefined)
+      constructor(readonly store: unknown, readonly options: { cipher?: unknown } = {}) {}
       hasIndex = mockHasIndex
       getIndex = vi.fn().mockResolvedValue(null)
-      testStorageAvailable = vi.fn().mockResolvedValue(true)
     },
   })
   spyOnExports(syncLogDatabaseModule, {
@@ -134,7 +134,7 @@ beforeEach(() => {
       ensureIndexDocument = vi.fn().mockResolvedValue(undefined)
       addItemIds = vi.fn()
       getMetadata = vi.fn().mockResolvedValue({})
-      close = vi.fn()
+      waitForIdle = vi.fn().mockResolvedValue(undefined)
     },
   })
   spyOnExports(snapshotScheduleModule, {
@@ -225,7 +225,6 @@ describe('SyncWorkerContext', () => {
     expect(context.services.orchestrator.shutdown).toHaveBeenCalled()
     expect(context.services.docStore.shutdown).toHaveBeenCalled()
     expect(clearSyncMetadataStorage).not.toHaveBeenCalled()
-    expect(context.services.indexStore.clear).not.toHaveBeenCalled()
   })
 
   describe('loading the item records', () => {
@@ -306,7 +305,6 @@ describe('SyncWorkerContext', () => {
     expect(stateShutdown).toHaveBeenCalledWith(undefined)
     expect(context.services.snapshotPusher.shutdown).toHaveBeenCalled()
     expect(clearSyncMetadataStorage).not.toHaveBeenCalled()
-    expect(context.services.indexStore.clear).not.toHaveBeenCalled()
   })
 
   it('marks local edits pending only, leaving them dirty for the acknowledgement of their push', async () => {
@@ -425,9 +423,9 @@ describe('SyncWorkerContext', () => {
   })
 
   describe('retrySave', () => {
-    it('returns failure if probe testStorageAvailable throws QuotaExceededError', async () => {
+    it('returns failure if the storage probe throws QuotaExceededError', async () => {
       const quotaErr = new DOMException('Quota exceeded', 'QuotaExceededError')
-      vi.spyOn(context.services.indexStore, 'testStorageAvailable').mockRejectedValueOnce(quotaErr)
+      vi.spyOn(context['syncMetadata'], 'write').mockRejectedValueOnce(quotaErr)
 
       const result = await context.retrySave()
       expect(result.success).toBe(false)
@@ -840,7 +838,7 @@ describe('SyncWorkerContext', () => {
       const maxDeviceVersion = readMaxDeviceVersion(ctx)
 
       expect(resetSyncState).toHaveBeenCalledTimes(1)
-      expect(resetSyncState).toHaveBeenCalledWith('test-account-sync-reset', expect.any(Function))
+      expect(resetSyncState).toHaveBeenCalledWith('test-account-sync-reset', ctx['syncMetadata'], expect.any(Function))
       await expect(maxDeviceVersion()).resolves.toBe(3)
 
       hasFinishedSyncReset.mockResolvedValue(true)
@@ -1265,6 +1263,7 @@ describe('SyncWorkerContext', () => {
       'ActiveTabLock',
       'SyncLogDatabase',
       'ManualRecoveryStore',
+      'SyncMetadata',
       'DocStorage',
       'LocalDocs',
       'ItemSyncState',

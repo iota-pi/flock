@@ -27,9 +27,8 @@ const KEY_PATHS: Record<SyncLogStoreName, string> = {
 }
 
 /**
- * The account's sync log database, opened on first use. It talks to IndexedDB directly rather than
- * through localforage, because clearing a pending mark must compare and write in one transaction:
- * a displaced (frozen) session can still write one.
+ * The account's sync log database, opened on first use. Clearing a pending mark must compare and
+ * write in one transaction, because a displaced (frozen) session can still write one.
  */
 export class SyncLogDatabase {
   private readonly connection: IndexedDBConnection

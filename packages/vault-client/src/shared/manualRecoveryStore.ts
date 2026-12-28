@@ -189,8 +189,8 @@ function compareEntries(left: ManualRecoveryEntry, right: ManualRecoveryEntry): 
 
 /** Every entry, newest first. Callers rely on seeing them all to tell which items are quarantined. */
 export async function readManualRecoveryEntries(store: KeyValueStore): Promise<ManualRecoveryEntry[]> {
-  return (await store.getAll())
-    .map(normalizeManualRecoveryEntry)
+  return (await store.entries())
+    .map(([, value]) => normalizeManualRecoveryEntry(value))
     .filter(entry => entry !== null)
     .sort(compareEntries)
 }
@@ -294,20 +294,11 @@ export async function removeManualRecoveryEntryIfMatches(
 }
 
 export async function removeManualRecoveryEntryByItemId(store: KeyValueStore, itemId: ItemId): Promise<void> {
-  await store.delete(itemId)
+  await store.write({ delete: [itemId] })
 }
 
-/**
- * Clears the account's entries, for the page, which outlives the sessions. It uses a connection of its
- * own, so it works whether or not the database exists. It clears rather than deletes, because a tab
- * that still has the database open, such as a frozen one, would block a deletion.
- */
+/** Clears the account's entries, for the page (see `KeyValueStore.clearAndClose`) */
 export async function clearManualRecoveryEntries(accountId: string): Promise<void> {
   if (!accountId || typeof indexedDB === 'undefined') return
-  const store = createManualRecoveryStore(accountId)
-  try {
-    await store.clear()
-  } finally {
-    await store.close()
-  }
+  await createManualRecoveryStore(accountId).clearAndClose()
 }

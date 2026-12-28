@@ -1,10 +1,10 @@
 import type { ItemId } from '@vault/shared'
 import { SyncLogDatabase } from './stores/SyncLogDatabase'
 import { resetServerHeads } from './stores/itemSyncRecords'
-import { getSyncMetadataStorage, SYNC_METADATA_KEYS } from './stores/syncMetadataStorage'
+import { SYNC_METADATA_KEYS } from '../shared/syncMetadataStorage'
 import { clearWriteAheadLog } from '../shared/writeAheadLogStorage'
 import { createLogger } from '../utils/logger'
-import { runStorageOperation } from '../utils/storageManager'
+import type { KeyValueStore } from '../utils/KeyValueStore'
 
 const log = createLogger('syncReset')
 
@@ -22,9 +22,12 @@ const log = createLogger('syncReset')
  * device that ran first start's local part has already set: that device's items are pending without
  * server heads, which is all the reset does.
  */
-export async function resetSyncState(accountId: string, listItemIds: () => Promise<ItemId[]>): Promise<void> {
-  const storage = getSyncMetadataStorage(accountId)
-  if (await storage.getItem<boolean>(SYNC_METADATA_KEYS.FIRST_START_RESET)) return
+export async function resetSyncState(
+  accountId: string,
+  syncMetadata: KeyValueStore,
+  listItemIds: () => Promise<ItemId[]>,
+): Promise<void> {
+  if (await syncMetadata.get<boolean>(SYNC_METADATA_KEYS.FIRST_START_RESET)) return
 
   const db = new SyncLogDatabase(accountId)
   try {
@@ -32,9 +35,9 @@ export async function resetSyncState(accountId: string, listItemIds: () => Promi
   } finally {
     await db.close()
   }
-  await runStorageOperation(async () => {
-    await storage.removeItem(SYNC_METADATA_KEYS.CURSORS)
-    await storage.setItem(SYNC_METADATA_KEYS.FIRST_START_RESET, true)
+  await syncMetadata.write({
+    put: { [SYNC_METADATA_KEYS.FIRST_START_RESET]: true },
+    delete: [SYNC_METADATA_KEYS.CURSORS],
   })
 }
 
@@ -43,13 +46,14 @@ export async function resetSyncState(accountId: string, listItemIds: () => Promi
  * it clears here if it hasn't yet. Nothing reads the WAL now, so a failure only keeps the device
  * level down until a later check clears it.
  */
-export async function hasFinishedSyncReset(accountId: string): Promise<boolean> {
-  const storage = getSyncMetadataStorage(accountId)
-  if (!await storage.getItem<boolean>(SYNC_METADATA_KEYS.FIRST_START_RESET)) return false
-  if (await storage.getItem<boolean>(SYNC_METADATA_KEYS.WAL_CLEARED)) return true
+export async function hasFinishedSyncReset(accountId: string, syncMetadata: KeyValueStore): Promise<boolean> {
+  const { FIRST_START_RESET, WAL_CLEARED } = SYNC_METADATA_KEYS
+  const [hasReset, hasClearedWal] = await syncMetadata.getMany([FIRST_START_RESET, WAL_CLEARED])
+  if (!hasReset) return false
+  if (hasClearedWal) return true
   try {
     await clearWriteAheadLog(accountId)
-    await runStorageOperation(() => storage.setItem(SYNC_METADATA_KEYS.WAL_CLEARED, true))
+    await syncMetadata.write({ put: { [WAL_CLEARED]: true } })
     return true
   } catch (error) {
     log.warn('Failed to clear the write-ahead log; it will be tried at the next check', error)

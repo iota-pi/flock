@@ -1758,8 +1758,11 @@ describe('sync log', () => {
       expect(emit).not.toHaveBeenCalledWith(expect.objectContaining({ type: 'localDataUnavailable' }))
 
       await a.stop()
-      // Clearing leaves this one, empty
-      expect(await databaseNames()).toEqual(['test-vault-manual-recovery-device-a'])
+      // Clearing leaves these two, empty
+      expect((await databaseNames()).sort()).toEqual([
+        'test-vault-manual-recovery-device-a',
+        'test-vault-sync-metadata-device-a',
+      ])
 
       // The same tab can sign in again, as on a new device. The edit had reached the server.
       await a.start()

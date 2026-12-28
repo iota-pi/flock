@@ -1,8 +1,8 @@
 import { getVaultStorageNames } from '../../shared/storageNames'
 import { getAutomergeDBName, getWalDBName } from '../../shared/localDatabaseNames'
 import { deleteDatabase } from '../../utils/deleteDatabase'
-import { getSyncMetadataStorage, SYNC_METADATA_KEYS } from '../stores/syncMetadataStorage'
-import { runStorageOperation } from '../../utils/storageManager'
+import { SYNC_METADATA_KEYS } from '../../shared/syncMetadataStorage'
+import type { KeyValueStore } from '../../utils/KeyValueStore'
 import { createLogger } from '../../utils/logger'
 import { delay } from '../../utils/abort'
 
@@ -10,6 +10,7 @@ const log = createLogger('retireLegacyStores')
 
 export interface RetireLegacyStoresOptions {
   accountId: string
+  syncMetadata: KeyValueStore
   /** Asks other tabs to stop syncing the account. Called only when something else holds its locks. */
   onRetiring?: () => void
   /** How long to wait for other tabs to let go of the account's locks */
@@ -62,7 +63,6 @@ export async function retireLegacyStores(options: RetireLegacyStoresOptions): Pr
     log.warn('Could not delete the plaintext stores yet; retrying at the next start', error)
     return false
   }
-  const metadata = getSyncMetadataStorage(accountId)
-  await runStorageOperation(() => metadata.removeItem(SYNC_METADATA_KEYS.INDEX_DOC))
+  await options.syncMetadata.write({ delete: [SYNC_METADATA_KEYS.INDEX_DOC] })
   return true
 }

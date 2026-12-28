@@ -1,28 +1,33 @@
 import type { AutomergeIndexDocument } from '../docStore/AutomergeDocStore'
 import { LocalDataUnreadableError, type LocalCipher } from '../localEncryption/LocalCipher'
-import { ScopedMetadataStore, SYNC_METADATA_KEYS } from './syncMetadataStorage'
+import { SYNC_METADATA_KEYS } from '../../shared/syncMetadataStorage'
+import type { KeyValueStore } from '../../utils/KeyValueStore'
 
 export interface IndexStoreOptions {
   /** Seals the index with the device storage key, under its own key (`indexDocSealed`) */
   cipher?: LocalCipher
 }
 
-export class IndexStore extends ScopedMetadataStore<AutomergeIndexDocument> {
+const { INDEX_DOC, INDEX_DOC_SEALED } = SYNC_METADATA_KEYS
+
+function isPresent(value: unknown): boolean {
+  return value !== null && value !== undefined
+}
+
+export class IndexStore {
   private readonly cipher?: LocalCipher
 
-  constructor(accountId: string, options: IndexStoreOptions = {}) {
-    super(accountId, {
-      metadataKey: options.cipher ? SYNC_METADATA_KEYS.INDEX_DOC_SEALED : SYNC_METADATA_KEYS.INDEX_DOC,
-    })
+  constructor(private readonly store: KeyValueStore, options: IndexStoreOptions = {}) {
     this.cipher = options.cipher
   }
 
+  /** The stored index, or null only if there is none: one that can't be read or decrypted throws */
   async getIndex(): Promise<AutomergeIndexDocument | null> {
-    if (!this.cipher) return this.getScopedData()
-    const sealed = await this.getItem<unknown>(this.metadataKey)
-    if (sealed === null || sealed === undefined) return null
+    const stored = await this.store.get<unknown>(this.cipher ? INDEX_DOC_SEALED : INDEX_DOC)
+    if (!isPresent(stored)) return null
+    if (!this.cipher) return stored as AutomergeIndexDocument
     try {
-      const bytes = await this.cipher.open({ store: 'index' }, sealed)
+      const bytes = await this.cipher.open({ store: 'index' }, stored)
       return JSON.parse(new TextDecoder().decode(bytes)) as AutomergeIndexDocument
     } catch (error) {
       // Its tombstones stop deleted items coming back, so an unreadable index must stop sync
@@ -32,19 +37,15 @@ export class IndexStore extends ScopedMetadataStore<AutomergeIndexDocument> {
 
   async saveIndex(indexDoc: AutomergeIndexDocument): Promise<void> {
     if (!this.cipher) {
-      await this.setScopedData(indexDoc)
+      await this.store.write({ put: { [INDEX_DOC]: indexDoc } })
       return
     }
     const sealed = await this.cipher.seal({ store: 'index' }, new TextEncoder().encode(JSON.stringify(indexDoc)))
-    await this.setItem(this.metadataKey, sealed)
+    await this.store.write({ put: { [INDEX_DOC_SEALED]: sealed } })
   }
 
   /** Whether an index exists in either layout, checked without decrypting it */
   async hasIndex(): Promise<boolean> {
-    for (const key of [SYNC_METADATA_KEYS.INDEX_DOC, SYNC_METADATA_KEYS.INDEX_DOC_SEALED]) {
-      const value = await this.getItem<unknown>(key)
-      if (value !== null && value !== undefined) return true
-    }
-    return false
+    return (await this.store.getMany([INDEX_DOC, INDEX_DOC_SEALED])).some(isPresent)
   }
 }

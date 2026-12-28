@@ -37,9 +37,9 @@ export class LocalEncryptionUpgrade {
 
   /** Returns whether the device is left with no plaintext stores */
   async run(): Promise<{ retired: boolean }> {
-    const { accountId, sealed } = this.deps
+    const { accountId, sealed, syncMetadata } = this.deps
     const hasAutomerge = await this.databaseExists(getAutomergeDBName(accountId))
-    const plaintextIndex = await new IndexStore(accountId).getIndex()
+    const plaintextIndex = await new IndexStore(syncMetadata).getIndex()
 
     if (hasAutomerge) await this.copyChunks()
     if (plaintextIndex) await this.mergeIndex()
@@ -48,7 +48,7 @@ export class LocalEncryptionUpgrade {
     }
 
     if (!hasAutomerge && !plaintextIndex) return { retired: true }
-    const retired = await this.retireLegacyStores({ accountId, onRetiring: this.deps.onRetiring })
+    const retired = await this.retireLegacyStores({ accountId, syncMetadata, onRetiring: this.deps.onRetiring })
     return { retired }
   }
 
@@ -85,10 +85,10 @@ export class LocalEncryptionUpgrade {
    * plaintext stores since), deletions from either side hold and the sealed side's settings win.
    */
   private async mergeIndex(): Promise<void> {
-    const { accountId, cipher } = this.deps
-    const plaintext = await new IndexStore(accountId).getIndex()
+    const { syncMetadata, cipher } = this.deps
+    const plaintext = await new IndexStore(syncMetadata).getIndex()
     if (!plaintext) return
-    const sealedStore = new IndexStore(accountId, { cipher })
+    const sealedStore = new IndexStore(syncMetadata, { cipher })
     const current = await sealedStore.getIndex()
     const merged = current
       ? mergeIndexDocuments(current, plaintext, { tombstonesWin: true, metadata: 'local' })

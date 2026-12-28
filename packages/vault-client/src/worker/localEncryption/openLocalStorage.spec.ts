@@ -5,18 +5,16 @@ import { Keyring } from '../../keys/Keyring'
 import { generateVaultKey } from '../../keys/crypto'
 import { VaultIndexedDBStorageAdapter } from '../VaultIndexedDBStorageAdapter'
 import { getAutomergeDBName, getSealedAutomergeDBName } from '../../shared/localDatabaseNames'
-import { clearAccountStoreInstancesCacheForTesting } from '../../shared/createAccountStore'
+import { createSyncMetadataStore } from '../../shared/syncMetadataStorage'
+import type { KeyValueStore } from '../../utils/KeyValueStore'
 import { databaseExists } from '../../utils/databaseExists'
 import { IndexStore } from '../stores/IndexStore'
 import type { AutomergeIndexDocument } from '../docStore/AutomergeDocStore'
 import { readChunk } from '../__test__/docStorageHarness'
-import { createMockLocalForagePool, mockLocalForage } from '../__test__/testUtils'
 import { LocalKeyUnavailableError } from './LocalCipher'
 import { DSK_KEY, openLocalStorage, UPGRADED_AT_KEY, type LocalStorage, type OpenLocalStorageOptions } from './openLocalStorage'
 import { LocalEncryptionUpgrade } from './LocalEncryptionUpgrade'
 import type { RetireLegacyStoresOptions } from './retireLegacyStores'
-
-const pool = createMockLocalForagePool()
 
 const ACCOUNT = 'account-1'
 const DOC = 'doc-1'
@@ -35,14 +33,13 @@ async function createKeyring(versions: string[] = ['1', '2']): Promise<Keyring> 
 describe('openLocalStorage', () => {
   let keys: Keyring
   let opened: LocalStorage[]
+  let syncMetadata: KeyValueStore
   let retire: Mock<(options: RetireLegacyStoresOptions) => Promise<boolean>>
 
   beforeEach(async () => {
-    mockLocalForage(pool.createInstance)
     globalThis.indexedDB = new IDBFactory()
     vi.stubGlobal('IDBKeyRange', FakeIDBKeyRange)
-    pool.clear()
-    clearAccountStoreInstancesCacheForTesting()
+    syncMetadata = createSyncMetadataStore(ACCOUNT)
     keys = await createKeyring()
     opened = []
     retire = vi.fn().mockResolvedValue(true)
@@ -58,7 +55,7 @@ describe('openLocalStorage', () => {
     const local = await openLocalStorage({
       accountId: ACCOUNT,
       keys,
-      upgrade: storage => new LocalEncryptionUpgrade({ ...storage, retireLegacyStores: retire }).run(),
+      upgrade: storage => new LocalEncryptionUpgrade({ ...storage, syncMetadata, retireLegacyStores: retire }).run(),
       ...overrides,
     })
     opened.push(local)
@@ -171,15 +168,15 @@ describe('openLocalStorage', () => {
   it('leaves plaintext stores alone without an upgrade', async () => {
     await (await open()).storage.close()
     await seedPlaintextChunks()
-    await new IndexStore(ACCOUNT).saveIndex({ accountId: ACCOUNT, itemIds: ['a' as ItemId] })
+    await new IndexStore(syncMetadata).saveIndex({ accountId: ACCOUNT, itemIds: ['a' as ItemId] })
 
     const local = await open({ upgrade: undefined })
 
     expect(local).toMatchObject({ mode: 'sealed', retired: true })
     expect(await local.storage.has([DOC, 'snapshot', 'heads-1'])).toBe(false)
-    expect(await new IndexStore(ACCOUNT, { cipher: local.cipher }).getIndex()).toBeNull()
+    expect(await new IndexStore(syncMetadata, { cipher: local.cipher }).getIndex()).toBeNull()
     expect(await databaseExists(getAutomergeDBName(ACCOUNT))).toBe(true)
-    expect(await new IndexStore(ACCOUNT).getIndex()).toMatchObject({ itemIds: ['a'] })
+    expect(await new IndexStore(syncMetadata).getIndex()).toMatchObject({ itemIds: ['a'] })
     expect(retire).not.toHaveBeenCalled()
   })
 
@@ -187,7 +184,7 @@ describe('openLocalStorage', () => {
     it('copies document chunks, the storage ID and the index, then retires the plaintext stores', async () => {
       await seedPlaintextChunks()
       const index = { accountId: ACCOUNT, itemIds: ['item-1'], tombstoneIds: [], metadata: { sort: 'name' } }
-      await new IndexStore(ACCOUNT).saveIndex(index as unknown as AutomergeIndexDocument)
+      await new IndexStore(syncMetadata).saveIndex(index as unknown as AutomergeIndexDocument)
 
       const local = await open()
 
@@ -196,23 +193,23 @@ describe('openLocalStorage', () => {
       expect(await readChunk(local.storage, [DOC, 'incremental', 'change-1'])).toEqual(INCREMENTAL)
       expect(await readChunk(local.storage, ['storage-adapter-id'])).toEqual(new TextEncoder().encode('storage-1'))
       expect(await local.storage.has([DOC, 'sync-state'])).toBe(false)
-      expect(await new IndexStore(ACCOUNT, { cipher: local.cipher }).getIndex()).toEqual(index)
+      expect(await new IndexStore(syncMetadata, { cipher: local.cipher }).getIndex()).toEqual(index)
       expect(await readSealedMeta(UPGRADED_AT_KEY)).toEqual(expect.any(Number))
-      expect(retire).toHaveBeenCalledWith(expect.objectContaining({ accountId: ACCOUNT }))
+      expect(retire).toHaveBeenCalledWith(expect.objectContaining({ accountId: ACCOUNT, syncMetadata }))
     })
 
     it('copies again safely, keeping the sealed storage ID and merging deletions', async () => {
       await seedPlaintextChunks()
-      await new IndexStore(ACCOUNT).saveIndex({ accountId: ACCOUNT, itemIds: ['a' as ItemId, 'b' as ItemId] })
+      await new IndexStore(syncMetadata).saveIndex({ accountId: ACCOUNT, itemIds: ['a' as ItemId, 'b' as ItemId] })
       retire.mockResolvedValue(false)
       const first = await open()
       await first.storage.save(['storage-adapter-id'], new TextEncoder().encode('storage-sealed'))
-      await new IndexStore(ACCOUNT, { cipher: first.cipher }).saveIndex({
+      await new IndexStore(syncMetadata, { cipher: first.cipher }).saveIndex({
         accountId: ACCOUNT, itemIds: ['a' as ItemId, 'b' as ItemId, 'c' as ItemId], metadata: { sort: 'sealed' },
       })
       await first.storage.close()
       // An old build's tab deleted b in the plaintext stores since
-      await new IndexStore(ACCOUNT).saveIndex({
+      await new IndexStore(syncMetadata).saveIndex({
         accountId: ACCOUNT, itemIds: ['a' as ItemId], tombstoneIds: ['b' as ItemId], metadata: { sort: 'plain' },
       })
 
@@ -220,7 +217,7 @@ describe('openLocalStorage', () => {
 
       expect(await readChunk(second.storage, ['storage-adapter-id'])).toEqual(new TextEncoder().encode('storage-sealed'))
       expect(await readChunk(second.storage, [DOC, 'snapshot', 'heads-1'])).toEqual(SNAPSHOT)
-      const merged = (await new IndexStore(ACCOUNT, { cipher: second.cipher }).getIndex())!
+      const merged = (await new IndexStore(syncMetadata, { cipher: second.cipher }).getIndex())!
       expect(new Set(merged.itemIds)).toEqual(new Set(['a', 'c']))
       expect(merged.tombstoneIds).toEqual(['b'])
       expect(merged.metadata).toEqual({ sort: 'sealed' })
@@ -228,7 +225,7 @@ describe('openLocalStorage', () => {
     })
 
     it('reports a plaintext index left after a failed retirement as not retired, and retires it next time', async () => {
-      await new IndexStore(ACCOUNT).saveIndex({ accountId: ACCOUNT, itemIds: [] })
+      await new IndexStore(syncMetadata).saveIndex({ accountId: ACCOUNT, itemIds: [] })
       retire.mockResolvedValueOnce(false)
 
       const first = await open()

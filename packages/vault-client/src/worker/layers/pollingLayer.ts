@@ -37,7 +37,7 @@ export interface PollingLayer {
 }
 
 export function buildPollingLayer(context: LayerContext, deps: PollingLayerDeps): PollingLayer {
-  const { accountId, session, clientEventHub, apiClient, keys, domain, legacy, signals } = context
+  const { accountId, syncMetadata, session, clientEventHub, apiClient, keys, domain, legacy, signals } = context
   const {
     docStore, indexManager, itemSyncState, recoveryManager, snapshotSchedule, itemOperations, accountSettings,
     itemReconciler, puller, logExchange, changeOutbox, snapshotPusher,
@@ -45,7 +45,7 @@ export function buildPollingLayer(context: LayerContext, deps: PollingLayerDeps)
   } = deps
 
   const dataVersionTracker = new DataVersionTracker({
-    accountId,
+    syncMetadata,
     dataVersion: domain.dataVersion ?? 0,
     raiseAccountDataVersion: () => apiClient.raiseDataVersion({ account: accountId }),
     maxDeviceVersion: deps.maxDeviceVersion,

@@ -64,13 +64,18 @@ describe('manualRecoveryStore', () => {
     expect(entries[0].kind).toBe('oversized')
   })
 
+  /** Stores an entry as another build may have */
+  function storeEntry(entry: { id: string } & Record<string, unknown>): Promise<void> {
+    return store.write({ put: { [entry.id]: entry } })
+  }
+
   it.each([[undefined], ['bogus']])('reads an entry with kind %j as unknown', async storedKind => {
-    await store.put(['item-1', {
+    await storeEntry({
       id: 'item-1',
       itemId: 'item-1',
       createdAt: 1,
       ...(storedKind ? { kind: storedKind } : {}),
-    }])
+    })
 
     const entries = await readManualRecoveryEntries(store)
     expect(entries).toHaveLength(1)
@@ -103,13 +108,13 @@ describe('manualRecoveryStore', () => {
     })
 
     it('reads a detail without the fields its code does not allow', async () => {
-      await store.put(['item-1', {
+      await storeEntry({
         id: 'item-1',
         itemId: 'item-1',
         kind: 'snapshotFailure',
         detail: { code: 'snapshotFailed', stage: 'build', message: 'John Smith' },
         createdAt: 1,
-      }])
+      })
 
       const entries = await readManualRecoveryEntries(store)
       expect(entries[0].detail).toEqual({ code: 'snapshotFailed', stage: 'build' })
@@ -127,12 +132,12 @@ describe('manualRecoveryStore', () => {
     })
 
     it('reads entries stored without serverVersion, or with an invalid one, without it', async () => {
-      await store.put(['item-legacy', {
+      await storeEntry({
         id: 'item-legacy', itemId: 'item-legacy', reason: 'decrypt', kind: 'snapshotDecryption', createdAt: 1,
-      }])
-      await store.put(['item-bad', {
+      })
+      await storeEntry({
         id: 'item-bad', itemId: 'item-bad', reason: 'decrypt', kind: 'snapshotDecryption', createdAt: 2, serverVersion: 'x',
-      }])
+      })
 
       const entries = await readManualRecoveryEntries(store)
       expect(entries).toHaveLength(2)
@@ -404,7 +409,7 @@ describe('manualRecoveryStore', () => {
     { code: 'keyVersionMissing' },
     { code: 'changesNeverArrived' },
   ])('still lists an older entry with the retired code $code, as unspecified', async detail => {
-    await store.put(['item-1', { id: 'item-1', itemId: 'item-1', kind: 'snapshotFailure', detail, createdAt: 1 }])
+    await storeEntry({ id: 'item-1', itemId: 'item-1', kind: 'snapshotFailure', detail, createdAt: 1 })
 
     expect(await readManualRecoveryEntries(store)).toEqual([expect.objectContaining({
       itemId: 'item-1' as ItemId, kind: 'snapshotFailure', detail: { code: 'unspecified' },

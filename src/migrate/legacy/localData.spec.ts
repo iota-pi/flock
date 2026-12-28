@@ -4,58 +4,13 @@ import {
   normalizeCursors,
   toItemSyncRecords,
 } from './localData'
+import { createRequire } from 'node:module'
 import localforage from 'localforage'
+import { IDBFactory, IDBKeyRange, IDBObjectStore as FakeIDBObjectStore } from 'fake-indexeddb'
 import type { MockInstance } from 'vitest'
 import type { ItemId } from '@vault/shared'
 import * as vaultWorker from '@vault/client/worker'
-
-/** An in-memory localforage instance */
-class MemoryStore {
-  data = new Map<string, any>()
-  getItem = vi.fn(async (key: string) => this.data.get(key) ?? null)
-  setItem = vi.fn(async (key: string, value: any) => {
-    this.data.set(key, value)
-    return value
-  })
-
-  removeItem = vi.fn(async (key: string) => {
-    this.data.delete(key)
-  })
-
-  clear = vi.fn(async () => {
-    this.data.clear()
-  })
-
-  keys = vi.fn(async () => Array.from(this.data.keys()))
-  iterate = vi.fn(async (iteratee: (value: any, key: string, iterationNumber: number) => unknown) => {
-    let iterationNumber = 1
-    for (const [key, value] of this.data) {
-      const result = iteratee(value, key, iterationNumber)
-      if (result !== undefined) return result
-      iterationNumber += 1
-    }
-    return undefined
-  })
-}
-
-// The vault caches store instances, so tests reuse them and only clear their data
-const stores = new Map<string, MemoryStore>()
-
-function getStore({ name, storeName }: { name?: string, storeName?: string }): MemoryStore {
-  const key = `${name}#${storeName}`
-  let store = stores.get(key)
-  if (!store) {
-    store = new MemoryStore()
-    stores.set(key, store)
-  }
-  return store
-}
-
-function resetStores() {
-  for (const store of stores.values()) {
-    store.data.clear()
-  }
-}
+import type { KeyValueStore } from '@vault/client/worker'
 
 const accountId = 'acc-1'
 const LEGACY_DATABASES = {
@@ -66,205 +21,237 @@ const LEGACY_DATABASES = {
 }
 const MANUAL_RECOVERY_DB = `FlockVault_ManualRecoveryDB_${accountId}`
 
-function metadataStore(): MemoryStore {
-  return getStore({ name: `flock-sync-metadata-${accountId}`, storeName: 'sync-metadata' })
+const nodeRequire = createRequire(import.meta.url)
+
+/** A new copy of localforage, as in a new worker. It keeps the `indexedDB` it finds when it loads. */
+function loadLocalForage(): LocalForage {
+  const path = nodeRequire.resolve('localforage')
+  delete nodeRequire.cache[path]
+  const loaded = nodeRequire(path) as LocalForage
+  delete nodeRequire.cache[path]
+  return loaded
 }
 
-function manualRecoveryStore(): MemoryStore {
-  return getStore({ name: MANUAL_RECOVERY_DB, storeName: 'manual-recovery-items' })
-}
+type Values = Record<string, unknown>
 
-function manualRecoveryMetaStore(): MemoryStore {
-  return getStore({ name: MANUAL_RECOVERY_DB, storeName: 'manual-recovery-metadata' })
-}
+/** The session's store, which the hook is given */
+let metadata: KeyValueStore
 
-function legacyStore(database: { name: string, storeName: string }): MemoryStore {
-  return getStore(database)
-}
-
-function wasOpened(database: { name: string, storeName: string }): boolean {
-  return vi.mocked(localforage.createInstance).mock.calls.some(
-    ([config]) => config?.name === database.name && config?.storeName === database.storeName,
-  )
-}
-
-function mockExistingDatabases(names: string[]) {
-  const databases = vi.fn().mockResolvedValue(names.map(name => ({ name })))
-  ;(globalThis as any).indexedDB = { databases }
-  return databases
-}
-
-const originalIndexedDb = (globalThis as any).indexedDB
-
-function restoreIndexedDb() {
-  if (originalIndexedDb === undefined) {
-    delete (globalThis as any).indexedDB
-  } else {
-    ;(globalThis as any).indexedDB = originalIndexedDb
+/** Stores values as an older build did */
+async function seed(database: { name: string, storeName: string }, values: Values): Promise<void> {
+  const store = loadLocalForage().createInstance(database)
+  for (const [key, value] of Object.entries(values)) {
+    await store.setItem(key, value)
   }
 }
 
+/** Everything in a store, or nothing if it doesn't exist */
+async function readAll({ name, storeName }: { name: string, storeName: string }): Promise<Values> {
+  if (!(await listDatabaseNames()).includes(name)) return {}
+  const store = loadLocalForage().createInstance({ name, storeName })
+  const values: Values = {}
+  await store.iterate((value, key) => { values[key] = value })
+  return values
+}
+
+function deleteDatabase(name: string): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const request = indexedDB.deleteDatabase(name)
+    request.onsuccess = () => resolve()
+    request.onerror = () => reject(request.error)
+  })
+}
+
+async function listDatabaseNames(): Promise<string[]> {
+  return (await indexedDB.databases()).map(({ name }) => name!)
+}
+
+const METADATA = { name: `flock-sync-metadata-${accountId}`, storeName: 'sync-metadata' }
+const MANUAL_RECOVERY = { name: MANUAL_RECOVERY_DB, storeName: 'manual-recovery-items' }
+const MANUAL_RECOVERY_META = { name: MANUAL_RECOVERY_DB, storeName: 'manual-recovery-metadata' }
+
+const migrate = () => migrateLegacyLocalData(accountId, metadata)
+
 beforeEach(() => {
-  vi.spyOn(localforage, 'createInstance').mockImplementation(config => getStore(config ?? {}) as unknown as LocalForage)
+  vi.stubGlobal('indexedDB', new IDBFactory())
+  vi.stubGlobal('IDBKeyRange', IDBKeyRange)
+  const worker = loadLocalForage()
+  vi.spyOn(localforage, 'createInstance').mockImplementation(config => worker.createInstance(config))
+  metadata = vaultWorker.createSyncMetadataStore(accountId)
+})
+
+afterEach(async () => {
+  await metadata.close()
 })
 
 describe('migrateLegacyLocalData', () => {
   let importRecords: MockInstance<typeof vaultWorker.importItemSyncRecords>
   let importMarks: MockInstance<typeof vaultWorker.importPendingMarks>
 
-  beforeEach(() => {
-    vi.clearAllMocks()
-    resetStores()
+  beforeEach(async () => {
     importRecords = vi.spyOn(vaultWorker, 'importItemSyncRecords').mockResolvedValue(undefined)
     importMarks = vi.spyOn(vaultWorker, 'importPendingMarks').mockResolvedValue(undefined)
     // Most tests don't care about manual recovery, so mark it done
-    metadataStore().data.set('manualRecoveryMigrated', true)
+    await seed(METADATA, { manualRecoveryMigrated: true })
   })
 
-  afterEach(restoreIndexedDb)
-
   it('moves values from the consolidated store\'s legacy keys to the current keys', async () => {
-    const metadata = metadataStore()
-    metadata.data.set('cursorByItemId', [['item-1', 50], ['item-2', 70]])
-    metadata.data.set('lastModifiedByItemId', [['item-1', 4000]])
-    metadata.data.set('syncedHeadsByDocId', [['doc-1', ['head-1']]])
+    await seed(METADATA, {
+      cursorByItemId: [['item-1', 50], ['item-2', 70]],
+      lastModifiedByItemId: [['item-1', 4000]],
+      syncedHeadsByDocId: [['doc-1', ['head-1']]],
+    })
 
-    await migrateLegacyLocalData(accountId)
+    await migrate()
 
-    expect(metadata.data.get('cursors')).toEqual({ globalCursor: 70, retries: [['item-1', 50], ['item-2', 70]] })
+    expect(await readAll(METADATA)).toEqual({
+      cursors: { globalCursor: 70, retries: [['item-1', 50], ['item-2', 70]] },
+      manualRecoveryMigrated: true,
+    })
     // item-1's snapshot was up to date, so its record would be empty
     expect(importRecords).toHaveBeenCalledWith(accountId, [{ itemId: 'doc-1', serverHeads: ['head-1'] }])
-    expect(metadata.data.has('lastModified')).toBe(false)
-    expect(metadata.data.has('syncedHeads')).toBe(false)
-    expect(metadata.data.has('cursorByItemId')).toBe(false)
-    expect(metadata.data.has('lastModifiedByItemId')).toBe(false)
-    expect(metadata.data.has('syncedHeadsByDocId')).toBe(false)
   })
 
   it('moves values from the per-store databases', async () => {
-    mockExistingDatabases(Object.values(LEGACY_DATABASES).map(db => db.name))
-    legacyStore(LEGACY_DATABASES.cursors).data.set('cursorByItemId', [['item-1', 77]])
-    legacyStore(LEGACY_DATABASES.indexDoc).data.set('indexDoc', { itemIds: ['legacy-1'] })
-    legacyStore(LEGACY_DATABASES.lastModified).data.set('lastModifiedByItemId', [['item-1', 8888]])
-    legacyStore(LEGACY_DATABASES.syncedHeads).data.set('syncedHeadsByDocId', [['doc-1', ['head-db']]])
+    await seed(LEGACY_DATABASES.cursors, { cursorByItemId: [['item-1', 77]] })
+    await seed(LEGACY_DATABASES.indexDoc, { indexDoc: { itemIds: ['legacy-1'], tombstoneIds: ['legacy-2'] } })
+    await seed(LEGACY_DATABASES.lastModified, { lastModifiedByItemId: [['item-1', 8888]] })
+    await seed(LEGACY_DATABASES.syncedHeads, { syncedHeadsByDocId: [['doc-1', ['head-db']]] })
 
-    await migrateLegacyLocalData(accountId)
+    await migrate()
 
-    const metadata = metadataStore()
-    expect(metadata.data.get('cursors')).toEqual({ globalCursor: 77, retries: [['item-1', 77]] })
-    expect(metadata.data.get('indexDoc')).toEqual({ itemIds: ['legacy-1'] })
+    expect(await readAll(METADATA)).toEqual({
+      cursors: { globalCursor: 77, retries: [['item-1', 77]] },
+      indexDoc: { itemIds: ['legacy-1'], tombstoneIds: ['legacy-2'] },
+      manualRecoveryMigrated: true,
+    })
     expect(importRecords).toHaveBeenCalledWith(accountId, [{ itemId: 'doc-1', serverHeads: ['head-db'] }])
     for (const database of Object.values(LEGACY_DATABASES)) {
-      expect(legacyStore(database).data.has(database.key)).toBe(false)
+      expect(await readAll(database)).toEqual({})
     }
   })
 
   it('prefers the consolidated store\'s legacy key over a per-store database', async () => {
-    mockExistingDatabases([LEGACY_DATABASES.syncedHeads.name])
-    legacyStore(LEGACY_DATABASES.syncedHeads).data.set('syncedHeadsByDocId', [['doc-db', ['head-db']]])
-    metadataStore().data.set('syncedHeadsByDocId', [['doc-key', ['head-key']]])
+    await seed(LEGACY_DATABASES.syncedHeads, { syncedHeadsByDocId: [['doc-db', ['head-db']]] })
+    await seed(METADATA, { syncedHeadsByDocId: [['doc-key', ['head-key']]] })
 
-    await migrateLegacyLocalData(accountId)
+    await migrate()
 
     expect(importRecords).toHaveBeenCalledWith(accountId, [{ itemId: 'doc-key', serverHeads: ['head-key'] }])
   })
 
   it('keeps current values, drops stale legacy keys and leaves the databases alone', async () => {
-    const databases = mockExistingDatabases(Object.values(LEGACY_DATABASES).map(db => db.name))
-    const metadata = metadataStore()
-    metadata.data.set('cursors', { globalCursor: 500 })
-    metadata.data.set('indexDoc', { itemIds: ['current'] })
-    metadata.data.set('lastModified', [['item-1', { localModifiedAt: 9000 }]])
-    metadata.data.set('syncedHeads', [['doc-1', ['current']]])
-    metadata.data.set('cursorByItemId', [['item-1', 10]])
-    legacyStore(LEGACY_DATABASES.indexDoc).data.set('indexDoc', { itemIds: ['stale'] })
+    await seed(METADATA, {
+      cursors: { globalCursor: 500 },
+      indexDoc: { itemIds: ['current'] },
+      lastModified: [['item-1', { localModifiedAt: 9000 }]],
+      syncedHeads: [['doc-1', ['current']]],
+      cursorByItemId: [['item-1', 10]],
+    })
+    await seed(LEGACY_DATABASES.indexDoc, { indexDoc: { itemIds: ['stale'] } })
+    const databases = vi.spyOn(indexedDB, 'databases')
 
-    await migrateLegacyLocalData(accountId)
+    await migrate()
 
-    expect(metadata.data.get('cursors')).toEqual({ globalCursor: 500 })
-    expect(metadata.data.get('indexDoc')).toEqual({ itemIds: ['current'] })
+    expect(databases).not.toHaveBeenCalled()
+    expect(await readAll(METADATA)).toEqual({
+      cursors: { globalCursor: 500 },
+      indexDoc: { itemIds: ['current'] },
+      manualRecoveryMigrated: true,
+    })
     expect(importRecords).toHaveBeenCalledWith(accountId, [
       { itemId: 'item-1', dirty: true },
       { itemId: 'doc-1', serverHeads: ['current'] },
     ])
-    expect(metadata.data.has('cursorByItemId')).toBe(false)
-    expect(databases).not.toHaveBeenCalled()
   })
 
   it('upgrades cursor arrays and numeric timestamps stored under the current keys', async () => {
-    const metadata = metadataStore()
-    metadata.data.set('cursors', [['item-1', 10], ['item-2', 100]])
-    metadata.data.set('lastModified', [
-      ['item-1', 5000],
-      ['item-2', { localModifiedAt: 6000, lastSnapshotAt: 5500, baseVersion: 3 }],
-    ])
+    await seed(METADATA, {
+      cursors: [['item-1', 10], ['item-2', 100]],
+      lastModified: [
+        ['item-1', 5000],
+        ['item-2', { localModifiedAt: 6000, lastSnapshotAt: 5500, baseVersion: 3 }],
+      ],
+    })
 
-    await migrateLegacyLocalData(accountId)
+    await migrate()
 
-    expect(metadata.data.get('cursors')).toEqual({ globalCursor: 100, retries: [['item-1', 10], ['item-2', 100]] })
+    expect(await metadata.get('cursors')).toEqual({ globalCursor: 100, retries: [['item-1', 10], ['item-2', 100]] })
     expect(importRecords).toHaveBeenCalledWith(accountId, [{ itemId: 'item-2', baseVersion: 3, dirty: true }])
   })
 
   it('moves no sync records when there are no whole-account values', async () => {
-    await migrateLegacyLocalData(accountId)
+    await migrate()
 
     expect(importRecords).not.toHaveBeenCalled()
   })
 
   it("moves the outbox's pending marks into the item records", async () => {
-    await migrateLegacyLocalData(accountId)
+    await migrate()
 
     expect(importMarks).toHaveBeenCalledWith(accountId)
   })
 
   it('keeps the whole-account values when the records fail to import, so a later run repeats', async () => {
     importRecords.mockRejectedValueOnce(new Error('quota'))
-    metadataStore().data.set('syncedHeads', [['doc-1', ['head-1']]])
+    await seed(METADATA, { syncedHeads: [['doc-1', ['head-1']]] })
 
-    await expect(migrateLegacyLocalData(accountId)).rejects.toThrow('quota')
+    await expect(migrate()).rejects.toThrow('quota')
 
-    expect(metadataStore().data.get('syncedHeads')).toEqual([['doc-1', ['head-1']]])
+    expect(await metadata.get('syncedHeads')).toEqual([['doc-1', ['head-1']]])
   })
 
-  it('does not open a per-store database that does not exist', async () => {
-    mockExistingDatabases([])
+  it('does not create a per-store database that does not exist', async () => {
+    await migrate()
 
-    await migrateLegacyLocalData(accountId)
-
-    for (const database of Object.values(LEGACY_DATABASES)) {
-      expect(wasOpened(database)).toBe(false)
+    const names = await listDatabaseNames()
+    for (const { name } of Object.values(LEGACY_DATABASES)) {
+      expect(names).not.toContain(name)
     }
   })
 
   it('writes nothing on a second run', async () => {
-    metadataStore().data.set('cursorByItemId', [['item-1', 50]])
-    await migrateLegacyLocalData(accountId)
-    metadataStore().setItem.mockClear()
-    metadataStore().removeItem.mockClear()
+    await seed(METADATA, { cursorByItemId: [['item-1', 50]] })
+    await migrate()
+    const write = vi.spyOn(metadata, 'write')
 
-    await migrateLegacyLocalData(accountId)
+    await migrate()
 
-    expect(metadataStore().setItem).not.toHaveBeenCalled()
-    expect(metadataStore().data.get('cursors')).toEqual({ globalCursor: 50, retries: [['item-1', 50]] })
+    expect(write).not.toHaveBeenCalled()
+    expect(await metadata.get('cursors')).toEqual({ globalCursor: 50, retries: [['item-1', 50]] })
   })
 
   it('skips a per-store database it cannot read', async () => {
-    mockExistingDatabases([LEGACY_DATABASES.indexDoc.name])
-    const broken = legacyStore(LEGACY_DATABASES.indexDoc)
-    broken.getItem.mockRejectedValueOnce(new Error('corrupt'))
+    await seed(LEGACY_DATABASES.indexDoc, { indexDoc: { itemIds: ['legacy-1'] } })
+    vi.mocked(localforage.createInstance).mockImplementationOnce(() => (
+      { getItem: () => Promise.reject(new Error('corrupt')) } as unknown as LocalForage
+    ))
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
 
-    await expect(migrateLegacyLocalData(accountId)).resolves.toBeUndefined()
+    await expect(migrate()).resolves.toBeUndefined()
 
-    expect(metadataStore().data.has('indexDoc')).toBe(false)
+    expect(await metadata.get('indexDoc')).toBeUndefined()
     expect(warn).toHaveBeenCalled()
-    warn.mockRestore()
   })
 
-  it('propagates failures of the consolidated store', async () => {
-    metadataStore().getItem.mockRejectedValueOnce(new Error('read failed'))
+  it('propagates failures of the consolidated store, storing nothing', async () => {
+    await seed(METADATA, { cursorByItemId: [['item-1', 50]] })
+    vi.spyOn(metadata, 'getMany').mockRejectedValueOnce(new Error('read failed'))
 
-    await expect(migrateLegacyLocalData(accountId)).rejects.toThrow('read failed')
+    await expect(migrate()).rejects.toThrow('read failed')
+    expect(await metadata.get('cursors')).toBeUndefined()
+  })
+
+  it('never recreates a consolidated store deleted while it runs', async () => {
+    importMarks.mockImplementation(async () => {
+      await deleteDatabase(METADATA.name)
+    })
+    await seed(MANUAL_RECOVERY, { 'uuid-1': { id: 'uuid-1', itemId: 'item-1', reason: 'x', createdAt: 1 } })
+    await metadata.write({ delete: ['manualRecoveryMigrated'] })
+
+    await expect(migrate()).rejects.toThrow(/delet/)
+
+    expect(await listDatabaseNames()).not.toContain(METADATA.name)
   })
 })
 
@@ -329,90 +316,130 @@ describe('normalizeCursors', () => {
 
 describe('manual recovery migration', () => {
   beforeEach(() => {
-    vi.clearAllMocks()
-    resetStores()
     vi.spyOn(vaultWorker, 'importPendingMarks').mockResolvedValue(undefined)
   })
 
   it('keys legacy entries by item ID and sets the flag', async () => {
-    const storage = manualRecoveryStore()
-    storage.data.set('some-legacy-uuid', {
-      id: 'some-legacy-uuid',
-      itemId: 'legacy-item-id',
-      reason: 'legacy failure',
-      createdAt: 1000,
+    await seed(MANUAL_RECOVERY, {
+      'some-legacy-uuid': {
+        id: 'some-legacy-uuid',
+        itemId: 'legacy-item-id',
+        reason: 'legacy failure',
+        createdAt: 1000,
+      },
     })
 
-    await migrateLegacyLocalData(accountId)
+    await migrate()
 
-    expect(storage.data.has('some-legacy-uuid')).toBe(false)
-    expect(storage.data.get('legacy-item-id')).toEqual({
-      id: 'legacy-item-id',
-      itemId: 'legacy-item-id',
-      kind: 'unknown',
-      detail: { code: 'unspecified' },
-      createdAt: 1000,
+    expect(await readAll(MANUAL_RECOVERY)).toEqual({
+      'legacy-item-id': {
+        id: 'legacy-item-id',
+        itemId: 'legacy-item-id',
+        kind: 'unknown',
+        detail: { code: 'unspecified' },
+        createdAt: 1000,
+      },
     })
-    expect(metadataStore().data.get('manualRecoveryMigrated')).toBe(true)
+    expect(await metadata.get('manualRecoveryMigrated')).toBe(true)
   })
 
   it('does not run again once the flag is set', async () => {
-    metadataStore().data.set('manualRecoveryMigrated', true)
-    manualRecoveryStore().data.set('uuid-2', { id: 'uuid-2', itemId: 'item-2', reason: 'x', createdAt: 1 })
+    await seed(METADATA, { manualRecoveryMigrated: true })
+    await seed(MANUAL_RECOVERY, { 'uuid-2': { id: 'uuid-2', itemId: 'item-2', reason: 'x', createdAt: 1 } })
 
-    await migrateLegacyLocalData(accountId)
+    await migrate()
 
-    expect(manualRecoveryStore().data.has('uuid-2')).toBe(true)
+    expect(Object.keys(await readAll(MANUAL_RECOVERY))).toEqual(['uuid-2'])
   })
 
   it('adopts the legacy __migrated_v2 flag without re-running', async () => {
-    manualRecoveryMetaStore().data.set('__migrated_v2', true)
-    manualRecoveryStore().data.set('unmigrated-uuid', { id: 'unmigrated-uuid', itemId: 'item-x', reason: 'test', createdAt: 1 })
+    await seed(MANUAL_RECOVERY_META, { __migrated_v2: true })
+    await seed(MANUAL_RECOVERY, {
+      'unmigrated-uuid': { id: 'unmigrated-uuid', itemId: 'item-x', reason: 'test', createdAt: 1 },
+    })
 
-    await migrateLegacyLocalData(accountId)
+    await migrate()
 
-    expect(metadataStore().data.get('manualRecoveryMigrated')).toBe(true)
-    expect(manualRecoveryMetaStore().data.has('__migrated_v2')).toBe(false)
-    expect(manualRecoveryStore().data.has('unmigrated-uuid')).toBe(true)
+    expect(await metadata.get('manualRecoveryMigrated')).toBe(true)
+    expect(await readAll(MANUAL_RECOVERY_META)).toEqual({})
+    expect(Object.keys(await readAll(MANUAL_RECOVERY))).toEqual(['unmigrated-uuid'])
+  })
+
+  // The hook opens the legacy store first, which creates the database without the current one
+  it('leaves a database that the session and older builds can use when neither store existed', async () => {
+    await migrate()
+
+    const store = vaultWorker.createManualRecoveryStore(accountId)
+    await store.write({ put: { 'item-1': 'entry' } })
+    await store.close()
+    expect(await readAll(MANUAL_RECOVERY)).toEqual({ 'item-1': 'entry' })
+  })
+
+  it('keeps an entry whose own key held something else', async () => {
+    await seed(MANUAL_RECOVERY, {
+      'item-1': 'not-an-entry',
+      'uuid-1': { id: 'uuid-1', itemId: 'item-1', reason: 'x', createdAt: 1 },
+    })
+
+    await migrate()
+
+    expect(await readAll(MANUAL_RECOVERY)).toEqual({ 'item-1': expect.objectContaining({ itemId: 'item-1' }) })
+  })
+
+  it('stores all of its changes to the entries or none, and then runs again', async () => {
+    const entry = { id: 'uuid-1', itemId: 'item-1', reason: 'x', createdAt: 1 }
+    await seed(MANUAL_RECOVERY, { 'uuid-1': entry })
+    vi.spyOn(FakeIDBObjectStore.prototype, 'put').mockImplementationOnce(() => {
+      throw new DOMException('Storage fault', 'UnknownError')
+    })
+
+    await expect(migrate()).rejects.toThrow('Storage fault')
+    expect(await readAll(MANUAL_RECOVERY)).toEqual({ 'uuid-1': entry })
+    expect(await metadata.get('manualRecoveryMigrated')).toBeUndefined()
+
+    await migrate()
+    expect(Object.keys(await readAll(MANUAL_RECOVERY))).toEqual(['item-1'])
   })
 
   it('merges duplicate entries for the same item without losing error context', async () => {
-    const storage = manualRecoveryStore()
-    storage.data.set('uuid-entry-1', {
-      id: 'uuid-entry-1',
-      itemId: 'duplicate-item-id',
-      reason: 'Decryption failed: corrupted cipher',
-      createdAt: 100_000,
-    })
-    storage.data.set('uuid-entry-2', {
-      id: 'uuid-entry-2',
-      itemId: 'duplicate-item-id',
-      reason: 'Snapshot build failed: document missing',
-      createdAt: 300_000,
-    })
-    storage.data.set('uuid-entry-3', {
-      id: 'uuid-entry-3',
-      itemId: 'duplicate-item-id',
-      reason: 'Decryption failed: corrupted cipher',
-      createdAt: 200_000,
+    await seed(MANUAL_RECOVERY, {
+      'uuid-entry-1': {
+        id: 'uuid-entry-1',
+        itemId: 'duplicate-item-id',
+        reason: 'Decryption failed: corrupted cipher',
+        createdAt: 100_000,
+      },
+      'uuid-entry-2': {
+        id: 'uuid-entry-2',
+        itemId: 'duplicate-item-id',
+        reason: 'Snapshot build failed: document missing',
+        createdAt: 300_000,
+      },
+      'uuid-entry-3': {
+        id: 'uuid-entry-3',
+        itemId: 'duplicate-item-id',
+        reason: 'Decryption failed: corrupted cipher',
+        createdAt: 200_000,
+      },
     })
 
-    await migrateLegacyLocalData(accountId)
+    await migrate()
 
-    expect([...storage.data.keys()]).toEqual(['duplicate-item-id'])
     // The combined reason is gone, leaving the kind it implies
-    expect(storage.data.get('duplicate-item-id')).toEqual({
-      id: 'duplicate-item-id',
-      itemId: 'duplicate-item-id',
-      kind: 'pullDecryption',
-      detail: { code: 'unspecified' },
-      createdAt: 300_000,
+    expect(await readAll(MANUAL_RECOVERY)).toEqual({
+      'duplicate-item-id': {
+        id: 'duplicate-item-id',
+        itemId: 'duplicate-item-id',
+        kind: 'pullDecryption',
+        detail: { code: 'unspecified' },
+        createdAt: 300_000,
+      },
     })
   })
 
   describe('entries with a free-text reason', () => {
-    beforeEach(() => {
-      metadataStore().data.set('manualRecoveryMigrated', true)
+    beforeEach(async () => {
+      await seed(METADATA, { manualRecoveryMigrated: true })
     })
 
     it.each([
@@ -424,29 +451,31 @@ describe('manual recovery migration', () => {
       ['Failed to parse: Unexpected token \'J\', "John Smith" is not valid JSON', 'pullDecryption'],
       ['Push failed after 5 consecutive attempts: Rate limit exceeded', 'unknown'],
     ])('replaces %j with the kind it implies, %s', async (reason, kind) => {
-      manualRecoveryStore().data.set('item-1', { id: 'item-1', itemId: 'item-1', reason, createdAt: 1 })
+      await seed(MANUAL_RECOVERY, { 'item-1': { id: 'item-1', itemId: 'item-1', reason, createdAt: 1 } })
 
-      await migrateLegacyLocalData(accountId)
+      await migrate()
 
-      expect(manualRecoveryStore().data.get('item-1')).toEqual({
+      expect((await readAll(MANUAL_RECOVERY))['item-1']).toEqual({
         id: 'item-1', itemId: 'item-1', kind, detail: { code: 'unspecified' }, createdAt: 1,
       })
     })
 
     it('keeps the kind, detail and failed version an entry already has', async () => {
-      manualRecoveryStore().data.set('item-1', {
-        id: 'item-1',
-        itemId: 'item-1',
-        reason: 'Snapshot failure: John Smith',
-        kind: 'oversized',
-        detail: { code: 'oversized', sizeKb: 400 },
-        serverVersion: 7,
-        createdAt: 1,
+      await seed(MANUAL_RECOVERY, {
+        'item-1': {
+          id: 'item-1',
+          itemId: 'item-1',
+          reason: 'Snapshot failure: John Smith',
+          kind: 'oversized',
+          detail: { code: 'oversized', sizeKb: 400 },
+          serverVersion: 7,
+          createdAt: 1,
+        },
       })
 
-      await migrateLegacyLocalData(accountId)
+      await migrate()
 
-      expect(manualRecoveryStore().data.get('item-1')).toEqual({
+      expect((await readAll(MANUAL_RECOVERY))['item-1']).toEqual({
         id: 'item-1',
         itemId: 'item-1',
         kind: 'oversized',
@@ -458,46 +487,40 @@ describe('manual recovery migration', () => {
 
     it('leaves entries without a reason alone', async () => {
       const entry = { id: 'item-1', itemId: 'item-1', kind: 'oversized', detail: { code: 'oversized', sizeKb: 400 }, createdAt: 1 }
-      manualRecoveryStore().data.set('item-1', entry)
+      await seed(MANUAL_RECOVERY, { 'item-1': entry })
 
-      await migrateLegacyLocalData(accountId)
+      await migrate()
 
-      expect(manualRecoveryStore().data.get('item-1')).toEqual(entry)
+      expect((await readAll(MANUAL_RECOVERY))['item-1']).toEqual(entry)
     })
   })
 
   it('removes entries that are not manual recovery entries', async () => {
-    manualRecoveryStore().data.set('junk', 'not-an-entry')
+    await seed(MANUAL_RECOVERY, { junk: 'not-an-entry' })
 
-    await migrateLegacyLocalData(accountId)
+    await migrate()
 
-    expect(manualRecoveryStore().data.has('junk')).toBe(false)
+    expect(await readAll(MANUAL_RECOVERY)).toEqual({})
   })
 })
 
 describe('clearLegacyLocalData', () => {
-  beforeEach(() => {
-    vi.clearAllMocks()
-    resetStores()
-  })
-
-  afterEach(restoreIndexedDb)
-
   it('clears the per-store databases that exist and the legacy manual recovery metadata', async () => {
-    mockExistingDatabases([LEGACY_DATABASES.cursors.name])
-    legacyStore(LEGACY_DATABASES.cursors).data.set('cursorByItemId', [['item-1', 1]])
-    manualRecoveryMetaStore().data.set('__migrated_v2', true)
+    await seed(LEGACY_DATABASES.cursors, { cursorByItemId: [['item-1', 1]] })
+    await seed(MANUAL_RECOVERY_META, { __migrated_v2: true })
+    await seed(MANUAL_RECOVERY, { 'item-1': 'entry' })
 
     await clearLegacyLocalData(accountId)
 
-    expect(legacyStore(LEGACY_DATABASES.cursors).data.size).toBe(0)
-    expect(manualRecoveryMetaStore().data.size).toBe(0)
-    expect(wasOpened(LEGACY_DATABASES.indexDoc)).toBe(false)
+    expect(await readAll(LEGACY_DATABASES.cursors)).toEqual({})
+    expect(await readAll(MANUAL_RECOVERY_META)).toEqual({})
+    expect(await readAll(MANUAL_RECOVERY)).toEqual({ 'item-1': 'entry' })
+    expect(await listDatabaseNames()).not.toContain(LEGACY_DATABASES.indexDoc.name)
   })
 
   it('does nothing without an account', async () => {
     await clearLegacyLocalData('')
 
-    expect(localforage.createInstance).not.toHaveBeenCalled()
+    expect(await listDatabaseNames()).toEqual([])
   })
 })
