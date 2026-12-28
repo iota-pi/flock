@@ -746,6 +746,18 @@ describe('ItemOperations', () => {
         expect(emitMock).toHaveBeenCalledWith({ type: 'recoveryItemsChanged', entries: mockEntries })
       })
 
+      it('keeps a deleted item deleted, leaving its tombstone to replace the server copy', async () => {
+        getAutomergeItemMock.mockResolvedValue({ id: 'item-3', type: 'person', deleted: true })
+
+        await operations.forceOverwriteRecoveryItem('item-3' as ItemId)
+
+        expect(changeDocumentMock).not.toHaveBeenCalled()
+        expect(addItemIdsMock).not.toHaveBeenCalled()
+        expect(removeItemIdsMock).toHaveBeenCalledWith(['item-3'])
+        expect(markDocumentDirtyMock).toHaveBeenCalledWith('item-3')
+        expect(mockRemoveManualRecoveryEntryByItemId).toHaveBeenCalledWith(recoveryStore, 'item-3')
+      })
+
       it('does not clear recovery state if changeDocument throws', async () => {
         const localItem = { id: 'item-3', type: 'person' }
         getAutomergeItemMock.mockResolvedValue(localItem)

@@ -78,6 +78,8 @@ function untilClosed(api: SyncApi, closed: AbortSignal): SyncApi {
 class WorkerSession {
   /** Its calls reject with a `WorkerClosedError` if the session closes before the worker answers */
   readonly api: SyncApi
+  /** The online state the worker was last given as it started */
+  startedOnline = true
   private readonly closed = new AbortController()
   private readonly eventChannel = new MessageChannel()
 
@@ -113,7 +115,11 @@ export interface WorkerLifecycleCallbacks {
   createWorker: () => Worker
   telemetry?: SyncTelemetry
   onEvent: (event: ClientEvent) => void
-  onReady?: () => void
+  /**
+   * The worker is ready. `startedOnline` is the online state it was given as it started, which the
+   * device may have left since: nothing told the worker of a change until now.
+   */
+  onReady?: (details: { startedOnline: boolean }) => void
   /**
    * The worker is closing. `internalRestart` means a new one is starting in its place, for another
    * account, or that another tab displaced it: either way what the app shows stays.
@@ -362,14 +368,13 @@ export class WorkerLifecycleManager {
         this.callbacks.onStatusChange('connecting')
         await takeOverActiveTab(accountId)
         throwIfSuperseded(isCurrent)
-        const onlineState = getOnlineState()
         const vaultKey = await exportKeyringData()
         throwIfSuperseded(isCurrent)
 
         session = this.startSession()
         await untilWorkerFails(
           session.worker,
-          this.initSession(session, { accountId, vaultKey, onlineState, signal, isCurrent }),
+          this.initSession(session, { accountId, vaultKey, signal, isCurrent }),
         )
         this.dispatch({ type: 'runSucceeded', run: id })
         return
@@ -433,10 +438,9 @@ export class WorkerLifecycleManager {
   /** Opens the account's docs in a new session's worker and loads its items */
   private async initSession(
     session: WorkerSession,
-    { accountId, vaultKey, onlineState, signal, isCurrent }: {
+    { accountId, vaultKey, signal, isCurrent }: {
       accountId: string
       vaultKey: Parameters<SyncApi['initRepo']>[1]
-      onlineState: boolean
       signal: AbortSignal
       isCurrent: () => boolean
     },
@@ -456,7 +460,8 @@ export class WorkerLifecycleManager {
     }
     throwIfSuperseded(isCurrent)
 
-    await untilAborted(api.setOnlineState(onlineState), signal)
+    session.startedOnline = getOnlineState()
+    await untilAborted(api.setOnlineState(session.startedOnline), signal)
     throwIfSuperseded(isCurrent)
 
     await untilAborted(api.bootstrapItems(), signal)
@@ -467,7 +472,7 @@ export class WorkerLifecycleManager {
   private onRunReady(): void {
     const { session } = this
     if (!session) return
-    this.callbacks.onReady?.()
+    this.callbacks.onReady?.({ startedOnline: session.startedOnline })
     this.callbacks.onSyncWarning?.(null)
     this.watchHealth(session)
   }

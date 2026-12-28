@@ -338,6 +338,11 @@ export class ItemOperations {
     if (this.deps.docStore.codec.isCorrupt(localItem)) {
       throw new Error(`Cannot overwrite with corrupt local item ${itemId}. Force delete is available instead.`)
     }
+    // Deletes are terminal (rule 2), so what replaces the server's copy is the tombstone
+    if (localItem.deleted === true) {
+      await this.releaseRecoveredItem(itemId, 'remove')
+      return
+    }
 
     const localSnapshot = JSON.parse(JSON.stringify(localItem)) as Record<string, unknown>
 

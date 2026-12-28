@@ -136,6 +136,26 @@ describe('ItemReconciler', () => {
     expect(fetchSnapshots).toHaveBeenCalledExactlyOnceWith([ITEM], undefined)
   })
 
+  it('still makes a fetch asked for while the item was healing', async () => {
+    const healing = Promise.withResolvers<string[]>()
+    docStore.getMissingDeps.mockReturnValueOnce(healing.promise)
+    reconciler.reconcile(ITEM, { fetch: true })
+    const run = reconciler.runDue()
+    await vi.waitFor(() => expect(docStore.getMissingDeps).toHaveBeenCalled())
+
+    reconciler.reconcile(ITEM, { fetch: true })
+    healing.resolve([])
+    await run
+    expect(fetchSnapshots).toHaveBeenCalledTimes(1)
+
+    await reconciler.runDue()
+    expect(fetchSnapshots).toHaveBeenCalledTimes(2)
+    expect(onHealingChange).toHaveBeenLastCalledWith(false)
+
+    await reconciler.runDue()
+    expect(fetchSnapshots).toHaveBeenCalledTimes(2)
+  })
+
   it('stores the healed docs before deleting their rows', async () => {
     const other = 'item-2' as ItemId
     await reconciler.park(entry(1), 'missingDeps')
