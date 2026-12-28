@@ -1,6 +1,7 @@
 import * as Automerge from '@automerge/automerge/slim'
 import type { ItemId } from '@vault/shared'
 import { AbortError } from '../../utils/abort'
+import { concatenate } from '../../utils/concatenate'
 import { MemoryDocStorage } from '../__test__/MemoryDocStorage'
 import { createTestDocStore } from '../__test__/testUtils'
 import { LocalDocs } from '../LocalDocs'
@@ -383,16 +384,6 @@ describe('AutomergeDocStore', () => {
   })
 
   describe('log changes', () => {
-    function concatenate(changes: Uint8Array[]): Uint8Array {
-      const row = new Uint8Array(changes.reduce((total, change) => total + change.byteLength, 0))
-      let offset = 0
-      for (const change of changes) {
-        row.set(change, offset)
-        offset += change.byteLength
-      }
-      return row
-    }
-
     async function seed(id: ItemId, doc: Automerge.Doc<RepoDoc>) {
       await docStore.hydrateAutomergeDocumentBinary(id, Automerge.save(doc))
       return (await docStore.findHandle(id))!

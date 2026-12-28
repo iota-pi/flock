@@ -1,6 +1,6 @@
 import type { PollOutcome, SyncPoller } from './SyncPoller'
 import type { SyncLogPuller } from './SyncLogPuller'
-import type { ManifestMode, ManifestPhaseResult, ManifestSyncManager } from './ManifestSyncManager'
+import type { ManifestPhaseResult, ManifestSyncManager, ManifestSyncRequest } from './ManifestSyncManager'
 import type { SyncSessionState } from './SyncSessionState'
 import type { ClientEventHub } from './SyncEventHub'
 import {
@@ -241,18 +241,18 @@ export class SyncOrchestrator {
   }
 
   /**
-   * Runs a poll with a manifest sync at `mode` or stronger, after the poll in flight, and returns the
-   * result of the last sync it ran. That's null if none finished, because the poll failed or didn't
-   * run (offline, shut down). The sync then stays requested, for the next poll.
+   * Runs a poll with a manifest sync, after the poll in flight, and returns the result of the last
+   * sync it ran. That's null if none finished, because the poll failed or didn't run (offline, shut
+   * down). The sync then stays requested, for the next poll.
    */
-  async syncManifest(mode: ManifestMode): Promise<ManifestPhaseResult | null> {
+  async syncManifest(request: ManifestSyncRequest = {}): Promise<ManifestPhaseResult | null> {
     // Requested only now, since a poll in flight may use the request up with a sync that fails
     while (this.pollInFlight) {
       await this.pollInFlight
     }
     const { manifestSyncManager } = this.deps
     const previous = manifestSyncManager.lastResult
-    manifestSyncManager.request(mode)
+    manifestSyncManager.request(request)
     await this.pollNow()
     const result = manifestSyncManager.lastResult
     return result && result !== previous ? result : null

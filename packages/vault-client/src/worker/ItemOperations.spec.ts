@@ -211,10 +211,12 @@ describe('ItemOperations', () => {
 
     it('leaves the index alone when a full disk keeps a deleted doc from being stored', async () => {
       changeDocumentMock.mockResolvedValue(true)
-      flushToStorageMock.mockRejectedValue(new DOMException('Full', 'QuotaExceededError'))
+      flushToStorageMock.mockRejectedValueOnce(new DOMException('Full', 'QuotaExceededError'))
 
       await operations.mutateItem(itemId, { deleted: true })
 
+      expect(flushToStorageMock).toHaveBeenCalledExactlyOnceWith([itemId])
+      expect(markDocumentDirtyMock).toHaveBeenCalledWith(itemId)
       expect(removeItemIdsMock).not.toHaveBeenCalled()
       expect(emitMock).toHaveBeenCalledWith(expect.objectContaining({ type: 'mutationFailed' }))
     })

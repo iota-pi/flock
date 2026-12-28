@@ -751,9 +751,9 @@ describe('SyncOrchestrator', () => {
           return 'success'
         })
 
-        await expect(orchestrator.syncManifest('force')).resolves.toEqual(SERVED)
+        await expect(orchestrator.syncManifest({ force: true })).resolves.toEqual(SERVED)
 
-        expect(mockManifestSyncManager.request).toHaveBeenLastCalledWith('force')
+        expect(mockManifestSyncManager.request).toHaveBeenLastCalledWith({ force: true })
       })
 
       it('requests it only after the poll in flight, so that poll can\'t fail it', async () => {
@@ -763,7 +763,7 @@ describe('SyncOrchestrator', () => {
         await vi.advanceTimersByTimeAsync(0)
 
         mockManifestSyncManager.request.mockClear()
-        const synced = orchestrator.syncManifest('now')
+        const synced = orchestrator.syncManifest()
         await vi.advanceTimersByTimeAsync(0)
         expect(mockManifestSyncManager.request).not.toHaveBeenCalled()
 
@@ -780,15 +780,15 @@ describe('SyncOrchestrator', () => {
         await vi.advanceTimersByTimeAsync(0)
         mockPoller.executePoll.mockResolvedValue('failure')
 
-        const result = await orchestrator.syncManifest('force')
+        const result = await orchestrator.syncManifest({ force: true })
 
         expect(result).toBeNull()
-        expect(mockManifestSyncManager.request).toHaveBeenLastCalledWith('force')
+        expect(mockManifestSyncManager.request).toHaveBeenLastCalledWith({ force: true })
       })
 
       it('returns nothing without polling while offline', async () => {
         setOnline(orchestrator, false)
-        const result = await orchestrator.syncManifest('now')
+        const result = await orchestrator.syncManifest()
 
         expect(result).toBeNull()
         expect(mockPoller.executePoll).not.toHaveBeenCalled()
@@ -801,7 +801,7 @@ describe('SyncOrchestrator', () => {
           signal.addEventListener('abort', () => resolve('no-poll'))
         }))
 
-        const synced = orchestrator.syncManifest('now')
+        const synced = orchestrator.syncManifest()
         await vi.advanceTimersByTimeAsync(0)
         setOnline(orchestrator, false)
 

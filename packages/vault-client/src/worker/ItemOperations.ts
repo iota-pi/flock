@@ -121,15 +121,17 @@ export class ItemOperations {
    *
    * If the doc can't be stored, the edit and its mark stay in memory, so it's still pushed, and stored with
    * the next save. This throws then, except when storage is full, which the user is told about anyway
-   * (`StorageRecoveryService`), as for a mark.
+   * (`StorageRecoveryService`), as for a mark. Resolves with whether the doc was stored.
    */
-  private async storeEdit(id: ItemId): Promise<void> {
+  private async storeEdit(id: ItemId): Promise<boolean> {
     await this.deps.markDocumentDirty(id)
     try {
       await this.deps.docStore.flushToStorage([id])
+      return true
     } catch (error) {
       if (!isQuotaError(error)) throw error
       log.warn(`Failed to store an edit to ${id} while storage is full`, error)
+      return false
     }
   }
 
@@ -137,12 +139,11 @@ export class ItemOperations {
     try {
       const result = await this.applyDocumentChange(id, changes, { knownToExist: true })
       if (result === 'applied') {
-        await this.storeEdit(id)
+        const isStored = await this.storeEdit(id)
         if (changes.deleted === true) {
-          // Throws if a full disk kept the doc from being stored above. The index mustn't record the delete
-          // before the doc does: a crash would leave a tombstone over a live doc, whose snapshot every
-          // manifest sync would push to undo a deletion it doesn't hold.
-          await this.deps.docStore.flushToStorage([id])
+          // The index mustn't record the delete before the doc does: a crash would leave a tombstone over a
+          // live doc, whose snapshot every manifest sync would push to undo a deletion it doesn't hold.
+          if (!isStored) throw new Error(`Failed to store the deletion of ${id} while storage is full`)
           await this.deps.indexManager.removeItemIds([id])
         }
       } else if (result === 'refusedDeleted') {

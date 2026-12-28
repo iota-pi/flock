@@ -578,7 +578,7 @@ describe('SyncWorkerContext', () => {
 
       await context.bootstrapItems()
 
-      expect(context.services.orchestrator.syncManifest).toHaveBeenCalledWith('now')
+      expect(context.services.orchestrator.syncManifest).toHaveBeenCalledWith()
     })
 
     it('needs no second manifest sync when the poll loaded the items', async () => {
@@ -621,7 +621,7 @@ describe('SyncWorkerContext', () => {
     it('forces a manifest sync for a full resync', async () => {
       expect(await context.fullResync()).toBe(true)
 
-      expect(context.services.orchestrator.syncManifest).toHaveBeenCalledWith('force')
+      expect(context.services.orchestrator.syncManifest).toHaveBeenCalledWith({ force: true })
     })
   })
 
@@ -1234,7 +1234,7 @@ describe('SyncWorkerContext', () => {
 
       await ctx.bootstrapItems()
 
-      expect(ctx.services.orchestrator.syncManifest).toHaveBeenCalledWith('now')
+      expect(ctx.services.orchestrator.syncManifest).toHaveBeenCalledWith()
     })
 
     it('records no device level while synced keys are left in local metadata', async () => {

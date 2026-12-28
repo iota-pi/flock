@@ -21,7 +21,7 @@ function rootLocation(draft: Record<string, unknown>, mergedTextFields: readonly
 }
 
 /** An object written as an Automerge map, as opposed to a list or a scalar such as a date, bytes or a counter */
-function isPlainObject(value: unknown): value is Record<string, unknown> {
+export function isPlainObject(value: unknown): value is Record<string, unknown> {
   return (
     value != null &&
     typeof value === 'object' &&

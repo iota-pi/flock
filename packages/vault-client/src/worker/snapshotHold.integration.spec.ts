@@ -535,7 +535,7 @@ describe('holding a snapshot until the server\'s has merged', () => {
     await a.restart()
     await a.services.recoveryManager.quarantine(itemId, 'oversized', { code: 'oversized', sizeKb: 400 })
     const restoreFetches = failFetches(a, 'left out')
-    a.services.manifestSyncManager.request('force')
+    a.services.manifestSyncManager.request({ force: true })
     await a.poll()
     expect(a.services.itemSyncState.isHeld(itemId)).toBe(true)
 
@@ -544,7 +544,7 @@ describe('holding a snapshot until the server\'s has merged', () => {
     expect(await a.quarantined()).toEqual([itemId])
 
     restoreFetches()
-    a.services.manifestSyncManager.request('force')
+    a.services.manifestSyncManager.request({ force: true })
     await a.poll()
     const newId = await a.services.itemRecoveryService.recreateOversizedItem(itemId)
     expect(await a.liveIds()).toEqual([newId])
@@ -759,7 +759,7 @@ describe('holding a snapshot until the server\'s has merged', () => {
       restoreFetches()
       failFetches(a, 'left out')
 
-      a.services.manifestSyncManager.request('force')
+      a.services.manifestSyncManager.request({ force: true })
       await a.poll()
 
       expect(a.services.itemSyncState.isHeld(itemId)).toBe(false)

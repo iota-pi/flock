@@ -72,7 +72,7 @@ For each entry of a page, in seq order: check contiguity, skip an own echo, decr
 - **Own echoes** aren't applied and don't count as "another device" for clearing a `pullDecryption` quarantine, including when a page is read again. The cursor still waits for their docs: if the acknowledgement couldn't store the doc, the row brings the changes back after a crash.
 - **Decryption always comes first.** `loadIncremental` applies what it can of truncated or garbage bytes rather than throwing, so AES-GCM authentication is what rejects a damaged row.
 - **A doc that isn't loaded** never becomes an empty one: a row with missing dependencies parks, and the rest goes through `hydrateAutomergeDocumentBinary`, which merges into stored data and refuses to create a doc over it (rule 2).
-  - **A doc counts as loaded only once it has changes** (`LocalDocs.find`, `AutomergeDocStore.getReadyHandle`). An empty doc taken for one that's loading would have nothing to push, so its pending mark would clear, and an edit to it would start a second history. So reads, pushes and edits wait for the load. If it fails, they're refused, and the next one reads the doc again.
+  - **A doc counts as loaded only once it has changes** (`LocalDocs.find`, which `AutomergeDocStore` looks every doc up with). An empty doc taken for one that's loading would have nothing to push, so its pending mark would clear, and an edit to it would start a second history. So reads, pushes and edits wait for the load. If it fails, they're refused, and the next one reads the doc again.
 - **Applying never marks an item pending.** Server heads follow the doc only if the item isn't pending and the doc matched them before the row. Otherwise the doc has changes of its own, and moving the heads past them would mean they're never pushed.
 
 ### Gaps
@@ -268,11 +268,11 @@ A request runs polls until the device has caught up, lists the outdated items fr
 
 ## Manifest sync
 
-Only a poll runs a manifest sync. Anything else that wants one calls `ManifestSyncManager.request(mode)`, which raises a single `requested` mode, so one sync at the strongest mode serves every request.
+Only a poll runs a manifest sync. Anything else that wants one calls `ManifestSyncManager.request`, which keeps a single request, forced if any of them was, so one sync serves them all.
 
 It compares versions, and hands what the device lacks to the `ItemReconciler` to fetch. It then waits, because the rest of the sync relies on the merge: holding what didn't merge, finding stranded edits, making dirty items due, moving legacy settings, and recording a clean sync (which records the device's data version).
 
-- **Modes.** Every sync fetches the manifest. `now` (periodic, catch-up, gap recovery) then fetches what the device lacks. `force` (full resync) also fetches quarantined items and every newer copy.
+- **Forced syncs.** Every sync fetches the manifest, then what the device lacks. One requested with `force` (full resync) also fetches quarantined items and every newer copy.
 - **How long a request stays.** A sync takes it as it starts, and puts it back if it throws, so a request made during a sync waits for the next one. A sync fetches the manifest or fails the poll. A full resync whose poll fails stays requested, though its caller has been told it failed.
 - **Catch-up's isn't a request.** `SyncPoller` runs it whenever the puller isn't caught up, then tells the puller. Being behind is worked out from the pull state, so a sync that throws leaves the device behind, and the next poll tries again. It takes any request with it.
 - **Periodic.** Otherwise one is due `manifestSyncInterval` (1 h) after the last sync to finish this session, or else after the last clean one. So a sync with item failures is repeated hourly rather than at every poll, while the reconciler goes on fetching those items on its backoff. A sync that throws hasn't finished, so the next poll runs it again. Starting a session, reconnecting and coming back to the tab only poll, and the poll runs a manifest sync if one is due. The one start that asks for one is `bootstrapItems` on a device with no items, or in the migration app. The time comes from this device's clock, so one later than now was recorded while the clock was ahead and counts as never. Otherwise no periodic sync would run until real time caught up with it.

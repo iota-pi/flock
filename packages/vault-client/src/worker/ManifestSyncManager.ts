@@ -66,11 +66,10 @@ export interface ManifestSyncManagerDeps {
   onSyncedWithoutFailures?: () => void
 }
 
-/**
- * How much a manifest sync fetches. Both fetch the manifest, and `force` also fetches quarantined
- * items and every item the server has a newer copy of.
- */
-export type ManifestMode = 'now' | 'force'
+export interface ManifestSyncRequest {
+  /** Also fetches quarantined items and every item the server has a newer copy of */
+  force?: boolean
+}
 
 /** What a manifest sync that didn't throw came to: `success` if every item it found lacking merged */
 export type ManifestPhaseResult = { success: boolean }
@@ -90,8 +89,8 @@ function ignoreFutureTime(time: number, now: number): number {
 export class ManifestSyncManager {
   private readonly isAlive = () => !this.deps.session.isShutdown
 
-  /** The strongest mode requested since the last sync started */
-  private requested: ManifestMode | undefined
+  /** What has been requested since the last sync started, forced if any of it was */
+  private requested: ManifestSyncRequest | undefined
   private lastSyncResult: ManifestPhaseResult | undefined
   /**
    * When a sync last finished, clean or not, so one with item failures retries hourly. One that throws
@@ -102,9 +101,12 @@ export class ManifestSyncManager {
 
   constructor(private readonly deps: ManifestSyncManagerDeps) {}
 
-  /** Requests a sync at `mode` or stronger, which the next poll runs unless a sync starts before then */
-  request(mode: ManifestMode): void {
-    if (this.requested !== 'force') this.requested = mode
+  /**
+   * Requests a sync, which the next poll runs unless a sync starts before then. An unforced request
+   * doesn't weaken a forced one.
+   */
+  request({ force = false }: ManifestSyncRequest = {}): void {
+    this.requested = { force: force || this.requested?.force }
   }
 
   /** The result of the last sync that didn't throw, a new object each time, or undefined before one */
@@ -139,8 +141,8 @@ export class ManifestSyncManager {
   }
 
   /**
-   * Runs a sync at the requested mode, or at `now` if none is requested. It takes the request as it
-   * starts, so one made while it runs waits for the next sync, and puts it back if it throws.
+   * Runs a sync, forced if one was requested with `force`. It takes the request as
+   * it starts, so one made while it runs waits for the next sync, and puts it back if it throws.
    *
    * A manifest that can't be fetched throws, as does a snapshot request that fails as a whole, which
    * fails the poll (rule 4). An abort or a shutdown throws too, so the poll stops there. Items that fail
@@ -151,12 +153,12 @@ export class ManifestSyncManager {
     const { requested } = this
     this.requested = undefined
     try {
-      const result = await this.executeSync(requested ?? 'now', signal)
+      const result = await this.executeSync(requested?.force ?? false, signal)
       this.lastSyncResult = result
       this.lastSyncAt = Date.now()
       return result
     } catch (error) {
-      if (requested !== undefined) this.request(requested)
+      if (requested) this.request(requested)
       throw error
     }
   }
@@ -199,8 +201,7 @@ export class ManifestSyncManager {
     this.deps.snapshotSchedule.requestNow()
   }
 
-  private async executeSync(mode: ManifestMode, signal: AbortSignal): Promise<ManifestPhaseResult> {
-    const force = mode === 'force'
+  private async executeSync(force: boolean, signal: AbortSignal): Promise<ManifestPhaseResult> {
     const knownItemIds = await this.deps.indexManager.listItemIds()
 
     const manifest = await this.fetchRemoteManifest(signal)

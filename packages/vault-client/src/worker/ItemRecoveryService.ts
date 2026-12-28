@@ -73,7 +73,7 @@ export class ItemRecoveryService {
       // whatever has arrived by then rather than replace it (rule 2).
       reconciler.reconcile(itemId, { fetch: true })
       // Its manifest shows whether the server has a snapshot to wait for at all
-      manifestSyncManager.request('now')
+      manifestSyncManager.request()
     })
 
     if (!await this.pollToEndOfLog() || !await this.hasServerCopy(itemId)) {
@@ -161,7 +161,7 @@ export class ItemRecoveryService {
    */
   async recreateOversizedItem(itemId: ItemId): Promise<ItemId> {
     const { itemOperations, orchestrator, oversizedItems, snapshotSchedule } = this.deps
-    if (!await orchestrator.syncManifest('now')) {
+    if (!await orchestrator.syncManifest()) {
       throw new Error('This item can only be recreated while sync is working. Try again once sync has finished.')
     }
     const newItemId = await itemOperations.recreateOversizedItem(itemId)

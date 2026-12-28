@@ -1166,7 +1166,7 @@ describe('sync log', () => {
       const executePoll = vi.spyOn(poller, 'executePoll')
       vi.spyOn(indexManager, 'updateLastManifestSyncTime')
         .mockRejectedValueOnce(new DOMException('The transaction was aborted', 'AbortError'))
-      manifestSyncManager.request('now')
+      manifestSyncManager.request()
 
       expect(await orchestrator.pollNow()).toBe(false)
 
