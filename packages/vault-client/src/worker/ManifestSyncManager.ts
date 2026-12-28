@@ -7,8 +7,7 @@ import type { SyncSessionState } from './SyncSessionState'
 import { checkAlive, isAbortError } from '../utils/abort'
 import { SYNC_TIMEOUTS } from '../shared/syncConfig'
 import { calculateSyncDeltas, type QuarantinedItem, type SyncDeltas } from './calculateSyncDeltas'
-import type { ManifestHydrator } from './ManifestHydrator'
-import type { ManifestSyncOutcome } from './ItemReconciler'
+import type { ItemReconciler } from './ItemReconciler'
 import { findSnapshotsCoveredLocally } from './findSnapshotsCoveredLocally'
 import { findStrandedEdits } from './findStrandedEdits'
 import { areHeadsEqual } from './utils/automerge'
@@ -40,12 +39,10 @@ export interface ManifestSyncManagerDeps {
   keys: KeyProvider
   recoveryManager: RecoveryManager
   apiClient: SyncApiClient
-  /** Fetches the snapshots the manifest shows this device lacks, and merges them in */
-  hydrator: Pick<ManifestHydrator, 'fetchAndHydrateRemoteItems'>
+  /** Fetches and merges the snapshots the manifest shows this device lacks */
+  reconciler: Pick<ItemReconciler, 'fetchMissing'>
   /** Applies deletes the server has, returning the items it couldn't (`ItemOperations.applyServerDeletes`) */
   applyServerDeletes: (itemIds: ItemId[]) => Promise<ItemId[]>
-  /** Called once a sync has fetched the manifest and merged what it could */
-  onManifestSynced?: (outcome: ManifestSyncOutcome) => void
   /** The items' base versions, which are dirty, and their unconfirmed pulls for snapshot coverage's S2 */
   itemSyncState: Pick<
     ItemSyncState,
@@ -75,7 +72,7 @@ export interface ManifestSyncManagerDeps {
  */
 export type ManifestMode = 'now' | 'force'
 
-/** What a manifest sync that fetched the manifest came to: `success` if it merged every item */
+/** What a manifest sync that didn't throw came to: `success` if every item it found lacking merged */
 export type ManifestPhaseResult = { success: boolean }
 
 /**
@@ -96,10 +93,12 @@ export class ManifestSyncManager {
   /** The strongest mode requested since the last sync started */
   private requested: ManifestMode | undefined
   private lastSyncResult: ManifestPhaseResult | undefined
-  /** The persisted time of the last clean sync, once read */
-  private lastCleanAt: number | undefined
-  /** When a sync last fetched the manifest, clean or not, so one with item failures retries hourly */
-  private lastAttemptAt = 0
+  /**
+   * When a sync last finished, clean or not, so one with item failures retries hourly. One that throws
+   * doesn't count, so the next poll tries again. Before this session's first, it's the persisted time of
+   * the last clean one, once read.
+   */
+  private lastSyncAt: number | undefined
 
   constructor(private readonly deps: ManifestSyncManagerDeps) {}
 
@@ -115,7 +114,7 @@ export class ManifestSyncManager {
 
   /**
    * When `runDue` next has work, for scheduling polls: now while a sync is requested, otherwise
-   * `manifestSyncInterval` after the last clean sync, or after the last this session if that's later.
+   * `manifestSyncInterval` after the last sync to finish this session, or else the last clean one.
    * Undefined once the session is shutting down, and before the last clean sync's time has been read.
    */
   getDueAt(now = Date.now()): number | undefined {
@@ -125,15 +124,14 @@ export class ManifestSyncManager {
   }
 
   private getPeriodicDueAt(now: number): number | undefined {
-    if (this.lastCleanAt === undefined) return undefined
-    const lastSyncAt = Math.max(ignoreFutureTime(this.lastCleanAt, now), ignoreFutureTime(this.lastAttemptAt, now))
-    return lastSyncAt + MANIFEST_SYNC_INTERVAL_MS
+    if (this.lastSyncAt === undefined) return undefined
+    return ignoreFutureTime(this.lastSyncAt, now) + MANIFEST_SYNC_INTERVAL_MS
   }
 
   /** Runs a sync if one is requested or the periodic one is due, and returns null if not. Throws as `sync` does. */
   async runDue(signal: AbortSignal): Promise<ManifestPhaseResult | null> {
     checkAlive(signal, this.isAlive)
-    this.lastCleanAt ??= await this.deps.indexManager.getLastManifestSyncTime()
+    this.lastSyncAt ??= await this.deps.indexManager.getLastManifestSyncTime()
     const now = Date.now()
     const dueAt = this.getDueAt(now)
     if (dueAt !== undefined && now < dueAt) return null
@@ -144,9 +142,9 @@ export class ManifestSyncManager {
    * Runs a sync at the requested mode, or at `now` if none is requested. It takes the request as it
    * starts, so one made while it runs waits for the next sync, and puts it back if it throws.
    *
-   * A manifest that can't be fetched throws, which fails the poll (rule 4). An abort or a shutdown
-   * throws too, so the poll stops there. Items that fail to hydrate don't throw: they are left for the
-   * next sync.
+   * A manifest that can't be fetched throws, as does a snapshot request that fails as a whole, which
+   * fails the poll (rule 4). An abort or a shutdown throws too, so the poll stops there. Items that fail
+   * on their own don't throw: the reconciler goes on fetching them.
    */
   async sync(signal: AbortSignal): Promise<ManifestPhaseResult> {
     checkAlive(signal, this.isAlive)
@@ -155,6 +153,7 @@ export class ManifestSyncManager {
     try {
       const result = await this.executeSync(requested ?? 'now', signal)
       this.lastSyncResult = result
+      this.lastSyncAt = Date.now()
       return result
     } catch (error) {
       if (requested !== undefined) this.request(requested)
@@ -166,7 +165,6 @@ export class ManifestSyncManager {
   private async fetchRemoteManifest(signal: AbortSignal): Promise<ManifestEntry[]> {
     checkAlive(signal, this.isAlive)
     const manifestResponse = await this.deps.apiClient.fetchManifest({ account: this.deps.accountId }, { signal })
-    this.lastAttemptAt = Date.now()
     return manifestResponse.manifest
   }
 
@@ -201,18 +199,6 @@ export class ManifestSyncManager {
     this.deps.snapshotSchedule.requestNow()
   }
 
-  private async recordSyncCompletion(hasFailures: boolean): Promise<void> {
-    if (!hasFailures) {
-      const now = Date.now()
-      await this.deps.indexManager.updateLastManifestSyncTime(now)
-      this.lastCleanAt = now
-    } else {
-      log.warn(
-        'Some batches or items failed to sync; lastManifestSyncTime not updated to allow retry',
-      )
-    }
-  }
-
   private async executeSync(mode: ManifestMode, signal: AbortSignal): Promise<ManifestPhaseResult> {
     const force = mode === 'force'
     const knownItemIds = await this.deps.indexManager.listItemIds()
@@ -241,24 +227,13 @@ export class ManifestSyncManager {
     })
 
     // Step 2: Queue local updates
-    let hasFailures = !await this.pushLocalUpdates(deltas)
+    const hasAppliedDeletes = await this.pushLocalUpdates(deltas)
     checkAlive(signal, this.isAlive)
 
-    let unmerged: ItemId[] = []
-
-    // Step 3: Fetch and hydrate remote items
-    if (deltas.missingIds.length > 0) {
-      const hydrationResult = await this.deps.hydrator.fetchAndHydrateRemoteItems(
-        {
-          missingIds: deltas.missingIds,
-          knownSet: deltas.knownSet,
-          tombstoneSet: deltas.tombstoneSet,
-        },
-        signal,
-      )
-      unmerged = hydrationResult.unmerged
-      hasFailures ||= hydrationResult.hasFailures
-    }
+    // Step 3: Fetch what this device lacks. Everything below has to wait for it.
+    const serverItemIds = manifest.map(entry => entry.itemId)
+    const hasMergedAll = await this.deps.reconciler.fetchMissing(serverItemIds, deltas.missingIds, signal)
+    checkAlive(signal, this.isAlive)
 
     // Holds the uploads of the items whose snapshot this device still hasn't merged. It comes after the
     // merge, which settles most of them.
@@ -267,36 +242,34 @@ export class ManifestSyncManager {
     }
     checkAlive(signal, this.isAlive)
 
-    await this.markStrandedEdits(manifest, localState, unmerged, signal)
+    await this.markStrandedEdits(manifest, localState, signal)
     checkAlive(signal, this.isAlive)
 
     // Step 4: Leave the dirty items to the poll's snapshot phase
     this.makeDirtyItemsDue()
 
-    this.deps.onManifestSynced?.({ serverItemIds: manifest.map(entry => entry.itemId), unmerged })
-
     await this.migrateLegacySettings()
     checkAlive(signal, this.isAlive)
 
-    await this.recordSyncCompletion(hasFailures)
-
-    if (!hasFailures) {
+    const success = hasAppliedDeletes && hasMergedAll
+    if (success) {
+      await this.deps.indexManager.updateLastManifestSyncTime(Date.now())
       this.deps.onSyncedWithoutFailures?.()
+    } else {
+      log.warn('Some items failed to sync; lastManifestSyncTime not updated to allow retry')
     }
-
-    return { success: !hasFailures }
+    return { success }
   }
 
-  /** Runs after the merge, which moves server heads, and after held items are known */
+  /** Runs after the merge, which moves server heads, and once the items that didn't merge are held */
   private async markStrandedEdits(
     manifest: ManifestEntry[],
     { tombstoneItemIds, quarantinedMap }: Awaited<ReturnType<ManifestSyncManager['collectLocalSyncState']>>,
-    unmerged: ItemId[],
     signal: AbortSignal,
   ): Promise<void> {
     const stranded = await findStrandedEdits({
       manifest,
-      excluded: new Set([...tombstoneItemIds, ...quarantinedMap.keys(), ...unmerged]),
+      excluded: new Set([...tombstoneItemIds, ...quarantinedMap.keys()]),
       itemSyncState: this.deps.itemSyncState,
       keys: this.deps.keys,
       docStore: this.deps.docStore,

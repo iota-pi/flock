@@ -40,7 +40,7 @@ export function buildPollingLayer(context: LayerContext, deps: PollingLayerDeps)
   const { accountId, session, clientEventHub, apiClient, keys, domain, legacy, signals } = context
   const {
     docStore, indexManager, itemSyncState, recoveryManager, snapshotSchedule, itemOperations, accountSettings,
-    manifestHydrator, itemReconciler, puller, logExchange, changeOutbox, snapshotPusher,
+    itemReconciler, puller, logExchange, changeOutbox, snapshotPusher,
     foregroundTracker,
   } = deps
 
@@ -64,7 +64,7 @@ export function buildPollingLayer(context: LayerContext, deps: PollingLayerDeps)
     keys,
     recoveryManager,
     apiClient,
-    hydrator: manifestHydrator,
+    reconciler: itemReconciler,
     applyServerDeletes: itemIds => itemOperations.applyServerDeletes(itemIds),
     legacy: {
       // Without a legacy source there is nothing to move: the main app's device gate keeps out the
@@ -77,7 +77,6 @@ export function buildPollingLayer(context: LayerContext, deps: PollingLayerDeps)
       fireAndForget(dataVersionTracker.onSyncedWithoutFailures(), 'SyncWorkerContext:recordDeviceDataVersion')
     },
     onStrandedEditFound: itemId => signals.raise.unsentChanges(itemId),
-    onManifestSynced: outcome => itemReconciler.onManifestSynced(outcome),
     itemSyncState,
   })
 

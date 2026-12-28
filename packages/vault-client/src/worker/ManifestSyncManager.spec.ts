@@ -1,4 +1,5 @@
 import { MAX_FETCH_RESPONSE_CHARS } from '@vault/shared'
+import { ItemReconciler } from './ItemReconciler'
 import { ManifestHydrator } from './ManifestHydrator'
 import { ManifestSyncManager, type ManifestMode } from './ManifestSyncManager'
 import { SyncSessionState } from './SyncSessionState'
@@ -68,9 +69,14 @@ beforeEach(() => {
   })
 })
 
-/** A manager with its own hydrator, which takes the hydrator's deps from the same object */
+/** A manager whose snapshots a real reconciler and hydrator fetch, taking their deps from the same object */
 function createManager(deps: any): ManifestSyncManager {
-  return new ManifestSyncManager({ ...deps, hydrator: new ManifestHydrator(deps) })
+  const hydrator = new ManifestHydrator(deps)
+  const reconciler = new ItemReconciler({
+    ...deps,
+    fetchSnapshots: (itemIds, signal) => hydrator.fetchSnapshots(itemIds, signal),
+  })
+  return new ManifestSyncManager({ reconciler, ...deps })
 }
 
 /** A sync at `mode`, as a poll runs one that's requested */
@@ -297,13 +303,13 @@ describe('ManifestSyncManager', () => {
         manifest: [{ itemId: 'item-1', version: 1, modifiedAt: 0, isDeleted: false }],
       })
       mockFetchSnapshotsByIds.mockResolvedValue({ items: [] })
-      const onManifestSynced = vi.fn()
-      const manager = createManager({ ...depsObj, onManifestSynced } as any)
+      const reconciler = { fetchMissing: vi.fn().mockResolvedValue(false) }
+      const manager = createManager({ ...depsObj, reconciler })
 
       await sync(manager, 'now')
 
       expect(mockFetchManifest).toHaveBeenCalledTimes(1)
-      expect(onManifestSynced.mock.calls).toEqual([[{ serverItemIds: ['item-1'], unmerged: ['item-1'] }]])
+      expect(reconciler.fetchMissing.mock.calls).toEqual([[['item-1'], ['item-1'], expect.any(AbortSignal)]])
     })
 
     it('runs one sync for several requests', async () => {
@@ -356,6 +362,50 @@ describe('ManifestSyncManager', () => {
 
       await expect(sync(manifestSyncManager, 'now')).rejects.toMatchObject({ message: 'boom' })
       expect(mockUpdateLastManifestSyncTime).not.toHaveBeenCalled()
+    })
+
+    it('is still due after a periodic sync whose snapshot request fails as a whole', async () => {
+      vi.useFakeTimers({ toFake: ['Date'] })
+      mockGetLastManifestSyncTime.mockResolvedValue(Date.now() - 60 * MINUTE)
+      mockFetchManifest.mockResolvedValue({ manifest: [{ itemId: 'item-1', version: 1 }] })
+      mockFetchSnapshotsByIds.mockRejectedValueOnce(new TypeError('Failed to fetch'))
+      await expect(manifestSyncManager.runDue(signal())).rejects.toThrow('Failed to fetch')
+
+      expect(manifestSyncManager.getDueAt()).toBeLessThanOrEqual(Date.now())
+      mockFetchSnapshotsByIds.mockResolvedValue({ items: [{ item: 'item-1', metadata: { deleted: true } }] })
+      expect(await manifestSyncManager.runDue(signal())).toEqual({ success: true })
+    })
+
+    it('does nothing that relies on the server\'s snapshots until every fetch is done, nor if one throws', async () => {
+      const order: string[] = []
+      const note = (step: string) => async () => { order.push(step) }
+      const reconciler = { fetchMissing: vi.fn(async () => {
+        await Promise.resolve()
+        order.push('fetched')
+        return true
+      }) }
+      const manager = createManager({
+        ...depsObj,
+        reconciler,
+        legacy: { migrateSettings: note('settings') },
+        onSyncedWithoutFailures: note('clean'),
+      })
+      depsObj.itemSyncState.dirtyCount = 1
+      depsObj.itemSyncState.noteServerVersion.mockImplementation(note('held'))
+      depsObj.itemSyncState.listWithServerHeads.mockImplementation(() => {
+        order.push('stranded')
+        return []
+      })
+      depsObj.snapshotSchedule.requestNow.mockImplementation(note('uploads due'))
+      mockUpdateLastManifestSyncTime.mockImplementation(note('time'))
+      mockFetchManifest.mockResolvedValue({ manifest: [{ itemId: 'item-1', version: 1 }] })
+
+      reconciler.fetchMissing.mockRejectedValueOnce(new TypeError('Failed to fetch'))
+      await expect(sync(manager)).rejects.toThrow('Failed to fetch')
+      expect(order).toEqual([])
+
+      await sync(manager)
+      expect(order).toEqual(['fetched', 'held', 'stranded', 'uploads due', 'settings', 'time', 'clean'])
     })
 
     describe('requests', () => {
@@ -497,22 +547,6 @@ describe('ManifestSyncManager', () => {
       })
     })
 
-  })
-
-  describe('fetchSnapshots', () => {
-    it('hydrates the given items without the manifest', async () => {
-      mockListItemIds.mockResolvedValue(['item-1'])
-      mockFetchSnapshotsByIds.mockResolvedValue({
-        items: [{ item: 'item-1', version: 3, snapshot: { iv: 'iv-1', cipher: 'cipher-1', kver: '1' } }],
-      })
-      mockDecryptBytes.mockResolvedValue(new Uint8Array([1, 2, 3]))
-      mockHydrateAutomergeDocumentBinary.mockResolvedValue({ hasLocalChanges: false, incomingHeads: ['head'] })
-
-      await new ManifestHydrator(depsObj as any).fetchSnapshots(['item-1' as ItemId])
-
-      expect(mockHydrateAutomergeDocumentBinary).toHaveBeenCalledWith('item-1', new Uint8Array([1, 2, 3]), { knownToExist: true })
-      expect(depsObj.itemSyncState.recordMerged).toHaveBeenCalledWith([{ itemId: 'item-1', version: 3, heads: ['head'] }])
-    })
   })
 
   describe('gating & lifecycle', () => {
@@ -812,7 +846,7 @@ describe('ManifestSyncManager', () => {
 
       expect(mockUpdateLastManifestSyncTime).not.toHaveBeenCalled()
       expect(warnSpy).toHaveBeenCalledWith(
-        expect.stringContaining('Some batches or items failed to sync; lastManifestSyncTime not updated')
+        expect.stringContaining('Some items failed to sync; lastManifestSyncTime not updated')
       )
 
       consoleSpy.mockRestore()
@@ -847,7 +881,7 @@ describe('ManifestSyncManager', () => {
       expect(depsObj.itemSyncState.recordMerged).not.toHaveBeenCalled()
       expect(result).toMatchObject({ success: false })
       expect(warnSpy).toHaveBeenCalledWith(
-        expect.stringContaining('Some batches or items failed to sync; lastManifestSyncTime not updated')
+        expect.stringContaining('Some items failed to sync; lastManifestSyncTime not updated')
       )
 
       consoleSpy.mockRestore()

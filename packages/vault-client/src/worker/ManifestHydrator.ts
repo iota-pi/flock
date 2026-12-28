@@ -65,11 +65,12 @@ export type HydrateItemResult =
     itemId: ItemId
   }
 
-interface FetchAndHydrateParams {
-  missingIds: ItemId[]
-  knownSet: Set<ItemId>
-  tombstoneSet: Set<ItemId>
-}
+/**
+ * What came of fetching an item: its server copy `merged` (or is deleted) and is stored, it was
+ * `quarantined` for that copy, or it's still `unmerged`, such as one whose key hasn't come or that the
+ * server left out, and another fetch may merge it
+ */
+export type FetchOutcome = 'merged' | 'quarantined' | 'unmerged'
 
 export interface ManifestHydratorDeps {
   accountId: string
@@ -87,7 +88,8 @@ export interface ManifestHydratorDeps {
   applyServerDeletes: (itemIds: ItemId[]) => Promise<ItemId[]>
   /**
    * Records an item whose snapshot didn't decrypt, with the version that failed. Awaited once the rest
-   * of the batch is stored; a failure fails the fetch, so the poll fails and the item is fetched again.
+   * of the batch is stored; a failure fails the fetch in the end, so the poll fails and the item is
+   * fetched again.
    */
   onDecryptionFailure?: (itemId: ItemId, error: unknown, serverVersion?: number) => Promise<void>
   /**
@@ -116,17 +118,8 @@ export interface ManifestHydratorDeps {
   onRepeatedHydrationError?: (itemId: ItemId, error: unknown, serverVersion?: number) => Promise<void>
 }
 
-/**
- * Fetches in a row an item may fail to hydrate with an error before it's quarantined, whether manifest
- * syncs or `ItemReconciler` made them
- */
+/** Fetches in a row an item may fail to hydrate with an error before it's quarantined */
 export const REPEATED_ERROR_LIMIT = 3
-
-async function runInOrder(tasks: Array<() => Promise<void>>): Promise<void> {
-  for (const task of tasks) {
-    await task()
-  }
-}
 
 export class ManifestHydrator {
   /** Each item's hydration errors in a row this session. Any other outcome clears its count. */
@@ -139,95 +132,78 @@ export class ManifestHydrator {
   }
 
   /**
-   * Fetches items' snapshots and merges them into their docs, away from any manifest sync. Returns the
-   * items to fetch again: those not merged, apart from any whose snapshot it quarantined.
-   */
-  async fetchSnapshots(itemIds: ItemId[], signal?: AbortSignal): Promise<ItemId[]> {
-    if (!this.isAlive() || itemIds.length === 0) return []
-    const [knownItemIds, tombstoneItemIds] = await Promise.all([
-      this.deps.indexManager.listItemIds(),
-      this.deps.indexManager.listTombstoneIds(),
-    ])
-    const { unmerged } = await this.fetchAndHydrateRemoteItems({
-      missingIds: itemIds,
-      knownSet: new Set(knownItemIds),
-      tombstoneSet: new Set(tombstoneItemIds),
-    }, signal)
-    return unmerged
-  }
-
-  /**
-   * Fetches the items' snapshots and merges them in. Throws if a request fails as a whole (see
-   * `isRequestFailure`) or a quarantine can't be recorded or cleared; items that can't be fetched or
-   * hydrated only set `hasFailures`.
+   * Fetches items' snapshots and merges them into their docs. It stores each response before asking for
+   * the next, and yields what came of its items then, so a later request that fails loses nothing.
    *
-   * `unmerged` lists the items whose snapshot didn't reach their doc in storage, such as one whose key
-   * hasn't come or that the server left out. It leaves out those whose snapshot it quarantined, because
-   * it won't decrypt or for repeated errors.
+   * Throws if a request fails as a whole (see `isRequestFailure`) or a quarantine can't be cleared. A
+   * quarantine that can't be recorded throws too, but only once every item has been fetched, and leaves
+   * its item out of what's yielded.
    */
-  async fetchAndHydrateRemoteItems(
-    params: FetchAndHydrateParams,
-    signal?: AbortSignal,
-  ): Promise<{ unmerged: ItemId[]; hasFailures: boolean }> {
-    const queue = [...params.missingIds]
-    const fetchedItems: FetchedItem[] = []
-    let hasBatchFailures = false
-
+  async *fetchSnapshots(itemIds: ItemId[], signal?: AbortSignal): AsyncGenerator<Map<ItemId, FetchOutcome>, void> {
+    const queue = [...itemIds]
+    const reportErrors: unknown[] = []
     while (queue.length > 0) {
       checkAlive(signal, () => this.isAlive())
       const batch = queue.splice(0, SYNC_BATCH_SIZES.hydrationFetch)
-      try {
-        const response = await this.deps.apiClient.fetchSnapshotsByIds(
-          {
-            account: this.deps.accountId,
-            itemIds: batch,
-          },
-          { signal },
-        )
-        fetchedItems.push(...response.items)
-        // Items over the server's response limit go in the next request
-        const requested = new Set(batch)
-        const deferred = (response.deferred ?? []).filter(itemId => requested.has(itemId))
-        if (deferred.length >= batch.length) {
-          hasBatchFailures = true
-          log.error('The server deferred every item of a snapshot batch', { batch })
-        } else {
-          queue.unshift(...deferred)
-        }
-      } catch (error) {
-        if (signal?.aborted || isAbortError(error)) {
-          throw error
-        }
-        // An outage, a rejected session or an outdated build fails the run, so the poll backs off
-        // (rule 4). Anything else counts against this batch's items, and the run goes on.
-        if (isRequestFailure(error)) {
-          throw error
-        }
-        hasBatchFailures = true
-        log.error('Failed to fetch snapshot batch', {
-          batch,
-          error,
-        })
-      }
+      const { items, deferred } = await this.requestBatch(batch, signal)
+      checkAlive(signal, () => this.isAlive())
+      // Items over the server's response limit go in the next request
+      queue.unshift(...deferred)
+      const outcomes = new Map<ItemId, FetchOutcome>(difference(batch, deferred).map(itemId => [itemId, 'unmerged']))
+      reportErrors.push(...await this.mergeBatch(items, outcomes, signal))
+      yield outcomes
     }
+    if (reportErrors.length > 0) throw reportErrors[0]
+  }
 
-    checkAlive(signal, () => this.isAlive())
+  /**
+   * Requests a batch of snapshots, returning those the server sent and the items to ask for again. An
+   * outage, a rejected session or an outdated build throws, so the poll backs off (rule 4). Any other
+   * error counts against the batch's items.
+   */
+  private async requestBatch(
+    batch: ItemId[],
+    signal?: AbortSignal,
+  ): Promise<{ items: FetchedItem[]; deferred: ItemId[] }> {
+    try {
+      const response = await this.deps.apiClient.fetchSnapshotsByIds(
+        { account: this.deps.accountId, itemIds: batch },
+        { signal },
+      )
+      const requested = new Set(batch)
+      const deferred = (response.deferred ?? []).filter(itemId => requested.has(itemId))
+      if (deferred.length < batch.length) return { items: response.items, deferred }
+      log.error('The server deferred every item of a snapshot batch', { batch })
+      return { items: response.items, deferred: [] }
+    } catch (error) {
+      if (signal?.aborted || isAbortError(error) || isRequestFailure(error)) throw error
+      log.error('Failed to fetch snapshot batch', { batch, error })
+      return { items: [], deferred: [] }
+    }
+  }
 
+  /**
+   * Merges a response's items, sets their `outcomes` and records what they need. Returns the errors of
+   * the quarantines it couldn't record, whose items it takes out of `outcomes`.
+   */
+  private async mergeBatch(
+    items: FetchedItem[],
+    outcomes: Map<ItemId, FetchOutcome>,
+    signal?: AbortSignal,
+  ): Promise<unknown[]> {
+    const knownSet = new Set(await this.deps.indexManager.listItemIds())
+    const tombstoneSet = new Set(await this.deps.indexManager.listTombstoneIds())
     const succeeded: Array<Extract<HydrateItemResult, { status: 'success' }>> = []
-    const quarantined: ItemId[] = []
     // Run last, so a recovery store that can't be written doesn't keep the other items from being stored
-    const failureReports: Array<() => Promise<void>> = []
-    let hasHydrationFailures = false
+    const failureReports = new Map<ItemId, () => Promise<void>>()
     let hasMigrationRequired = false
 
     const recordError = (itemId: ItemId, error: unknown, serverVersion: number) => {
-      hasHydrationFailures = true
       log.error('Failed to hydrate fetched item envelope', { itemId, error })
       const errors = (this.consecutiveErrors.get(itemId) ?? 0) + 1
       this.consecutiveErrors.set(itemId, errors)
       if (errors < REPEATED_ERROR_LIMIT) return
-      quarantined.push(itemId)
-      failureReports.push(async () => {
+      failureReports.set(itemId, async () => {
         await this.deps.onRepeatedHydrationError?.(itemId, error, serverVersion)
         // Only once it's recorded, so a report that failed is made again at the next failure
         this.consecutiveErrors.delete(itemId)
@@ -235,16 +211,12 @@ export class ManifestHydrator {
     }
 
     const results = await mapWithConcurrency(
-      fetchedItems,
+      items,
       SYNC_BATCH_SIZES.hydrationConcurrency,
       // hydrateRemoteItem catches its own errors, so only an abort from checkAlive rejects here
       item => {
         checkAlive(signal, () => this.isAlive())
-        return this.hydrateRemoteItem(
-          item,
-          params.knownSet,
-          params.tombstoneSet,
-        )
+        return this.hydrateRemoteItem(item, knownSet, tombstoneSet)
       },
     )
 
@@ -256,12 +228,10 @@ export class ManifestHydrator {
           succeeded.push(result)
           break
         case 'decryption_failure':
-          hasHydrationFailures = true
-          quarantined.push(result.itemId)
           log.warn(
             `Item ${result.itemId} could not be decrypted; quarantining to manual recovery`,
           )
-          failureReports.push(async () => {
+          failureReports.set(result.itemId, async () => {
             await this.deps.onDecryptionFailure?.(result.itemId, result.error, result.serverVersion)
           })
           break
@@ -269,13 +239,10 @@ export class ManifestHydrator {
           recordError(result.itemId, result.error, result.serverVersion)
           break
         case 'key_unavailable':
-          // Not quarantined, and this sync doesn't count as complete, so the next one fetches it again
-          hasHydrationFailures = true
+          // Not quarantined, so it's fetched again
           log.warn(`Item ${result.itemId} waits for its key; will fetch it again later`)
           break
         case 'migration_required':
-          // Not synced, so this sync must not count as complete (see DataVersionTracker)
-          hasHydrationFailures = true
           hasMigrationRequired = true
           break
       }
@@ -319,9 +286,8 @@ export class ManifestHydrator {
     try {
       await this.deps.docStore.flushToStorage(changedIds)
     } catch (error) {
-      log.error('Failed to store hydrated docs; will fetch them again at the next sync', { error })
-      await runInOrder(failureReports)
-      return { unmerged: difference(params.missingIds, quarantined), hasFailures: true }
+      log.error('Failed to store hydrated docs; will fetch them again', { error })
+      return this.reportFailures(failureReports, outcomes)
     }
 
     if (hydratedIds.length > 0) {
@@ -331,7 +297,7 @@ export class ManifestHydrator {
       await this.deps.indexManager.removeItemIds(tombstonedIds)
     }
 
-    // Before recording the base versions, which would stop manifest sync fetching the items again if this fails
+    // Before recording the base versions, which would stop the items being fetched again if this fails
     if (settled.length > 0) {
       await this.deps.onItemsSettled?.(settled)
     }
@@ -342,12 +308,25 @@ export class ManifestHydrator {
       )
     }
 
-    await runInOrder(failureReports)
+    for (const itemId of settled) outcomes.set(itemId, 'merged')
+    return this.reportFailures(failureReports, outcomes)
+  }
 
-    return {
-      unmerged: difference(params.missingIds, settled, quarantined),
-      hasFailures: hasBatchFailures || hasHydrationFailures,
+  private async reportFailures(
+    reports: Map<ItemId, () => Promise<void>>,
+    outcomes: Map<ItemId, FetchOutcome>,
+  ): Promise<unknown[]> {
+    const errors: unknown[] = []
+    for (const [itemId, report] of reports) {
+      try {
+        await report()
+        outcomes.set(itemId, 'quarantined')
+      } catch (error) {
+        outcomes.delete(itemId)
+        errors.push(error)
+      }
     }
+    return errors
   }
 
   async hydrateRemoteItem(

@@ -20,7 +20,7 @@ export interface SyncPollerDeps {
   /** Pushes pending changes, returning whether a push read the log */
   outbox: Pick<ChangeOutbox, 'pushPending'>
   reconciler: Pick<ItemReconciler, 'runDue'>
-  /** Runs catch-up's manifest sync, and those requested or due. Both throw if the manifest can't be fetched. */
+  /** Runs catch-up's manifest sync, and those requested or due. Both throw if a request fails. */
   manifestSync: Pick<ManifestSyncManager, 'sync' | 'runDue'>
   /** Uploads the snapshots that are due, throwing if a request fails */
   snapshots: Pick<SnapshotPusher, 'pushDue'>

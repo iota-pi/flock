@@ -1133,7 +1133,7 @@ describe('sync log', () => {
       const later = server.clock() + FRESH_LOG_GAP_MS
       server.clock = () => later
       const heal = vi.spyOn(b.services.itemReconciler, 'runDue')
-      vi.spyOn(b.services.manifestHydrator, 'fetchSnapshots').mockRejectedValueOnce(new Error('IndexedDB read failed'))
+      vi.spyOn(b.services.docStore, 'getMissingDeps').mockRejectedValueOnce(new Error('IndexedDB read failed'))
 
       expect(await b.poll()).toBe('failure')
       expect(heal).toHaveBeenCalled()

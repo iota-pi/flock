@@ -11,8 +11,8 @@ User edit → Automerge doc change → pending mark → two outbound paths:
 
 Server → two inbound paths:
   1. Incremental: SyncLogPuller → loadIncremental into the doc
-  2. Full state:  ManifestSyncManager → calculateSyncDeltas → fetch snapshots → hydrate docs
-     Targeted:    ItemReconciler → fetch one item's snapshot → hydrate, bypassing the deltas
+  2. Snapshot:    ItemReconciler → fetch snapshots → hydrate docs (ManifestHydrator), for the items
+                  ManifestSyncManager finds missing (calculateSyncDeltas) and those needed on their own
 ```
 
 The local Automerge doc in IndexedDB is always the complete, authoritative state. The log, snapshots and server rows only deliver it. The server can't decrypt anything, so it never merges or reconciles.
@@ -21,10 +21,10 @@ The local Automerge doc in IndexedDB is always the complete, authoritative state
 
 All of it runs in one loop. `SyncOrchestrator` runs one poll at a time, waiting for an aborted one to settle too, and `SyncPoller.executePoll` is a fixed pipeline, so every phase shares one online state, abort signal, auth pause and backoff, and no two uploads overlap:
 
-1. **Catch-up's manifest sync,** if the device may be behind the log's TTL (see "Gaps").
+1. **Catch-up's manifest sync,** if the device may be behind the log's TTL (see "Gaps"). A manifest sync includes its fetches, so nothing after it runs until they're done.
 2. **Push pending changes and read the log.**
 3. **Manifest sync,** if one is requested or the periodic one is due. Catch-up's comes first if the response's clock showed that the device is behind after all.
-4. **Heal:** `ItemReconciler.runDue`. It comes after the manifest syncs, so a manifest sync makes the waiting items due without asking for another poll.
+4. **Heal:** `ItemReconciler.runDue`, which fetches the snapshots due on their own and applies parked rows. It comes after the manifest syncs, so a manifest sync makes the waiting items due without asking for another poll.
 5. **Upload due snapshots.** It's the only place they're uploaded, and it comes last, so a device merges the server's newer snapshots before it replaces any.
 
 ## Sync log
@@ -95,16 +95,23 @@ Where reading stopped, and whether the device is catching up, is one state value
 
 ### Parked entries and the `ItemReconciler`
 
-An entry that can't be applied yet (a failed decryption, a missing key, missing dependencies or a doc that won't load) is parked as ciphertext, and the puller moves on. The `ItemReconciler` owns those items, and is the one targeted path for bringing a single item up to date away from manifest sync. Anything that needs one item's snapshot calls `reconcile(itemId, { fetch })`.
+An entry that can't be applied yet (a failed decryption, a missing key, missing dependencies or a doc that won't load) is parked as ciphertext, and the puller moves on. The `ItemReconciler` owns those items.
+
+**It's also the only thing that fetches snapshots.** A manifest sync hands it the items the device lacks (`fetchMissing`), and anything else that needs one item's snapshot calls `reconcile(itemId, { fetch })`.
+
+- **Each response is merged and stored before the next is requested** (`ManifestHydrator.fetchSnapshots`), so a request that fails loses none of the earlier ones. A new device has to fetch the whole account, and on a poor connection it may never get through every request in one go. Quarantines are recorded with their batch too.
+- **A manifest sync's fetches are complete when `fetchMissing` resolves.** It says whether every item merged. If a request failed as a whole it throws, and so does the sync. Nothing else keeps track: what's still missing is worked out from the base versions at the next sync.
+- **It tracks only items whose fetch failed,** so a large download uses no memory for its items here and never shows as healing.
+- **A sync fetches everything it finds missing, whatever an item's backoff,** and counts towards that backoff. It doesn't stand in for a fetch that was asked for, though, which still runs in the heal phase. Catch-up syncs before it reads the log. So only a merge after an item's rows have been read shows that the server's snapshot lacks some of them, and that this device should upload one.
 
 - **Retries.** It fetches the item's snapshot at once, then re-applies the parked rows in seq order until nothing is missing. Later rows for the item, manifest syncs and keyring updates re-apply them, but only the first attempt, a keyring update and the backoff (`GAP_HEAL_DELAYS`) fetch the snapshot again: authors upload one only every 15 min to 1 h.
-- **A fetch that fails for one item** (the response lacks it, the server refuses it, its key hasn't come, or merging it throws) doesn't fail the poll, so the item stays with the reconciler and is fetched again on the same backoff, which settles at hourly and never brings a poll forward. That ends when:
+- **A fetch that fails for one item** (the response lacks it, the server refuses it, its key hasn't come, or merging it throws) doesn't fail the poll. The item stays with the reconciler, whoever asked for the fetch, and is fetched again on the same backoff, which settles at hourly and never brings a poll forward. That ends when:
   - its snapshot merges, or the item turns out to be deleted;
   - the snapshot is quarantined, because it won't decrypt or failed to merge `REPEATED_ERROR_LIMIT` times in a row. A keyring update, a newer version or the user's Retry fetches it again;
   - a manifest shows that the server doesn't have it. `restoreMissing` and "Replace from server" run a manifest sync before the fetch, so theirs isn't repeated at all;
-  - a manifest sync merges it or skips it as quarantined. One that couldn't merge it either leaves the backoff as it was.
+  - a manifest sync finds nothing newer to fetch for it, or skips it as quarantined.
 - **A row that waited for its key** may turn out to lack earlier changes, or not apply, once it decrypts. The next poll then fetches the item's snapshot, before the user is told anything. The item may have been deleted meanwhile, and a manifest sync only records the version of a deleted item this device doesn't have.
-- **After a day** (`missingChangesQuarantine`) of missing dependencies or failing to apply, the item is quarantined as `missingChanges`. It stays usable and keeps retrying, and a heal clears the quarantine.
+- **After a day** (`missingChangesQuarantine`) of missing dependencies or failing to apply, the item is quarantined as `missingChanges`. It stays usable and keeps retrying, and a heal clears the quarantine. The day counts from when it started waiting for changes, not from an earlier fetch that failed.
 - **A row that won't decrypt** quarantines its item as `pullDecryption` after `MAX_PULL_RETRIES` (5), and is dropped once the quarantine is recorded. **A row waiting for a key** is never quarantined.
 - **A keyring update** also re-fetches every item quarantined for its server copy (`isServerCopyQuarantine`).
 - **Replace from server** (`replaceFromServer`) rewinds the log, removes the local copy, makes the item's fetch due and polls. See "Replacing an item" below.
@@ -146,7 +153,7 @@ If any I/O throws and the poll still reports `'success'`, backoff resets while `
 
 **A refresh that gets no answer is an outage, not an auth failure.** Nothing restarts paused polling, so a device that paused because it couldn't reach the server would stop contacting it for good. So `handleSessionExpired` reports `unreachable` for a network or server error, and the poll returns `'failure'` and keeps retrying. The same goes for a refresh the main thread never answers, which is every refresh during startup.
 
-**When a manifest sync fails the poll.** A manifest that can't be fetched, or a request that fails as a whole (an outage, a 5xx, a rejected session, an outdated build: `isRequestFailure`), throws. Items that fail on their own (a snapshot that won't decrypt or hydrate, a missing key) only leave the sync incomplete, so one broken item can't block sync.
+**When a manifest sync fails the poll.** A manifest that can't be fetched, or a snapshot request that fails as a whole (an outage, a 5xx, a rejected session, an outdated build: `isRequestFailure`), throws. The sync is then still due, so it's tried again with the poll's backoff, and fetches only what hasn't merged yet. Items that fail on their own (a snapshot that won't decrypt or hydrate, a missing key) only leave the sync incomplete, so one broken item can't block sync.
 
 **A response the server didn't write counts by its HTTP status.** A gateway or proxy in front of the server can answer with its own JSON, which tRPC can't read as an error. `classifySyncError` then takes the status from the response (`meta.response`), so a gateway's 503 is an outage like any other. A body that isn't JSON, such as an HTML page, counts the same way (`withReadableErrors`), but a successful response with one has no status to go by, and isn't an outage. Nothing tells a gateway's 429 from a quota's, so it defers outbound writes too.
 
@@ -263,10 +270,12 @@ A request runs polls until the device has caught up, lists the outdated items fr
 
 Only a poll runs a manifest sync. Anything else that wants one calls `ManifestSyncManager.request(mode)`, which raises a single `requested` mode, so one sync at the strongest mode serves every request.
 
+It compares versions, and hands what the device lacks to the `ItemReconciler` to fetch. It then waits, because the rest of the sync relies on the merge: holding what didn't merge, finding stranded edits, making dirty items due, moving legacy settings, and recording a clean sync (which records the device's data version).
+
 - **Modes.** Every sync fetches the manifest. `now` (periodic, catch-up, gap recovery) then fetches what the device lacks. `force` (full resync) also fetches quarantined items and every newer copy.
 - **How long a request stays.** A sync takes it as it starts, and puts it back if it throws, so a request made during a sync waits for the next one. A sync fetches the manifest or fails the poll. A full resync whose poll fails stays requested, though its caller has been told it failed.
 - **Catch-up's isn't a request.** `SyncPoller` runs it whenever the puller isn't caught up, then tells the puller. Being behind is worked out from the pull state, so a sync that throws leaves the device behind, and the next poll tries again. It takes any request with it.
-- **Periodic.** Otherwise one is due `manifestSyncInterval` (1 h) after the last clean sync, or after the last this session that fetched the manifest if that's later, so a sync with item failures retries hourly rather than at every poll. Starting a session, reconnecting and coming back to the tab only poll, and the poll runs a manifest sync if one is due. The one start that asks for one is `bootstrapItems` on a device with no items, or in the migration app. Both times come from this device's clock, so one later than now was recorded while the clock was ahead and counts as never. Otherwise no periodic sync would run until real time caught up with it.
+- **Periodic.** Otherwise one is due `manifestSyncInterval` (1 h) after the last sync to finish this session, or else after the last clean one. So a sync with item failures is repeated hourly rather than at every poll, while the reconciler goes on fetching those items on its backoff. A sync that throws hasn't finished, so the next poll runs it again. Starting a session, reconnecting and coming back to the tab only poll, and the poll runs a manifest sync if one is due. The one start that asks for one is `bootstrapItems` on a device with no items, or in the migration app. The time comes from this device's clock, so one later than now was recorded while the clock was ahead and counts as never. Otherwise no periodic sync would run until real time caught up with it.
 
 ### Monotonic versions (no clock-based reconciliation)
 
