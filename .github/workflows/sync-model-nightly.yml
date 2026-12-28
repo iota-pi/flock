@@ -65,8 +65,6 @@ jobs:
         env:
           SYNC_MODEL_SEED: ${{ steps.seed.outputs.seed }}
           SYNC_MODEL_RUNS: ${{ steps.seed.outputs.runs }}
-          # More time to shrink a failure to something readable
-          SYNC_MODEL_SHRINK_MS: '600000'
 
       - name: Summary
         if: always()
