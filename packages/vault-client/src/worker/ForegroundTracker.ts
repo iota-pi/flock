@@ -4,7 +4,7 @@ export interface ForegroundTrackerDeps {
   /** Whether the tab is visible when the session starts */
   isVisible: boolean
   /** Activity was recorded: input in the tab, or changes from another device */
-  onActivity?: () => void
+  onActivity: () => void
 }
 
 /**
@@ -38,6 +38,6 @@ export class ForegroundTracker {
   /** Records activity: the user's input, or changes pulled from another device */
   noteActivity(): void {
     this.lastActivityAt = Date.now()
-    this.deps.onActivity?.()
+    this.deps.onActivity()
   }
 }

@@ -31,7 +31,7 @@ export async function readChunk(adapter: VaultIndexedDBStorageAdapter, key: stri
 
 /** Storage as the engine sets it up */
 export function openEngineDocs(adapter: VaultIndexedDBStorageAdapter): DocStorage {
-  const docs = new LocalDocs(adapter)
+  const docs = new LocalDocs(adapter, { onChange: () => {} })
   return {
     find: id => docs.find(id),
     import: (binary, id) => docs.import(id, Automerge.load<RepoDoc>(binary)),

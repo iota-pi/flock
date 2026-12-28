@@ -95,9 +95,9 @@ export interface ItemReconcilerDeps {
   fetchSnapshots: (itemIds: ItemId[], signal?: AbortSignal) => AsyncIterable<ReadonlyMap<ItemId, FetchOutcome>>
   /** Asks for a poll, which runs whatever is due */
   onWorkDue: () => void
-  onKeyVersionMissing?: (kver: string) => void
+  onKeyVersionMissing: (kver: string) => void
   /** Called when whether anything waits to be healed changes */
-  onHealingChange?: (isHealing: boolean) => void
+  onHealingChange: (isHealing: boolean) => void
 }
 
 export interface ReconcileOptions {
@@ -147,7 +147,7 @@ export class ItemReconciler {
   }
 
   private reportHealing(): void {
-    this.deps.onHealingChange?.(this.items.size > 0)
+    this.deps.onHealingChange(this.items.size > 0)
   }
 
   /** Keeps an entry that couldn't be applied, across reloads, and schedules its item */
@@ -448,7 +448,7 @@ export class ItemReconciler {
     } catch (error) {
       const classified = classifySyncError(error)
       if (classified.isMissingKey || classified.isTransientVault) {
-        if (classified.isMissingKey && classified.kver) this.deps.onKeyVersionMissing?.(classified.kver)
+        if (classified.isMissingKey && classified.kver) this.deps.onKeyVersionMissing(classified.kver)
         return 'parked'
       }
       return await this.recordDecryptionFailure(entry, error)

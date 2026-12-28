@@ -27,15 +27,15 @@ export interface SyncOrchestratorDeps {
   puller: Pick<SyncLogPuller, 'hasImmediatePendingPulls'>
   manifestSyncManager: Pick<ManifestSyncManager, 'request' | 'getDueAt' | 'lastResult'>
   /** Receives each poll's outcome */
-  onPollResult?: (outcome: PollOutcome) => void
+  onPollResult: (outcome: PollOutcome) => void
   /**
    * How often to poll while nothing is failing: `active` (10–15s) while the user is using the tab or
    * changes just came from another device, `idle` (30s) while the tab is visible, and `hidden`
-   * (5–10 min) while it isn't. Defaults to `idle`.
+   * (5–10 min) while it isn't.
    */
-  getCadence?: () => PollCadence
+  getCadence: () => PollCadence
   /** When the next snapshot upload is due, which brings a poll forward if it's sooner */
-  getSnapshotDueAt?: () => number | undefined
+  getSnapshotDueAt: () => number | undefined
 }
 
 /**
@@ -81,8 +81,8 @@ export class SyncOrchestrator {
     const { state, effects } = transitionPoll(previous, event, {
       now: Date.now(),
       isOperational: this.isOperational,
-      cadence: this.deps.getCadence?.() ?? 'idle',
-      snapshotDueAt: this.deps.getSnapshotDueAt?.(),
+      cadence: this.deps.getCadence(),
+      snapshotDueAt: this.deps.getSnapshotDueAt(),
       manifestDueAt: this.deps.manifestSyncManager.getDueAt(),
       random: Math.random,
     })
@@ -121,7 +121,7 @@ export class SyncOrchestrator {
           })
           break
         case 'reportResult':
-          this.deps.onPollResult?.(effect.outcome)
+          this.deps.onPollResult(effect.outcome)
           break
       }
     } catch (error) {

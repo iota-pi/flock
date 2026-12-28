@@ -73,7 +73,7 @@ export interface AutomergeDocStoreOptions {
   storageAdapter: DocStorageChecker
   codec: DocCodec
   /** Called when an indexed item turns out to have no local data, which only the server can restore */
-  onLocalDataMissing?: (itemId: ItemId) => void
+  onLocalDataMissing: (itemId: ItemId) => void
 }
 
 export class AutomergeDocStore implements ItemLockCoordinator {
@@ -152,7 +152,7 @@ export class AutomergeDocStore implements ItemLockCoordinator {
     if (!options.knownToExist) return
     try {
       if (!await this.hasDataInStorage(itemId)) {
-        this.deps.onLocalDataMissing?.(itemId)
+        this.deps.onLocalDataMissing(itemId)
       }
     } catch (error) {
       log.warn(`Failed to check storage for ${itemId}:`, error)
@@ -253,7 +253,7 @@ export class AutomergeDocStore implements ItemLockCoordinator {
   async applyIncomingChanges(
     itemId: ItemId,
     bytes: Uint8Array,
-    onApplied?: (heads: AppliedHeads) => void,
+    onApplied: (heads: AppliedHeads) => void,
   ): Promise<ApplyIncomingResult> {
     return this.withItemLock(itemId, async () => {
       const handle = await this.findHandleInternal(itemId)
@@ -268,7 +268,7 @@ export class AutomergeDocStore implements ItemLockCoordinator {
       }
       // Looks again, and throws if the doc is there but can't be read (sync rule 2)
       const hydrated = await this.hydrateWithLock(itemId, incoming, {})
-      onApplied?.({ headsBefore: hydrated.hasLocalChanges ? null : [], headsAfter: hydrated.incomingHeads })
+      onApplied({ headsBefore: hydrated.hasLocalChanges ? null : [], headsAfter: hydrated.incomingHeads })
       return { status: 'applied', addedChanges: true }
     })
   }
@@ -276,7 +276,7 @@ export class AutomergeDocStore implements ItemLockCoordinator {
   private applyToLoadedDoc(
     handle: LocalDocHandle,
     bytes: Uint8Array,
-    onApplied?: (heads: AppliedHeads) => void,
+    onApplied: (heads: AppliedHeads) => void,
   ): ApplyIncomingResult {
     let headsBefore: string[] = []
     handle.update(doc => {
@@ -285,7 +285,7 @@ export class AutomergeDocStore implements ItemLockCoordinator {
     })
     const doc = handle.doc()
     const headsAfter = Automerge.getHeads(doc)
-    onApplied?.({ headsBefore, headsAfter })
+    onApplied({ headsBefore, headsAfter })
     return Automerge.getMissingDeps(doc, []).length > 0
       ? { status: 'missingDeps' }
       : { status: 'applied', addedChanges: !areHeadsEqual(headsBefore, headsAfter) }

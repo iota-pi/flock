@@ -750,7 +750,7 @@ describe('SnapshotPusher', () => {
       session = new SyncSessionState()
       oversizedItems = new OversizedItems({ recoveryManager: mockRecoveryManager, eventHub: mockEventHub })
       state = new ItemSyncState({ db: records.db, session })
-      tracker = new SnapshotSchedule({ state, session })
+      tracker = new SnapshotSchedule({ state, session, onDueChanged: vi.fn() })
       pusher = new SnapshotPusher({
         accountId: 'test-account',
         session,

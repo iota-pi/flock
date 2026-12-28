@@ -8,10 +8,20 @@ import { SYNC_TIMEOUTS } from '../shared/syncConfig'
 
 const sessions = new WeakMap<SyncOrchestrator, SyncSessionState>()
 
-/** An orchestrator with its own session state, as each context has */
-function createOrchestrator(deps: Omit<SyncOrchestratorDeps, 'session'>): SyncOrchestrator {
+type OptionalCallbacks = 'onPollResult' | 'getCadence' | 'getSnapshotDueAt'
+
+/** An orchestrator with its own session state, as each context has, in a visible tab with no snapshot due by default */
+function createOrchestrator(
+  deps: Omit<SyncOrchestratorDeps, 'session' | OptionalCallbacks> & Partial<Pick<SyncOrchestratorDeps, OptionalCallbacks>>,
+): SyncOrchestrator {
   const session = new SyncSessionState()
-  const created = new SyncOrchestrator({ ...deps, session })
+  const created = new SyncOrchestrator({
+    onPollResult: vi.fn(),
+    getCadence: () => 'idle',
+    getSnapshotDueAt: () => undefined,
+    ...deps,
+    session,
+  })
   sessions.set(created, session)
   return created
 }

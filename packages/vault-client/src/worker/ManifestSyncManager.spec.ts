@@ -70,7 +70,18 @@ beforeEach(() => {
 })
 
 /** A manager whose snapshots a real reconciler and hydrator fetch, taking their deps from the same object */
-function createManager(deps: any): ManifestSyncManager {
+function createManager(given: any): ManifestSyncManager {
+  const deps = {
+    onDecryptionFailure: vi.fn(),
+    onItemsSettled: vi.fn(),
+    onLocalChangesFound: vi.fn(),
+    onKeyVersionMissing: vi.fn(),
+    onMigrationRequired: vi.fn(),
+    onRepeatedHydrationError: vi.fn(),
+    onHealingChange: vi.fn(),
+    onSyncedWithoutFailures: vi.fn(),
+    ...given,
+  }
   const hydrator = new ManifestHydrator(deps)
   const reconciler = new ItemReconciler({
     ...deps,
@@ -1062,7 +1073,7 @@ describe('ManifestSyncManager', () => {
     // Otherwise every manifest sync of an account at its quota sends one more batch to be refused
     it('leaves a quota deferral in place, so nothing is due until it ends', async () => {
       depsObj.itemSyncState.dirtyCount = 1
-      const schedule = new SnapshotSchedule({ state: depsObj.itemSyncState, session: depsObj.session })
+      const schedule = new SnapshotSchedule({ state: depsObj.itemSyncState, session: depsObj.session, onDueChanged: vi.fn() })
       depsObj.session.outboundQuota.defer()
       mockFetchManifest.mockResolvedValue({ manifest: [] })
 

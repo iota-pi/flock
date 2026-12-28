@@ -99,8 +99,8 @@ export function removeFromIndex(doc: NormalizedIndexDocument, ids: ItemId[]): No
 export interface AutomergeIndexManagerOptions {
   accountId: string
   indexStore: IndexStore
-  onIndexUpdated?: (itemIds: ItemId[]) => void
-  onMetadataUpdated?: (metadata: VaultMetadata) => void
+  onIndexUpdated: (itemIds: ItemId[]) => void
+  onMetadataUpdated: (metadata: VaultMetadata) => void
 }
 
 /**
@@ -138,11 +138,11 @@ export class AutomergeIndexManager {
   private emitIndexUpdated(itemIds: ItemId[]): void {
     if (this.areItemIdsEqual(this.lastEmittedItemIds, itemIds)) return
     this.lastEmittedItemIds = [...itemIds]
-    this.deps.onIndexUpdated?.(itemIds)
+    this.deps.onIndexUpdated(itemIds)
   }
 
   private emitMetadataUpdated(metadata: VaultMetadata): void {
-    this.deps.onMetadataUpdated?.(metadata)
+    this.deps.onMetadataUpdated(metadata)
   }
 
   /** Runs `task` with the stored index under the cross-tab index lock. Call it holding the mutex. */

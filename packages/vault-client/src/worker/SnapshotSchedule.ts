@@ -20,7 +20,7 @@ export interface SnapshotScheduleOptions {
   /** Uploads wait out the session's outbound quota deferral */
   session: Pick<SyncSessionState, 'isShutdown' | 'outboundQuota'>
   /** Called when snapshots may be due sooner than before, so the next poll can be brought forward */
-  onDueChanged?: () => void
+  onDueChanged: () => void
   now?: () => number
 }
 
@@ -52,7 +52,7 @@ export class SnapshotSchedule {
     if (this.deps.session.isShutdown || !itemId) return
     this.deps.state.markDirty(itemId)
     this.apply({ type: 'marked', delayMs })
-    this.deps.onDueChanged?.()
+    this.deps.onDueChanged()
   }
 
   /** Queues every one of the items and makes them due now, as a rewrite does */
@@ -62,7 +62,7 @@ export class SnapshotSchedule {
       if (itemId) this.deps.state.markDirty(itemId)
     }
     this.apply({ type: 'marked', delayMs: 0 })
-    this.deps.onDueChanged?.()
+    this.deps.onDueChanged()
   }
 
   /**
@@ -76,7 +76,7 @@ export class SnapshotSchedule {
     if (count > 0) {
       log.debug(`Startup audit restored ${count} un-snapshotted items to dirty queue`)
       this.apply({ type: 'marked', delayMs: SYNC_TIMEOUTS.restoredSnapshotDelay })
-      this.deps.onDueChanged?.()
+      this.deps.onDueChanged()
     }
     return count
   }

@@ -12,7 +12,7 @@ export interface IncomingChangesDeps {
   /** Called once the items' tombstones are stored and indexed. A failure leaves them for the next `indexApplied`. */
   onItemsDeleted: (itemIds: ItemId[]) => Promise<void>
   /** Whether an item is kept out of the index here, such as the account settings doc, which isn't an item */
-  isUnindexed?: (itemId: ItemId) => boolean
+  isUnindexed: (itemId: ItemId) => boolean
 }
 
 /** Applies decrypted log rows to docs, for the puller and for the `ItemReconciler`'s retries */
@@ -69,7 +69,7 @@ export class IncomingChanges {
       const live: ItemId[] = []
       const deleted: ItemId[] = []
       for (const itemId of applied) {
-        if (this.deps.isUnindexed?.(itemId)) continue
+        if (this.deps.isUnindexed(itemId)) continue
         const item = await this.deps.docStore.getAutomergeItem(itemId)
         if (item?.deleted) {
           deleted.push(itemId)

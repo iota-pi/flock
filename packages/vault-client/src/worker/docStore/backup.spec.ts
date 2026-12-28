@@ -14,11 +14,15 @@ describe('backup operations', () => {
   let indexStore: IndexStore
   const markPending = vi.fn<(itemId: ItemId) => Promise<void>>()
 
+  function createIndexManager(): AutomergeIndexManager {
+    return new AutomergeIndexManager({ accountId, indexStore, onIndexUpdated: vi.fn(), onMetadataUpdated: vi.fn() })
+  }
+
   beforeEach(async () => {
     markPending.mockReset()
     indexStore = new IndexStore(accountId)
     docStore = createTestDocStore()
-    indexManager = new AutomergeIndexManager({ accountId, indexStore })
+    indexManager = createIndexManager()
 
     await indexStore.clear()
     await indexManager.ensureIndexDocument()
@@ -135,7 +139,7 @@ describe('backup operations', () => {
     async function useNewDevice(): Promise<void> {
       docStore = createTestDocStore()
       await indexStore.clear()
-      indexManager = new AutomergeIndexManager({ accountId, indexStore })
+      indexManager = createIndexManager()
       await indexManager.ensureIndexDocument()
     }
 

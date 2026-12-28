@@ -91,31 +91,31 @@ export interface ManifestHydratorDeps {
    * of the batch is stored; a failure fails the fetch in the end, so the poll fails and the item is
    * fetched again.
    */
-  onDecryptionFailure?: (itemId: ItemId, error: unknown, serverVersion?: number) => Promise<void>
+  onDecryptionFailure: (itemId: ItemId, error: unknown, serverVersion?: number) => Promise<void>
   /**
    * Called with the items whose server copy merged and is stored (or is deleted), to clear the
    * quarantines a fetch of that copy resolves. Awaited before they're recorded as merged, and a
    * failure fails the fetch, so the items are fetched, and their quarantines cleared, again.
    */
-  onItemsSettled?: (itemIds: ItemId[]) => Promise<void>
+  onItemsSettled: (itemIds: ItemId[]) => Promise<void>
   /**
    * Called with an item whose doc has changes the snapshot merged into it lacks, resolving once its
    * pending mark is stored. A failure fails the item, so its snapshot is merged, and the mark written, again.
    */
-  onLocalChangesFound?: (itemId: ItemId) => Promise<void>
-  onKeyVersionMissing?: (kver: string) => void
+  onLocalChangesFound: (itemId: ItemId) => Promise<void>
+  onKeyVersionMissing: (kver: string) => void
   decodeLegacyItem?: LegacyHooks['decodeLegacyItem']
   /**
    * Called once per batch that contains legacy rows when there is no `decodeLegacyItem` hook. Such
    * rows are skipped rather than quarantined, so the app's migration app can still decode them.
    */
-  onMigrationRequired?: () => void
+  onMigrationRequired: () => void
   /**
    * Called for an item that failed to hydrate with an error (not a decryption failure or a missing
    * key) at `REPEATED_ERROR_LIMIT` fetches in a row, to quarantine it. Otherwise it would fail every
    * sync, and no sync would ever count as complete. Awaited like `onDecryptionFailure`.
    */
-  onRepeatedHydrationError?: (itemId: ItemId, error: unknown, serverVersion?: number) => Promise<void>
+  onRepeatedHydrationError: (itemId: ItemId, error: unknown, serverVersion?: number) => Promise<void>
 }
 
 /** Fetches in a row an item may fail to hydrate with an error before it's quarantined */
@@ -204,7 +204,7 @@ export class ManifestHydrator {
       this.consecutiveErrors.set(itemId, errors)
       if (errors < REPEATED_ERROR_LIMIT) return
       failureReports.set(itemId, async () => {
-        await this.deps.onRepeatedHydrationError?.(itemId, error, serverVersion)
+        await this.deps.onRepeatedHydrationError(itemId, error, serverVersion)
         // Only once it's recorded, so a report that failed is made again at the next failure
         this.consecutiveErrors.delete(itemId)
       })
@@ -232,7 +232,7 @@ export class ManifestHydrator {
             `Item ${result.itemId} could not be decrypted; quarantining to manual recovery`,
           )
           failureReports.set(result.itemId, async () => {
-            await this.deps.onDecryptionFailure?.(result.itemId, result.error, result.serverVersion)
+            await this.deps.onDecryptionFailure(result.itemId, result.error, result.serverVersion)
           })
           break
         case 'error':
@@ -249,7 +249,7 @@ export class ManifestHydrator {
     }
 
     if (hasMigrationRequired) {
-      this.deps.onMigrationRequired?.()
+      this.deps.onMigrationRequired()
     }
 
     const notStored = new Set<ItemId>()
@@ -299,7 +299,7 @@ export class ManifestHydrator {
 
     // Before recording the base versions, which would stop the items being fetched again if this fails
     if (settled.length > 0) {
-      await this.deps.onItemsSettled?.(settled)
+      await this.deps.onItemsSettled(settled)
     }
 
     if (merged.length > 0) {
@@ -416,7 +416,7 @@ export class ManifestHydrator {
     const isDeleted = Boolean(hydrationResult?.isDeleted || tombstoneSet.has(itemId))
     if (hydrationResult?.hasLocalChanges) {
       this.deps.snapshotSchedule.markItemDirty(itemId, 0)
-      await this.deps.onLocalChangesFound?.(itemId)
+      await this.deps.onLocalChangesFound(itemId)
     }
 
     return {
@@ -471,7 +471,7 @@ export class ManifestHydrator {
 
   private async ensureKey(kver: string): Promise<boolean> {
     if (this.deps.keys.hasKey(kver)) return true
-    this.deps.onKeyVersionMissing?.(kver)
+    this.deps.onKeyVersionMissing(kver)
     return this.deps.keys.waitForKey(kver, KEY_WAIT_TIMEOUT_MS)
   }
 
