@@ -13,7 +13,7 @@ const log = createLogger('findStrandedEdits')
 
 export interface FindStrandedEditsParams {
   manifest: ManifestEntry[]
-  /** Items to leave alone: deleted, quarantined, or with a server snapshot that didn't merge */
+  /** Items to leave alone: deleted or quarantined. Held ones are left out too. */
   excluded: ReadonlySet<ItemId>
   itemSyncState: Pick<ItemSyncState, 'listWithServerHeads' | 'getServerHeads' | 'isCovered' | 'isPending' | 'isHeld'>
   keys: KeyProvider

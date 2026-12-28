@@ -5,6 +5,7 @@ import type { KeyProvider } from '../keys/Keyring'
 import { ItemReconciler, MAX_PULL_RETRIES, type ItemReconcilerDeps, type ParkedEntry } from './ItemReconciler'
 import { IncomingChanges, type IncomingChangesDeps } from './IncomingChanges'
 import { ItemSyncState } from './ItemSyncState'
+import type { FetchOutcome } from './ManifestHydrator'
 import { SyncSessionState } from './SyncSessionState'
 import type { ItemSyncRecord } from './stores/itemSyncRecords'
 import { SyncLogDatabase } from './stores/SyncLogDatabase'
@@ -15,7 +16,20 @@ type AnyMock = Mock<(...args: any[]) => any>
 
 const ITEM = 'item-1' as ItemId
 
-const NOTHING_ON_SERVER = { serverItemIds: [], unmerged: [] }
+/** A fetch that comes to these outcomes, or `merged` for every item it's asked for */
+function fetchWith(outcome: FetchOutcome = 'merged') {
+  return async function* fetch(itemIds: ItemId[]) {
+    yield new Map(itemIds.map(itemId => [itemId, outcome]))
+  }
+}
+
+/** A fetch whose request fails, after it has merged the given items */
+function failingFetch(...merged: ItemId[]) {
+  return async function* fetch() {
+    if (merged.length > 0) yield new Map(merged.map(itemId => [itemId, 'merged']))
+    throw new Error('offline')
+  }
+}
 
 function entry(seq: number, kver = '1'): SyncLogEntry {
   return { seq, itemId: ITEM, encryptedMessage: { iv: 'iv', cipher: `row-${seq}`, kver }, createdAt: 0 }
@@ -77,7 +91,7 @@ describe('ItemReconciler', () => {
       resolveQuarantines: vi.fn().mockResolvedValue(undefined),
       listRecoveryItems: vi.fn().mockResolvedValue([]),
     }
-    fetchSnapshots = vi.fn().mockResolvedValue([])
+    fetchSnapshots = vi.fn(fetchWith())
     onWorkDue = vi.fn()
     onHealingChange = vi.fn()
     reconciler = createReconciler()
@@ -332,7 +346,7 @@ describe('ItemReconciler', () => {
     await reconciler.runDue()
     expect(incoming.apply).toHaveBeenCalledTimes(2)
 
-    reconciler.onManifestSynced(NOTHING_ON_SERVER)
+    await reconciler.fetchMissing([], [])
     await reconciler.runDue()
     expect(incoming.apply).toHaveBeenCalledTimes(3)
   })
@@ -340,7 +354,7 @@ describe('ItemReconciler', () => {
   it('asks for no poll after a manifest sync, since the poll that ran it works on the items', async () => {
     await reconciler.park(entry(1), 'missingDeps')
 
-    reconciler.onManifestSynced(NOTHING_ON_SERVER)
+    await reconciler.fetchMissing([], [])
 
     expect(onWorkDue).not.toHaveBeenCalled()
   })
@@ -354,7 +368,7 @@ describe('ItemReconciler', () => {
     await reconciler.park(entry(2), 'missingDeps')
     reconciler.onLogEntry(ITEM)
     await reconciler.runDue()
-    reconciler.onManifestSynced(NOTHING_ON_SERVER)
+    await reconciler.fetchMissing([], [])
     await reconciler.runDue()
 
     expect(fetchSnapshots).toHaveBeenCalledTimes(1)
@@ -425,7 +439,7 @@ describe('ItemReconciler', () => {
       )
 
       incoming.apply.mockResolvedValue(true)
-      reconciler.onManifestSynced(NOTHING_ON_SERVER)
+      await reconciler.fetchMissing([], [])
       await reconciler.runDue()
       expect(recoveryManager.resolveQuarantines).toHaveBeenCalledWith([ITEM], new Set(['missingChanges']))
       expect(await parked()).toEqual([])
@@ -453,7 +467,7 @@ describe('ItemReconciler', () => {
       expect(await parked()).toHaveLength(1)
 
       incoming.apply.mockResolvedValue(true)
-      reconciler.onManifestSynced(NOTHING_ON_SERVER)
+      await reconciler.fetchMissing([], [])
       await reconciler.runDue()
       expect(recoveryManager.resolveQuarantines).toHaveBeenCalledWith([ITEM], new Set(['missingChanges']))
       expect(await parked()).toEqual([])
@@ -472,7 +486,7 @@ describe('ItemReconciler', () => {
 
       indexManager.listTombstoneIds.mockResolvedValue([ITEM])
       vi.advanceTimersByTime(SYNC_TIMEOUTS.missingChangesQuarantine)
-      reconciler.onManifestSynced(NOTHING_ON_SERVER)
+      await reconciler.fetchMissing([], [])
       await reconciler.runDue()
 
       expect(recoveryManager.quarantine).not.toHaveBeenCalled()
@@ -490,7 +504,7 @@ describe('ItemReconciler', () => {
 
     for (let attempt = 1; attempt < MAX_PULL_RETRIES; attempt += 1) {
       expect(recoveryManager.reportDecryptionFailure).not.toHaveBeenCalled()
-      reconciler.onManifestSynced(NOTHING_ON_SERVER)
+      await reconciler.fetchMissing([], [])
       await reconciler.runDue()
     }
 
@@ -504,11 +518,11 @@ describe('ItemReconciler', () => {
     recoveryManager.reportDecryptionFailure.mockRejectedValueOnce(new Error('store failed'))
     await reconciler.park(entry(1), 'decryption')
     for (let attempt = 1; attempt < MAX_PULL_RETRIES - 1; attempt += 1) {
-      reconciler.onManifestSynced(NOTHING_ON_SERVER)
+      await reconciler.fetchMissing([], [])
       await reconciler.runDue()
     }
 
-    reconciler.onManifestSynced(NOTHING_ON_SERVER)
+    await reconciler.fetchMissing([], [])
     await expect(reconciler.runDue()).rejects.toThrow('store failed')
     expect(await parked()).toHaveLength(1)
 
@@ -541,7 +555,7 @@ describe('ItemReconciler', () => {
   })
 
   it('lets a failed fetch fail the poll, leaving the item for the next one', async () => {
-    fetchSnapshots.mockRejectedValueOnce(new Error('offline'))
+    fetchSnapshots.mockImplementationOnce(failingFetch())
     await reconciler.park(entry(1), 'missingDeps')
 
     await expect(reconciler.runDue()).rejects.toThrow('offline')
@@ -573,7 +587,7 @@ describe('ItemReconciler', () => {
   })
 
   it('leaves a requested fetch due when it fails as a whole, and makes it at the next run', async () => {
-    fetchSnapshots.mockRejectedValueOnce(new Error('offline'))
+    fetchSnapshots.mockImplementationOnce(failingFetch())
     reconciler.reconcile(ITEM, { fetch: true })
 
     await expect(reconciler.runDue()).rejects.toThrow('offline')
@@ -587,7 +601,7 @@ describe('ItemReconciler', () => {
   describe('an item whose fetch didn\'t merge its snapshot', () => {
     beforeEach(() => {
       vi.useFakeTimers({ toFake: ['Date'] })
-      fetchSnapshots.mockResolvedValue([ITEM])
+      fetchSnapshots.mockImplementation(fetchWith('unmerged'))
     })
 
     afterEach(() => {
@@ -604,7 +618,7 @@ describe('ItemReconciler', () => {
         vi.advanceTimersByTime(delay - 1)
         await reconciler.runDue()
         expect(fetchSnapshots).toHaveBeenCalledTimes(index + 1)
-        if (index === GAP_HEAL_DELAYS.length - 1) fetchSnapshots.mockResolvedValue([])
+        if (index === GAP_HEAL_DELAYS.length - 1) fetchSnapshots.mockImplementation(fetchWith())
         vi.advanceTimersByTime(1)
         await reconciler.runDue()
         expect(fetchSnapshots).toHaveBeenCalledTimes(index + 2)
@@ -639,18 +653,37 @@ describe('ItemReconciler', () => {
       expect(fetchSnapshots).toHaveBeenCalledTimes(2)
     })
 
-    it('keeps its backoff through a manifest sync that couldn\'t merge it either', async () => {
+    it('is fetched by a manifest sync whatever its backoff, which goes on from there if that fails too', async () => {
       reconciler.reconcile(ITEM, { fetch: true })
       await reconciler.runDue()
 
-      reconciler.onManifestSynced({ serverItemIds: [ITEM], unmerged: [ITEM] })
-      await reconciler.runDue()
-      expect(fetchSnapshots).toHaveBeenCalledTimes(1)
-      expect(onHealingChange).toHaveBeenLastCalledWith(true)
-
-      vi.advanceTimersByTime(GAP_HEAL_DELAYS[0])
+      expect(await reconciler.fetchMissing([ITEM], [ITEM])).toBe(false)
       await reconciler.runDue()
       expect(fetchSnapshots).toHaveBeenCalledTimes(2)
+      expect(onHealingChange).toHaveBeenLastCalledWith(true)
+
+      vi.advanceTimersByTime(GAP_HEAL_DELAYS[1] - 1)
+      await reconciler.runDue()
+      expect(fetchSnapshots).toHaveBeenCalledTimes(2)
+      vi.advanceTimersByTime(1)
+      await reconciler.runDue()
+      expect(fetchSnapshots).toHaveBeenCalledTimes(3)
+    })
+
+    it('doesn\'t count the wait for a fetch towards the day before the user is told of missing changes', async () => {
+      reconciler.reconcile(ITEM, { fetch: true })
+      await reconciler.runDue()
+      vi.advanceTimersByTime(SYNC_TIMEOUTS.missingChangesQuarantine)
+      await reconciler.runDue()
+
+      incoming.apply.mockResolvedValue(false)
+      await reconciler.park(entry(1), 'missingDeps')
+      await reconciler.runDue()
+      expect(recoveryManager.quarantine).not.toHaveBeenCalled()
+
+      vi.advanceTimersByTime(SYNC_TIMEOUTS.missingChangesQuarantine)
+      await reconciler.runDue()
+      expect(recoveryManager.quarantine).toHaveBeenCalledTimes(1)
     })
 
     it.each([
@@ -660,7 +693,7 @@ describe('ItemReconciler', () => {
       reconciler.reconcile(ITEM, { fetch: true })
       await reconciler.runDue()
 
-      reconciler.onManifestSynced({ serverItemIds, unmerged: [] })
+      await reconciler.fetchMissing(serverItemIds, [])
       await reconciler.runDue()
 
       expect(fetchSnapshots).toHaveBeenCalledTimes(1)
@@ -668,7 +701,7 @@ describe('ItemReconciler', () => {
     })
 
     it('is done with at once if the last manifest showed that the server doesn\'t have it', async () => {
-      reconciler.onManifestSynced({ serverItemIds: ['item-2' as ItemId], unmerged: [] })
+      await reconciler.fetchMissing(['item-2' as ItemId], [])
 
       reconciler.reconcile(ITEM, { fetch: true })
       await reconciler.runDue()
@@ -676,6 +709,72 @@ describe('ItemReconciler', () => {
       expect(fetchSnapshots).toHaveBeenCalledTimes(1)
       expect(onHealingChange).toHaveBeenLastCalledWith(false)
     })
+  })
+
+  describe('what a manifest sync finds missing', () => {
+    const OTHER = 'item-2' as ItemId
+
+    it('is fetched at once, without tracking or showing as healing what merges', async () => {
+      expect(await reconciler.fetchMissing([ITEM, OTHER], [ITEM, OTHER])).toBe(true)
+
+      expect(fetchSnapshots).toHaveBeenCalledExactlyOnceWith([ITEM, OTHER], undefined)
+      await reconciler.runDue()
+      expect(fetchSnapshots).toHaveBeenCalledTimes(1)
+      expect(docStore.getMissingDeps).not.toHaveBeenCalled()
+      expect(onHealingChange).not.toHaveBeenCalled()
+    })
+
+    it('stays with the reconciler when its fetch fails on its own, and is fetched again on the backoff', async () => {
+      vi.useFakeTimers({ toFake: ['Date'] })
+      try {
+        fetchSnapshots.mockImplementationOnce(fetchWith('unmerged'))
+        expect(await reconciler.fetchMissing([ITEM], [ITEM])).toBe(false)
+
+        await reconciler.runDue()
+        expect(fetchSnapshots).toHaveBeenCalledTimes(1)
+        expect(onHealingChange).toHaveBeenLastCalledWith(true)
+
+        vi.advanceTimersByTime(GAP_HEAL_DELAYS[0])
+        await reconciler.runDue()
+        expect(fetchSnapshots).toHaveBeenCalledTimes(2)
+        expect(onHealingChange).toHaveBeenLastCalledWith(false)
+      } finally {
+        vi.useRealTimers()
+      }
+    })
+
+    it('counts as unmerged once quarantined, though it isn\'t fetched again', async () => {
+      fetchSnapshots.mockImplementationOnce(fetchWith('quarantined'))
+
+      expect(await reconciler.fetchMissing([ITEM], [ITEM])).toBe(false)
+
+      await reconciler.runDue()
+      expect(onHealingChange).not.toHaveBeenCalled()
+    })
+
+    it('is fetched again after the log is read if that was asked for, which shows what the snapshot lacks', async () => {
+      reconciler.reconcile(ITEM, { fetch: true })
+
+      await reconciler.fetchMissing([ITEM], [ITEM])
+      await reconciler.runDue()
+      expect(fetchSnapshots).toHaveBeenCalledTimes(2)
+      expect(onHealingChange).toHaveBeenLastCalledWith(false)
+
+      await reconciler.runDue()
+      expect(fetchSnapshots).toHaveBeenCalledTimes(2)
+    })
+  })
+
+  it('fetches again only what a run that failed partway hadn\'t merged', async () => {
+    const other = 'item-2' as ItemId
+    reconciler.reconcile(ITEM, { fetch: true })
+    reconciler.reconcile(other, { fetch: true })
+    fetchSnapshots.mockImplementationOnce(failingFetch(ITEM))
+
+    await expect(reconciler.runDue()).rejects.toThrow('offline')
+    await reconciler.runDue()
+
+    expect(fetchSnapshots).toHaveBeenLastCalledWith([other], undefined)
   })
 
   describe('quarantined server copies', () => {
