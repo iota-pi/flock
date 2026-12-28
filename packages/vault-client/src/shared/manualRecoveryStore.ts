@@ -1,7 +1,6 @@
-import { runStorageOperation } from '../utils/storageManager'
-import { KeyedAsyncMutex } from '../utils/AsyncMutex'
 import { type ItemId, MAX_ITEM_SIZE_KB } from '@vault/shared'
-import { clearAccountStore, createAccountStore } from './createAccountStore'
+import { KeyValueStore } from '../utils/KeyValueStore'
+import { getVaultStorageNames } from './storageNames'
 
 const STORE_NAME = 'manual-recovery-items'
 
@@ -61,12 +60,6 @@ type StoredManualRecoveryEntry = Pick<ManualRecoveryEntry, 'id' | 'itemId' | 'cr
   detail?: unknown
   kind?: unknown
   serverVersion?: unknown
-}
-
-const entryMutex = new KeyedAsyncMutex<string>()
-
-function entryLockKey(accountId: string, itemId: string): string {
-  return `${accountId}:${itemId}`
 }
 
 function isManualRecoveryKind(value: unknown): value is ManualRecoveryKind {
@@ -180,8 +173,10 @@ function kindRank(kind: ManualRecoveryKind): number {
   return 1
 }
 
-function getManualRecoveryStorage(accountId: string) {
-  return createAccountStore(STORE_NAME, accountId)
+/** The account's manual recovery store. Whoever creates it closes it: a sync session keeps one until it ends. */
+export function createManualRecoveryStore(accountId: string): KeyValueStore {
+  const name = `${getVaultStorageNames().accountPrefixes.manualRecoveryDatabase}${accountId}`
+  return new KeyValueStore(name, STORE_NAME, 'manual recovery database')
 }
 
 function compareEntries(left: ManualRecoveryEntry, right: ManualRecoveryEntry): number {
@@ -193,20 +188,15 @@ function compareEntries(left: ManualRecoveryEntry, right: ManualRecoveryEntry): 
 }
 
 /** Every entry, newest first. Callers rely on seeing them all to tell which items are quarantined. */
-export async function readManualRecoveryEntries(accountId: string): Promise<ManualRecoveryEntry[]> {
-  if (!accountId) return []
-  const entries: ManualRecoveryEntry[] = []
-  await getManualRecoveryStorage(accountId).iterate<unknown, void>(raw => {
-    const entry = normalizeManualRecoveryEntry(raw)
-    if (entry) entries.push(entry)
-  })
-  return entries.sort(compareEntries)
+export async function readManualRecoveryEntries(store: KeyValueStore): Promise<ManualRecoveryEntry[]> {
+  return (await store.getAll())
+    .map(normalizeManualRecoveryEntry)
+    .filter(entry => entry !== null)
+    .sort(compareEntries)
 }
 
-export async function readManualRecoveryCount(accountId: string): Promise<number> {
-  if (!accountId) return 0
-  const storage = getManualRecoveryStorage(accountId)
-  return storage.length()
+export async function readManualRecoveryCount(store: KeyValueStore): Promise<number> {
+  return store.count()
 }
 
 function sameDetail(left: ManualRecoveryDetail, right: ManualRecoveryDetail): boolean {
@@ -226,7 +216,7 @@ export interface UpsertManualRecoveryResult {
  * version) writes nothing and leaves the entry's `createdAt` alone.
  */
 export async function upsertManualRecoveryEntry(
-  accountId: string,
+  store: KeyValueStore,
   input: {
     itemId: ItemId
     detail: ManualRecoveryDetail
@@ -234,10 +224,8 @@ export async function upsertManualRecoveryEntry(
     serverVersion?: number
   }
 ): Promise<UpsertManualRecoveryResult> {
-  if (!accountId) throw new Error('accountId is required')
-  const storage = getManualRecoveryStorage(accountId)
-  return entryMutex.runExclusive(entryLockKey(accountId, input.itemId), async () => {
-    const existing = normalizeManualRecoveryEntry(await storage.getItem<unknown>(input.itemId))
+  return store.update(input.itemId, (current, writer) => {
+    const existing = normalizeManualRecoveryEntry(current)
     // A failure of an older version than the one recorded, such as from a stale read, says nothing about
     // that one, whose kind has to stay with it
     if (existing?.serverVersion !== undefined && (input.serverVersion ?? Infinity) < existing.serverVersion) {
@@ -249,7 +237,7 @@ export async function upsertManualRecoveryEntry(
     if (existing && kindRank(input.kind) < kindRank(existing.kind)) {
       if (serverVersion === existing.serverVersion) return { entry: existing, changed: false }
       const updated: ManualRecoveryEntry = { ...existing, serverVersion }
-      await runStorageOperation(() => storage.setItem(updated.id, toPersisted(updated)))
+      writer.put(toPersisted(updated))
       return { entry: updated, changed: true }
     }
 
@@ -273,7 +261,7 @@ export async function upsertManualRecoveryEntry(
       createdAt: Date.now(),
       ...(serverVersion !== undefined ? { serverVersion } : {}),
     }
-    await runStorageOperation(() => storage.setItem(entry.id, toPersisted(entry)))
+    writer.put(toPersisted(entry))
     return { entry, changed: true }
   })
 }
@@ -292,29 +280,34 @@ export function isServerCopyQuarantine(entry: Pick<ManualRecoveryEntry, 'kind' |
 }
 
 export async function removeManualRecoveryEntryIfMatches(
-  accountId: string,
+  store: KeyValueStore,
   itemId: ItemId,
   match: ManualRecoveryMatch,
 ): Promise<boolean> {
-  if (!accountId) return false
   const matches = typeof match === 'function' ? match : (entry: Pick<ManualRecoveryEntry, 'kind'>) => match.has(entry.kind)
-  const storage = getManualRecoveryStorage(accountId)
-  return entryMutex.runExclusive(entryLockKey(accountId, itemId), async () => {
-    const existing = normalizeManualRecoveryEntry(await storage.getItem<unknown>(itemId))
+  return store.update(itemId, (current, writer) => {
+    const existing = normalizeManualRecoveryEntry(current)
     if (!existing || !matches(existing)) return false
-    await runStorageOperation(() => storage.removeItem(itemId))
+    writer.delete()
     return true
   })
 }
 
-export async function removeManualRecoveryEntryByItemId(accountId: string, itemId: ItemId): Promise<void> {
-  if (!accountId) return
-  const storage = getManualRecoveryStorage(accountId)
-  await entryMutex.runExclusive(entryLockKey(accountId, itemId), () => (
-    runStorageOperation(() => storage.removeItem(itemId))
-  ))
+export async function removeManualRecoveryEntryByItemId(store: KeyValueStore, itemId: ItemId): Promise<void> {
+  await store.delete(itemId)
 }
 
+/**
+ * Clears the account's entries, for the page, which outlives the sessions. It uses a connection of its
+ * own, so it works whether or not the database exists. It clears rather than deletes, because a tab
+ * that still has the database open, such as a frozen one, would block a deletion.
+ */
 export async function clearManualRecoveryEntries(accountId: string): Promise<void> {
-  await clearAccountStore(STORE_NAME, accountId)
+  if (!accountId || typeof indexedDB === 'undefined') return
+  const store = createManualRecoveryStore(accountId)
+  try {
+    await store.clear()
+  } finally {
+    await store.close()
+  }
 }

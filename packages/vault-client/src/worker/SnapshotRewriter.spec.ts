@@ -15,6 +15,9 @@ import { spyOnExports } from '../../test/moduleMocks'
 import { setApiAuthToken } from '../keys/runtime'
 import * as manualRecoveryStoreModule from '../shared/manualRecoveryStore'
 
+/** Never opened, as its functions are mocked */
+const recoveryStore = manualRecoveryStoreModule.createManualRecoveryStore('test-account')
+
 /** The dirty queue, with a tick for each marking as `ItemSyncState` keeps it */
 class DirtyQueue {
   private readonly ticks = new Map<ItemId, number>()
@@ -128,7 +131,7 @@ function setUp({ items = ['item-1', 'item-2'], ...options }: {
     catchUp,
     runPollNow: poll,
   })
-  const recoveryManager = new RecoveryManager({ accountId: 'test-account', eventHub: new ClientEventHub() })
+  const recoveryManager = new RecoveryManager({ store: recoveryStore, eventHub: new ClientEventHub() })
   parts.pusher = new SnapshotPusher({
     accountId: 'test-account',
     session,
@@ -163,6 +166,7 @@ beforeEach(() => {
   vi.spyOn(console, 'error').mockImplementation(() => {})
   spyOnExports(manualRecoveryStoreModule, {
     upsertManualRecoveryEntry: vi.fn().mockResolvedValue({ entry: { id: 'mock-entry' }, changed: true }),
+    readManualRecoveryCount: vi.fn().mockResolvedValue(0),
   })
 })
 
@@ -285,7 +289,7 @@ describe('SnapshotRewriter.request', () => {
 
     expect(result).toEqual({ succeeded: ['item-1', 'item-2'], failed: [{ itemId: 'item-bad', error: expect.any(String) }] })
     expect(poll).toHaveBeenCalledTimes(MAX_REWRITE_POLLS)
-    expect(upsertManualRecoveryEntry).toHaveBeenCalledWith('test-account', {
+    expect(upsertManualRecoveryEntry).toHaveBeenCalledWith(recoveryStore, {
       itemId: 'item-bad',
       kind: 'snapshotFailure',
       detail: { code: 'snapshotFailed', stage: 'build' },

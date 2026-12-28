@@ -325,12 +325,44 @@ describe('sync log', () => {
   it('counts every quarantined item', async () => {
     const a = await startDevice('device-a')
     for (let i = 0; i < 150; i += 1) {
-      await manualRecoveryStoreModule.upsertManualRecoveryEntry('device-a', {
+      await manualRecoveryStoreModule.upsertManualRecoveryEntry(a.services.manualRecoveryStore, {
         itemId: `item-${i}` as ItemId, kind: 'snapshotFailure', detail: { code: 'unspecified' },
       })
     }
 
     expect(await a.context.countUnpushedChanges()).toEqual({ pendingItems: 0, quarantinedItems: 150 })
+  })
+
+  it('stores a quarantine made while the session stops, then closes the store for good', async () => {
+    const a = await startDevice('device-a')
+    const { recoveryManager, docs } = a.services
+    const report = (id: string) => recoveryManager.quarantine(id as ItemId, 'localDecryption', { code: 'decryptionFailed' })
+    const shutdownDocs = docs.shutdown.bind(docs)
+    vi.spyOn(docs, 'shutdown').mockImplementation(async () => {
+      await report('item-1')
+      await shutdownDocs()
+    })
+
+    await a.stop()
+
+    await expect(report('item-2')).rejects.toThrow('The manual recovery database is closed')
+    await a.start()
+    expect(await a.quarantined()).toEqual(['item-1'])
+  })
+
+  it('keeps the quarantines stored before a crash, and none reported after it', async () => {
+    const a = await startDevice('device-a')
+    const report = (id: string) => (
+      a.services.recoveryManager.quarantine(id as ItemId, 'pushRefused', { code: 'pushRefused' })
+    )
+    await report('item-1')
+
+    const crashing = a.crash()
+    await expect(report('item-2')).rejects.toThrow('manual recovery database')
+    await crashing
+    await a.start()
+
+    expect(await a.quarantined()).toEqual(['item-1'])
   })
 
   it('keeps a parked row across a reload and applies it once the snapshot arrives', async () => {
@@ -1713,6 +1745,7 @@ describe('sync log', () => {
         deleteDatabase(getAutomergeDBName('device-a')),
         clearSyncLogStorage('device-a'),
         clearSyncMetadataStorage('device-a'),
+        manualRecoveryStoreModule.clearManualRecoveryEntries('device-a'),
       ])
 
       await a.edit(itemId, { title: 'second' })
@@ -1725,7 +1758,8 @@ describe('sync log', () => {
       expect(emit).not.toHaveBeenCalledWith(expect.objectContaining({ type: 'localDataUnavailable' }))
 
       await a.stop()
-      expect(await databaseNames()).toEqual([])
+      // Clearing leaves this one, empty
+      expect(await databaseNames()).toEqual(['test-vault-manual-recovery-device-a'])
 
       // The same tab can sign in again, as on a new device. The edit had reached the server.
       await a.start()

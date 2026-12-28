@@ -1,4 +1,4 @@
-import { IndexedDBConnection } from './IndexedDBConnection'
+import { IndexedDBConnection } from '../utils/IndexedDBConnection'
 import type { Chunk, DocChunkStorage, StorageKey } from './LocalDocs'
 
 /**

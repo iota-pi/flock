@@ -132,6 +132,9 @@ export class Device {
       ...this.options.config,
     })
     await this.context.initialize()
+    // Once a test's own poll has run through the orchestrator, it would schedule more by itself, such as
+    // when a snapshot falls due. One could then overlap a poll the test runs directly.
+    vi.spyOn(this.services.orchestrator['pollTimer'], 'schedule').mockImplementation(() => {})
     this.failReads(options?.unreadable ?? [])
     // As the worker does, so every doc is still loading when a test's next step runs
     new ItemSubscriptions(() => this.services.docs, () => {}).update(await this.liveIds())

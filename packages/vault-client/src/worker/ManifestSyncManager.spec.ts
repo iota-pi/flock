@@ -30,6 +30,9 @@ import * as docStoreModule from './docStore'
 import * as manualRecoveryStoreModule from '../shared/manualRecoveryStore'
 import * as runtimeModule from '../keys/runtime'
 
+/** Never opened, as its functions are mocked */
+const recoveryStore = manualRecoveryStoreModule.createManualRecoveryStore('acc-123')
+
 const mockVault = createMockVault()
 const keys = createMockKeyProvider(mockVault)
 const {
@@ -61,6 +64,7 @@ beforeEach(() => {
   })
   spyOnExports(manualRecoveryStoreModule, {
     readManualRecoveryEntries: (...args: any[]) => mockReadManualRecoveryEntries(...args),
+    readManualRecoveryCount: async () => 0,
   })
   spyOnExports(runtimeModule, {
     setApiAuthToken: vi.fn(),
@@ -158,7 +162,7 @@ describe('ManifestSyncManager', () => {
       storeItems: storeItemsSpy,
       applyServerDeletes: applyServerDeletesSpy,
       legacy: { migrateSettings: migrateLegacySettingsSpy },
-      recoveryManager: new RecoveryManager({ accountId: 'acc-123', eventHub: new ClientEventHub() }),
+      recoveryManager: new RecoveryManager({ store: recoveryStore, eventHub: new ClientEventHub() }),
       apiClient: new SyncApiClient(),
       itemSyncState: {
         // Not the state's own: the items it has base versions for, as tests set them

@@ -295,7 +295,7 @@ export class SyncWorkerContext {
 
   private registerLifecycleServices(services: SyncWorkerServices): void {
     const {
-      activeTabLock, docs, docStorage, syncLogDatabase, storageRecoveryService, indexManager,
+      activeTabLock, docs, docStorage, syncLogDatabase, manualRecoveryStore, storageRecoveryService, indexManager,
       docStore, snapshotPusher, itemSyncState, puller, orchestrator, snapshotRewriter, syncProgress,
     } = services
 
@@ -317,8 +317,10 @@ export class SyncWorkerContext {
         onStart: () => activeTabLock.acquire(),
         onStop: () => activeTabLock.release(),
       },
-      // Closed after everything that writes to it, because an open connection blocks a data clear
+      // Closed after everything that writes to them, because an open connection blocks a data clear.
+      // Any component may quarantine an item as it stops, and so may a doc that fails to load meanwhile.
       { name: 'SyncLogDatabase', onStop: () => syncLogDatabase.close() },
+      { name: 'ManualRecoveryStore', onStop: () => manualRecoveryStore.close() },
       // Closed even if the docs couldn't be stored. It's never cleared here (see the note above): through an
       // open connection, that would block the main thread deleting the database.
       { name: 'DocStorage', onStop: () => docStorage.close() },

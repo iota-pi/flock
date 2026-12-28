@@ -4,6 +4,9 @@ import type { ItemId } from '@vault/shared'
 import * as manualRecoveryStoreModule from '../shared/manualRecoveryStore'
 import { spyOnExports } from '../../test/moduleMocks'
 
+/** Never opened, as its functions are mocked */
+const recoveryStore = manualRecoveryStoreModule.createManualRecoveryStore('account-123')
+
 const mockReadManualRecoveryEntries = vi.fn()
 const mockReadManualRecoveryCount = vi.fn()
 const mockRemoveManualRecoveryEntryByItemId = vi.fn()
@@ -39,7 +42,7 @@ describe('RecoveryManager', () => {
     mockUpsertManualRecoveryEntry.mockResolvedValue({ entry: {}, changed: true })
 
     recoveryManager = new RecoveryManager({
-      accountId: 'account-123',
+      store: recoveryStore,
       eventHub,
     })
   })
@@ -51,7 +54,7 @@ describe('RecoveryManager', () => {
 
       await recoveryManager.quarantine('item-1' as ItemId, 'snapshotFailure', { code: 'hydrationFailed' })
 
-      expect(mockUpsertManualRecoveryEntry).toHaveBeenCalledWith('account-123', {
+      expect(mockUpsertManualRecoveryEntry).toHaveBeenCalledWith(recoveryStore, {
         itemId: 'item-1',
         detail: { code: 'hydrationFailed' },
         kind: 'snapshotFailure',
@@ -72,7 +75,7 @@ describe('RecoveryManager', () => {
     it('works when accountId is provided in constructor and called without explicit accountId', async () => {
       await recoveryManager.quarantine('item-2' as ItemId, 'snapshotFailure', { code: 'snapshotFailed', stage: 'build' })
 
-      expect(mockUpsertManualRecoveryEntry).toHaveBeenCalledWith('account-123', {
+      expect(mockUpsertManualRecoveryEntry).toHaveBeenCalledWith(recoveryStore, {
         itemId: 'item-2',
         detail: { code: 'snapshotFailed', stage: 'build' },
         kind: 'snapshotFailure',
@@ -117,7 +120,7 @@ describe('RecoveryManager', () => {
 
       await recoveryManager.unquarantine('item-1' as ItemId)
 
-      expect(mockRemoveManualRecoveryEntryByItemId).toHaveBeenCalledWith('account-123', 'item-1')
+      expect(mockRemoveManualRecoveryEntryByItemId).toHaveBeenCalledWith(recoveryStore, 'item-1')
       expect(onEventMock).toHaveBeenCalledWith({
         type: 'recoveryItemsChanged',
         entries: [],
@@ -154,8 +157,8 @@ describe('RecoveryManager', () => {
       await recoveryManager.resolveQuarantines(['item-1', 'item-2', 'item-1'] as ItemId[], kinds)
 
       expect(mockRemoveManualRecoveryEntryIfMatches).toHaveBeenCalledTimes(2)
-      expect(mockRemoveManualRecoveryEntryIfMatches).toHaveBeenCalledWith('account-123', 'item-1', kinds)
-      expect(mockRemoveManualRecoveryEntryIfMatches).toHaveBeenCalledWith('account-123', 'item-2', kinds)
+      expect(mockRemoveManualRecoveryEntryIfMatches).toHaveBeenCalledWith(recoveryStore, 'item-1', kinds)
+      expect(mockRemoveManualRecoveryEntryIfMatches).toHaveBeenCalledWith(recoveryStore, 'item-2', kinds)
       expect(onEventMock).toHaveBeenCalledTimes(1)
     })
 
@@ -176,7 +179,7 @@ describe('RecoveryManager', () => {
 
       const result = await recoveryManager.listRecoveryItems()
       expect(result).toBe(mockEntries)
-      expect(mockReadManualRecoveryEntries).toHaveBeenCalledWith('account-123')
+      expect(mockReadManualRecoveryEntries).toHaveBeenCalledWith(recoveryStore)
     })
   })
 
@@ -189,7 +192,7 @@ describe('RecoveryManager', () => {
       await recoveryManager.reportDecryptionFailure('item-1' as ItemId, 'pullDecryption', new Error('bad decrypt'))
 
       // Only the code is stored, never the error's message
-      expect(mockUpsertManualRecoveryEntry).toHaveBeenCalledWith('account-123', {
+      expect(mockUpsertManualRecoveryEntry).toHaveBeenCalledWith(recoveryStore, {
         itemId: 'item-1',
         detail: { code: 'decryptionFailed' },
         kind: 'pullDecryption',
@@ -202,7 +205,7 @@ describe('RecoveryManager', () => {
       const consoleSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
       await recoveryManager.reportDecryptionFailure('item-1' as ItemId, 'snapshotDecryption', new Error('bad'))
 
-      expect(mockUpsertManualRecoveryEntry).toHaveBeenCalledWith('account-123', expect.objectContaining({
+      expect(mockUpsertManualRecoveryEntry).toHaveBeenCalledWith(recoveryStore, expect.objectContaining({
         itemId: 'item-1',
         kind: 'snapshotDecryption',
       }))
@@ -218,7 +221,7 @@ describe('RecoveryManager', () => {
         { serverVersion: 7 },
       )
 
-      expect(mockUpsertManualRecoveryEntry).toHaveBeenCalledWith('account-123', expect.objectContaining({
+      expect(mockUpsertManualRecoveryEntry).toHaveBeenCalledWith(recoveryStore, expect.objectContaining({
         itemId: 'item-1',
         kind: 'snapshotDecryption',
         serverVersion: 7,

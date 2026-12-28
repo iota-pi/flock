@@ -17,6 +17,9 @@ import * as manualRecoveryStoreModule from '../shared/manualRecoveryStore'
 import * as docStoreModule from './docStore'
 import * as Automerge from '@automerge/automerge/slim'
 
+/** Never opened, as its functions are mocked */
+const recoveryStore = manualRecoveryStoreModule.createManualRecoveryStore('test-account')
+
 /** Estimates well above the pusher's `maxPayloadBytes` of 1000 */
 const OVERSIZED_CIPHER = 'x'.repeat(5000)
 
@@ -811,7 +814,7 @@ describe('SnapshotPusher', () => {
       mockDocStore = {
         findHandle: vi.fn().mockResolvedValue(mockHandle),
       }
-      mockRecoveryManager = new RecoveryManager({ accountId: 'test-account', eventHub: mockEventHub })
+      mockRecoveryManager = new RecoveryManager({ store: recoveryStore, eventHub: mockEventHub })
       records = createMemoryItemRecords()
       createPusher()
     })
@@ -978,7 +981,7 @@ describe('SnapshotPusher', () => {
 
         expect(state.listDirty()).not.toContain('item-2' as ItemId)
         expect(mockUpsertManualRecoveryEntry).toHaveBeenCalledWith(
-          'test-account',
+          recoveryStore,
           expect.objectContaining({ itemId: 'item-2', kind: 'snapshotFailure' }),
         )
         expect(mockEventHub.emit).toHaveBeenCalledWith(expect.objectContaining({ type: 'snapshotFailed', itemId: 'item-2' }))
@@ -1184,7 +1187,7 @@ describe('SnapshotPusher', () => {
 
         // Persisted to manual recovery store
         expect(mockUpsertManualRecoveryEntry).toHaveBeenCalledWith(
-          'test-account',
+          recoveryStore,
           expect.objectContaining({
             itemId: 'item-1',
             detail: { code: 'snapshotFailed', stage: 'build' },
@@ -1253,7 +1256,7 @@ describe('SnapshotPusher', () => {
 
         await vi.waitFor(() => {
           expect(mockRemoveManualRecoveryEntryIfMatches)
-            .toHaveBeenCalledWith('test-account', 'item-1', expect.any(Function))
+            .toHaveBeenCalledWith(recoveryStore, 'item-1', expect.any(Function))
         })
         // Whatever the entry's kind
         const matches = mockRemoveManualRecoveryEntryIfMatches.mock.calls[0][2]
@@ -1289,7 +1292,7 @@ describe('SnapshotPusher', () => {
           }),
         )
         expect(mockUpsertManualRecoveryEntry).toHaveBeenCalledWith(
-          'test-account',
+          recoveryStore,
           expect.objectContaining({
             itemId: 'item-1',
             detail: { code: 'oversized', sizeKb: expect.any(Number) },

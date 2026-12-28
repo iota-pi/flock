@@ -87,14 +87,14 @@ beforeEach(() => {
   spyOnExports(manualRecoveryStoreModule, {
     readManualRecoveryEntries: vi.fn(async () => Array.from(mockRecoveryEntries.values())),
     readManualRecoveryCount: vi.fn(async () => mockRecoveryEntries.size),
-    removeManualRecoveryEntryByItemId: vi.fn(async (_acc: string, id: string) => { mockRecoveryEntries.delete(id) }),
-    removeManualRecoveryEntryIfMatches: vi.fn(async (_acc: string, id: string, kinds: ReadonlySet<string>) => {
+    removeManualRecoveryEntryByItemId: vi.fn(async (_store: unknown, id: string) => { mockRecoveryEntries.delete(id) }),
+    removeManualRecoveryEntryIfMatches: vi.fn(async (_store: unknown, id: string, kinds: ReadonlySet<string>) => {
       const entry = mockRecoveryEntries.get(id)
       if (!entry || !kinds.has(entry.kind)) return false
       mockRecoveryEntries.delete(id)
       return true
     }),
-    upsertManualRecoveryEntry: vi.fn(async (_acc: string, input: any) => {
+    upsertManualRecoveryEntry: vi.fn(async (_store: unknown, input: any) => {
       const entry = { id: input.itemId, createdAt: Date.now(), ...input }
       mockRecoveryEntries.set(input.itemId, entry)
       return { entry, changed: true }
@@ -1264,6 +1264,7 @@ describe('SyncWorkerContext', () => {
     expect(serviceNames).toEqual([
       'ActiveTabLock',
       'SyncLogDatabase',
+      'ManualRecoveryStore',
       'DocStorage',
       'LocalDocs',
       'ItemSyncState',

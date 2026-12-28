@@ -11,6 +11,7 @@ import {
   removeManualRecoveryEntryIfMatches,
   upsertManualRecoveryEntry,
 } from '../shared/manualRecoveryStore'
+import type { KeyValueStore } from '../utils/KeyValueStore'
 import { createLogger } from '../utils/logger'
 
 const log = createLogger('RecoveryManager')
@@ -19,7 +20,8 @@ const log = createLogger('RecoveryManager')
 export const INBOUND_MESSAGE_RESOLVABLE_KINDS: ReadonlySet<ManualRecoveryKind> = new Set(['pullDecryption'])
 
 export interface RecoveryManagerDeps {
-  accountId: string
+  /** The account's manual recovery store, which the session closes when it ends */
+  store: KeyValueStore
   eventHub: ClientEventHub
 }
 
@@ -41,7 +43,7 @@ export class RecoveryManager {
 
   async pushRecoveryItems(): Promise<ManualRecoveryEntry[]> {
     try {
-      const entries = await readManualRecoveryEntries(this.deps.accountId)
+      const entries = await readManualRecoveryEntries(this.deps.store)
       this.deps.eventHub.emit({ type: 'recoveryItemsChanged', entries })
       return entries
     } catch (error) {
@@ -51,7 +53,7 @@ export class RecoveryManager {
   }
 
   async listRecoveryItems(): Promise<ManualRecoveryEntry[]> {
-    return await readManualRecoveryEntries(this.deps.accountId)
+    return await readManualRecoveryEntries(this.deps.store)
   }
 
   /**
@@ -64,12 +66,11 @@ export class RecoveryManager {
     detail: ManualRecoveryDetail,
     options?: QuarantineOptions,
   ): Promise<void> {
-    const accountId = this.deps.accountId
     if (!itemId) return
 
     try {
       const { changed } = await upsertManualRecoveryEntry(
-        accountId,
+        this.deps.store,
         { itemId, detail, kind, serverVersion: options?.serverVersion },
       )
       if (changed) await this.pushRecoveryItems()
@@ -81,11 +82,10 @@ export class RecoveryManager {
 
   /** Clears the item's entry, whatever its kind, and announces the change */
   async unquarantine(itemId: ItemId): Promise<void> {
-    const accountId = this.deps.accountId
     if (!itemId) return
 
     try {
-      await removeManualRecoveryEntryByItemId(accountId, itemId)
+      await removeManualRecoveryEntryByItemId(this.deps.store, itemId)
     } catch (error) {
       log.error(`Failed to remove manual recovery entry for item ${itemId}:`, error)
       throw error
@@ -96,15 +96,14 @@ export class RecoveryManager {
 
   /** Clears the items' entries that `match` accepts, leaving any other entry for them in place */
   async resolveQuarantines(itemIds: ItemId[], match: ManualRecoveryMatch): Promise<void> {
-    const accountId = this.deps.accountId
     const uniqueItemIds = Array.from(new Set(itemIds.filter(id => Boolean(id))))
     if (uniqueItemIds.length === 0) return
 
-    if (await readManualRecoveryCount(accountId) === 0) return
+    if (await readManualRecoveryCount(this.deps.store) === 0) return
 
     let removedAny = false
     for (const itemId of uniqueItemIds) {
-      const removed = await removeManualRecoveryEntryIfMatches(accountId, itemId, match)
+      const removed = await removeManualRecoveryEntryIfMatches(this.deps.store, itemId, match)
       if (removed) removedAny = true
     }
 

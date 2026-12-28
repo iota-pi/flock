@@ -1,6 +1,6 @@
-import { isAbortError } from '../utils/abort'
-import { createLogger } from '../utils/logger'
-import { runStorageOperation } from '../utils/storageManager'
+import { isAbortError } from './abort'
+import { createLogger } from './logger'
+import { runStorageOperation } from './storageManager'
 
 const log = createLogger('IndexedDBConnection')
 
@@ -12,7 +12,12 @@ export interface IndexedDBConnectionOptions {
   label: string
   /** Without it the database opens at its current version, or at 1 if it's new */
   version?: number
-  /** Creates and removes stores, when the database is new or older than `version` */
+  /**
+   * Without `version`: a store to add, at the next version, to a database that lacks it. localforage
+   * does the same, and keeps several stores in one database, so it can leave one without this store.
+   */
+  requiredStore?: string
+  /** Creates and removes stores, when the database is new, older than `version` or lacks `requiredStore` */
   upgrade: (db: IDBDatabase) => void
 }
 
@@ -59,9 +64,9 @@ export class IndexedDBConnection {
     if (this.opening === connection) this.opening = null
   }
 
-  private connect(): Promise<IDBDatabase> {
+  private connect(version = this.options.version): Promise<IDBDatabase> {
     return new Promise((resolve, reject) => {
-      const request = indexedDB.open(this.name, this.options.version)
+      const request = indexedDB.open(this.name, version)
       let isDeleted = false
       request.onupgradeneeded = event => {
         if (this.hasOpened && event.oldVersion === 0) {
@@ -78,11 +83,20 @@ export class IndexedDBConnection {
       request.onsuccess = () => {
         const db = request.result
         this.hasOpened = true
+        const { requiredStore } = this.options
+        if (requiredStore !== undefined && !db.objectStoreNames.contains(requiredStore)) {
+          db.close()
+          resolve(this.connect(db.version + 1))
+          return
+        }
         // Another tab is deleting the database, which an open connection would block, or its newer
         // build is upgrading it, after which this build can't open it
-        db.onversionchange = () => {
+        db.onversionchange = event => {
           log.warn(`Closing ${this.name} for another tab`)
-          this.closedReason ??= YIELDED_DATABASE_MESSAGE
+          // With `requiredStore`, an upgrade only adds a store, so the next request can reopen it
+          if (requiredStore === undefined || event.newVersion === null) {
+            this.closedReason ??= YIELDED_DATABASE_MESSAGE
+          }
           db.close()
         }
         resolve(db)
@@ -127,7 +141,15 @@ export class IndexedDBConnection {
     task: (transaction: IDBTransaction) => IDBRequest<T> | void,
   ): Promise<T | undefined> {
     return new Promise((resolve, reject) => {
-      const request = task(transaction)
+      let request: IDBRequest<T> | void
+      try {
+        request = task(transaction)
+      } catch (error) {
+        reject(error)
+        // Or the requests it made before it threw would still commit
+        transaction.abort()
+        return
+      }
       // A failed request aborts its transaction, which then has the request's error
       transaction.onabort = () => {
         const { error } = transaction
