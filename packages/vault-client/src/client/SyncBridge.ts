@@ -106,7 +106,7 @@ export class SyncBridgeService<TDoc extends VaultDoc = VaultDoc, TMeta extends V
       onDisplaced: () => {
         this.sink.onDisplaced?.()
       },
-      onReady: () => {
+      onReady: ({ startedOnline }) => {
         this.localDataFailures.clear()
         this.stopLateSessionListener ??= onLateSession(() => {
           fireAndForget(this.handleLateSession(), 'SyncBridge:handleLateSession')
@@ -136,7 +136,7 @@ export class SyncBridgeService<TDoc extends VaultDoc = VaultDoc, TMeta extends V
           onKeyringChange: () => {
             fireAndForget(this.handleKeyringUpdate(), 'SyncBridge:handleKeyringUpdate')
           },
-        })
+        }, { startedOnline })
       },
       onShutdownCleanup: shutdownOptions => {
         if (!shutdownOptions?.internalRestart) {

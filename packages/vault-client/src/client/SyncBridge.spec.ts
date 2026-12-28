@@ -182,6 +182,57 @@ describe('SyncBridge', () => {
     onLineSpy.mockRestore()
   })
 
+  describe('a network change while the worker is starting', () => {
+    /** Starts sync, changing the online state while the worker opens the account's docs or loads its items */
+    async function startThrough(
+      change: { from: boolean, to: boolean },
+      during: 'initRepo' | 'bootstrapItems',
+    ): Promise<void> {
+      const onLine = vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(change.from)
+      const step = Promise.withResolvers<void>()
+      mockSyncApi[during].mockClear().mockReturnValueOnce(step.promise)
+      const started = SyncBridge.initialize('test-account')
+      await vi.waitFor(() => expect(mockSyncApi[during]).toHaveBeenCalled())
+      onLine.mockReturnValue(change.to)
+      window.dispatchEvent(new Event(change.to ? 'online' : 'offline'))
+      step.resolve()
+      await started
+      await flushPromises()
+    }
+
+    it.each(['initRepo', 'bootstrapItems'] as const)('tells the worker it came online during %s', async during => {
+      await startThrough({ from: false, to: true }, during)
+      expect(mockSyncApi.setOnlineState).toHaveBeenLastCalledWith(true)
+    })
+
+    it('recovers the session and syncs, as for any reconnect', async () => {
+      await startThrough({ from: false, to: true }, 'bootstrapItems')
+      expect(attemptSessionRecovery).toHaveBeenCalledExactlyOnceWith('test-account')
+      expect(mockSyncApi.flushSync).toHaveBeenCalledTimes(1)
+    })
+
+    it('tells the worker it went offline', async () => {
+      await startThrough({ from: true, to: false }, 'bootstrapItems')
+      expect(mockSyncApi.setOnlineState).toHaveBeenLastCalledWith(false)
+      expect(attemptSessionRecovery).not.toHaveBeenCalled()
+    })
+
+    it('tells a restarted worker, though the page was already listening', async () => {
+      vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(true)
+      await SyncBridge.initialize('other-account')
+      await startThrough({ from: false, to: true }, 'bootstrapItems')
+      expect(mockSyncApi.setOnlineState).toHaveBeenLastCalledWith(true)
+    })
+
+    it('reports nothing more when the state is the one the worker started with', async () => {
+      vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(true)
+      await SyncBridge.initialize('test-account')
+      await flushPromises()
+      expect(mockSyncApi.setOnlineState).toHaveBeenCalledExactlyOnceWith(true)
+      expect(attemptSessionRecovery).not.toHaveBeenCalled()
+    })
+  })
+
   describe('reconnect coordination', () => {
     it('coordinates session recovery, warning clearing, sync flush, and reencryption on reconnect', async () => {
       vi.mocked(attemptSessionRecovery).mockResolvedValue(true)

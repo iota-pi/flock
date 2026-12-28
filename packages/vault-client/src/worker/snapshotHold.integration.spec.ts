@@ -461,6 +461,23 @@ describe('holding a snapshot until the server\'s has merged', () => {
         expect(await newcomer.read(itemId)).toMatchObject({ title: 'first' })
       })
 
+      it('replaces it with the tombstone if the item was deleted, without listing it again', async () => {
+        const { a, itemId } = await itemWithBrokenServerCopy({ isHeld })
+        await a.edit(itemId, { deleted: true })
+
+        await a.services.itemOperations.forceOverwriteRecoveryItem(itemId)
+        expect(await a.liveIds()).not.toContain(itemId)
+        expect(await a.tombstoneIds()).toContain(itemId)
+        expect(await a.quarantined()).toEqual([])
+
+        await a.sync()
+        const newcomer = await startDevice('device-c')
+        await newcomer.sync()
+        expect(await newcomer.liveIds()).not.toContain(itemId)
+        const { manifest } = server.fetchManifest({ account: 'any' })
+        expect(manifest.find(entry => entry.itemId === itemId)?.isDeleted).toBe(true)
+      })
+
       it('still replaces it after a crash straight after the overwrite', async () => {
         const { a, itemId, version } = await itemWithBrokenServerCopy({ isHeld })
 

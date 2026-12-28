@@ -413,7 +413,8 @@ export class ItemReconciler {
     { isMissingDeps, applyFailed, hasRowsLeft }: HealOutcome,
   ): Promise<void> {
     if (!isMissingDeps && !hasRowsLeft && !item.isUnmerged) {
-      this.items.delete(itemId)
+      // A fetch asked for since this run's fetches (the user's retry, say) is still to come
+      if (item.snapshotDueAt !== 0) this.items.delete(itemId)
       await this.deps.recoveryManager.resolveQuarantines([itemId], MISSING_CHANGES_KINDS)
       return
     }

@@ -31,14 +31,23 @@ export class SyncDOMListeners {
   private lastActivityReportAt = -Infinity
   private eventSequence = 0
 
-  /** Starts listening. When already listening (the worker restarted), only replaces the callbacks. */
-  start(callbacks: SyncDOMListenersCallbacks): void {
+  /**
+   * Starts listening. When already listening (the worker restarted), only replaces the callbacks.
+   * `startedOnline` is the online state the worker was started with. A change since then is handled now,
+   * since its event came before anything listened, or before the worker could be told.
+   */
+  start(callbacks: SyncDOMListenersCallbacks, { startedOnline }: { startedOnline: boolean }): void {
     this.callbacks = callbacks
     if (!this.listening) {
       this.listening = new AbortController()
       this.addListeners(this.listening.signal)
     }
     callbacks.onVisibilityChange(document.visibilityState !== 'hidden', false)
+    if (getOnlineState() !== startedOnline) this.reportNetworkChange()
+  }
+
+  private reportNetworkChange(): void {
+    fireAndForget(this.handleNetworkChange(), 'SyncDOMListeners:handleNetworkChange')
   }
 
   stop(): void {
@@ -50,11 +59,8 @@ export class SyncDOMListeners {
   }
 
   private addListeners(signal: AbortSignal): void {
-    const handleNetworkEvent = () => {
-      fireAndForget(this.handleNetworkChange(), 'SyncDOMListeners:handleNetworkChange')
-    }
-    window.addEventListener('online', handleNetworkEvent, { signal })
-    window.addEventListener('offline', handleNetworkEvent, { signal })
+    window.addEventListener('online', () => this.reportNetworkChange(), { signal })
+    window.addEventListener('offline', () => this.reportNetworkChange(), { signal })
 
     document.addEventListener('visibilitychange', () => {
       this.reportHidden()
