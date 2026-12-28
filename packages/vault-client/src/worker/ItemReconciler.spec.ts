@@ -64,6 +64,7 @@ describe('ItemReconciler', () => {
       recoveryManager: recoveryManager as unknown as ItemReconcilerDeps['recoveryManager'],
       fetchSnapshots,
       onWorkDue,
+      onKeyVersionMissing: vi.fn(),
       onHealingChange,
       ...overrides,
     })
@@ -184,6 +185,7 @@ describe('ItemReconciler', () => {
       itemSyncState: state,
       onItemApplied: vi.fn(),
       onItemsDeleted: vi.fn().mockResolvedValue(undefined),
+      isUnindexed: () => false,
     })
     reconciler = createReconciler({ incoming: realIncoming, itemSyncState: state })
     await reconciler.park(entry(1), 'missingDeps')

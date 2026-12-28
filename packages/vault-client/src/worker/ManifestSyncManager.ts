@@ -63,7 +63,7 @@ export interface ManifestSyncManagerDeps {
   /** What only the migration app's syncs do, none of it in the main app */
   legacy?: LegacySyncSteps
   /** Called, without waiting for it, after a sync in which every item hydrated */
-  onSyncedWithoutFailures?: () => void
+  onSyncedWithoutFailures: () => void
 }
 
 export interface ManifestSyncRequest {
@@ -255,7 +255,7 @@ export class ManifestSyncManager {
     const success = hasAppliedDeletes && hasMergedAll
     if (success) {
       await this.deps.indexManager.updateLastManifestSyncTime(Date.now())
-      this.deps.onSyncedWithoutFailures?.()
+      this.deps.onSyncedWithoutFailures()
     } else {
       log.warn('Some items failed to sync; lastManifestSyncTime not updated to allow retry')
     }

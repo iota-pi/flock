@@ -1,4 +1,4 @@
-import { AutomergeIndexManager, mergeIndexDocuments } from './AutomergeIndexManager'
+import { AutomergeIndexManager, mergeIndexDocuments, type AutomergeIndexManagerOptions } from './AutomergeIndexManager'
 import type { IndexStore } from '../stores/IndexStore'
 import type { AutomergeIndexDocument } from './AutomergeDocStore'
 import type { ItemId } from '@vault/shared'
@@ -45,6 +45,16 @@ describe('AutomergeIndexManager', () => {
   }
   let indexStore: IndexStore
 
+  function createManager(callbacks: Partial<AutomergeIndexManagerOptions> = {}): AutomergeIndexManager {
+    return new AutomergeIndexManager({
+      accountId,
+      indexStore,
+      onIndexUpdated: vi.fn(),
+      onMetadataUpdated: vi.fn(),
+      ...callbacks,
+    })
+  }
+
   beforeEach(() => {
     mockStore = {
       data: null,
@@ -59,7 +69,7 @@ describe('AutomergeIndexManager', () => {
   })
 
   it('should initialize empty snapshot if store is empty', async () => {
-    const manager = new AutomergeIndexManager({ accountId, indexStore })
+    const manager = createManager()
     const snapshot = await manager.getIndexSnapshot()
 
     expect(snapshot).toEqual({
@@ -72,7 +82,7 @@ describe('AutomergeIndexManager', () => {
   })
 
   it('should ensure index document is created', async () => {
-    const manager = new AutomergeIndexManager({ accountId, indexStore })
+    const manager = createManager()
     await manager.ensureIndexDocument()
 
     expect(mockStore.saveIndex).toHaveBeenCalledTimes(1)
@@ -82,7 +92,7 @@ describe('AutomergeIndexManager', () => {
 
   it('should add item IDs and call onIndexUpdated callback', async () => {
     const onIndexUpdated = vi.fn()
-    const manager = new AutomergeIndexManager({ accountId, indexStore, onIndexUpdated: onIndexUpdated })
+    const manager = createManager({ onIndexUpdated })
 
     await manager.addItemIds(['item-1' as ItemId, 'item-2' as ItemId])
 
@@ -98,7 +108,7 @@ describe('AutomergeIndexManager', () => {
 
   it('should remove item IDs', async () => {
     const onIndexUpdated = vi.fn()
-    const manager = new AutomergeIndexManager({ accountId, indexStore, onIndexUpdated: onIndexUpdated })
+    const manager = createManager({ onIndexUpdated })
 
     await manager.addItemIds(['item-1' as ItemId, 'item-2' as ItemId])
 
@@ -111,7 +121,7 @@ describe('AutomergeIndexManager', () => {
   })
 
   it('should track tombstone IDs when items are removed and clear them if re-added', async () => {
-    const manager = new AutomergeIndexManager({ accountId, indexStore })
+    const manager = createManager()
 
     await manager.addItemIds(['item-a' as ItemId, 'item-b' as ItemId])
     await manager.removeItemIds(['item-a' as ItemId])
@@ -127,7 +137,7 @@ describe('AutomergeIndexManager', () => {
 
   it('should update metadata and notify listener', async () => {
     const onMetadataUpdated = vi.fn()
-    const manager = new AutomergeIndexManager({ accountId, indexStore, onMetadataUpdated: onMetadataUpdated })
+    const manager = createManager({ onMetadataUpdated })
 
     await manager.updateMetadata({ prayerGoal: 10 })
     expect(onMetadataUpdated).toHaveBeenCalledWith({ prayerGoal: 10 })
@@ -148,7 +158,7 @@ describe('AutomergeIndexManager', () => {
       mockStore.data = JSON.parse(JSON.stringify(doc))
     })
 
-    const manager = new AutomergeIndexManager({ accountId, indexStore })
+    const manager = createManager()
 
     // Launch multiple concurrent operations simultaneously
     await Promise.all([
@@ -169,7 +179,7 @@ describe('AutomergeIndexManager', () => {
   })
 
   it('should propagate errors to caller and not deadlock the queue for subsequent tasks', async () => {
-    const manager = new AutomergeIndexManager({ accountId, indexStore })
+    const manager = createManager()
 
     // First successful write
     await manager.addItemIds(['item-1' as ItemId])
@@ -190,7 +200,7 @@ describe('AutomergeIndexManager', () => {
   })
 
   it('should update manifest sync time', async () => {
-    const manager = new AutomergeIndexManager({ accountId, indexStore })
+    const manager = createManager()
     expect(await manager.getLastManifestSyncTime()).toBe(0)
 
     await manager.updateLastManifestSyncTime(987654)
@@ -198,7 +208,7 @@ describe('AutomergeIndexManager', () => {
   })
 
   it('merges a backup index without hiding newer items or reviving deleted ones', async () => {
-    const manager = new AutomergeIndexManager({ accountId, indexStore })
+    const manager = createManager()
     await manager.addItemIds(['local-new' as ItemId, 'deleted-since' as ItemId])
     await manager.removeItemIds(['deleted-since' as ItemId])
     await manager.updateMetadata({ prayerGoal: 5, localOnly: true })
@@ -228,7 +238,7 @@ describe('AutomergeIndexManager', () => {
       isWriteInProgress = false
     })
 
-    const manager = new AutomergeIndexManager({ accountId, indexStore })
+    const manager = createManager()
 
     // Start an in-flight write
     const writePromise = manager.addItemIds(['item-concurrent' as ItemId])
@@ -259,7 +269,7 @@ describe('AutomergeIndexManager', () => {
   it('reads the stored index once however many indexed items are bound at startup', async () => {
     const itemIds = Array.from({ length: 200 }, (_, i) => `item-${i}` as ItemId)
     mockStore.data = { accountId, itemIds, tombstoneIds: [], metadata: {}, lastManifestSyncTime: 0 }
-    const manager = new AutomergeIndexManager({ accountId, indexStore })
+    const manager = createManager()
 
     // What the worker does at startup: list the index, then bind (and so re-add) every item in it
     const listed = await manager.listItemIds()
@@ -271,7 +281,7 @@ describe('AutomergeIndexManager', () => {
 
   it('removes an item tombstoned already without writing', async () => {
     mockStore.data = { accountId, itemIds: [], tombstoneIds: ['gone' as ItemId], metadata: {}, lastManifestSyncTime: 0 }
-    const manager = new AutomergeIndexManager({ accountId, indexStore })
+    const manager = createManager()
 
     await manager.removeItemIds(['gone' as ItemId])
 
@@ -283,7 +293,7 @@ describe('AutomergeIndexManager', () => {
       await storeLatency()
       mockStore.data = JSON.parse(JSON.stringify(doc))
     })
-    const manager = new AutomergeIndexManager({ accountId, indexStore })
+    const manager = createManager()
     await manager.addItemIds(['item-1' as ItemId])
 
     // The add is checked against the copy only once the removal before it has finished
@@ -299,14 +309,14 @@ describe('AutomergeIndexManager', () => {
   it("keeps failing while the stored index can't be read, rather than reading it as empty", async () => {
     mockStore.data = { accountId, itemIds: ['item-1' as ItemId], tombstoneIds: [], metadata: {}, lastManifestSyncTime: 0 }
     mockStore.getIndex.mockRejectedValueOnce(new Error('unreadable'))
-    const manager = new AutomergeIndexManager({ accountId, indexStore })
+    const manager = createManager()
 
     await expect(manager.listItemIds()).rejects.toThrow('unreadable')
     expect(await manager.listItemIds()).toEqual(['item-1'])
   })
 
   it('reads the stored index again after a save fails', async () => {
-    const manager = new AutomergeIndexManager({ accountId, indexStore })
+    const manager = createManager()
     await manager.addItemIds(['item-1' as ItemId])
     mockStore.saveIndex.mockRejectedValueOnce(new Error('Storage failure'))
     await expect(manager.addItemIds(['item-2' as ItemId])).rejects.toThrow('Storage failure')
@@ -351,8 +361,8 @@ describe('AutomergeIndexManager', () => {
       })
 
       // Two independent manager instances representing Tab A and Tab B pointing to the same shared IndexStore
-      const managerA = new AutomergeIndexManager({ accountId, indexStore })
-      const managerB = new AutomergeIndexManager({ accountId, indexStore })
+      const managerA = createManager()
+      const managerB = createManager()
 
       // Tab A creates Item X and Tab B creates Item Y concurrently
       await Promise.all([
@@ -361,7 +371,7 @@ describe('AutomergeIndexManager', () => {
       ])
 
       // Each manager keeps its own copy, so what counts is the stored index
-      const snapshot = await new AutomergeIndexManager({ accountId, indexStore }).getIndexSnapshot()
+      const snapshot = await createManager().getIndexSnapshot()
 
       // Both item IDs must survive in the index; neither is clobbered
       expect(snapshot.itemIds).toContain('item-X')
@@ -387,8 +397,8 @@ describe('AutomergeIndexManager', () => {
         mockStore.data = JSON.parse(JSON.stringify(doc))
       })
 
-      const managerA = new AutomergeIndexManager({ accountId, indexStore })
-      const managerB = new AutomergeIndexManager({ accountId, indexStore })
+      const managerA = createManager()
+      const managerB = createManager()
 
       // Tab A adds item-3 while Tab B removes item-1
       await Promise.all([
@@ -396,7 +406,7 @@ describe('AutomergeIndexManager', () => {
         managerB.removeItemIds(['item-1' as ItemId]),
       ])
 
-      const snapshot = await new AutomergeIndexManager({ accountId, indexStore }).getIndexSnapshot()
+      const snapshot = await createManager().getIndexSnapshot()
       expect(snapshot.itemIds).toEqual(expect.arrayContaining(['item-2', 'item-3']))
       expect(snapshot.itemIds).not.toContain('item-1')
       expect(snapshot.itemIds).toHaveLength(2)
@@ -420,8 +430,8 @@ describe('AutomergeIndexManager', () => {
         mockStore.data = JSON.parse(JSON.stringify(doc))
       })
 
-      const managerA = new AutomergeIndexManager({ accountId, indexStore })
-      const managerB = new AutomergeIndexManager({ accountId, indexStore })
+      const managerA = createManager()
+      const managerB = createManager()
 
       // Tab A adds item-2 while Tab B updates metadata
       await Promise.all([
@@ -429,14 +439,14 @@ describe('AutomergeIndexManager', () => {
         managerB.updateMetadata({ prayerGoal: 10 }),
       ])
 
-      const snapshot = await new AutomergeIndexManager({ accountId, indexStore }).getIndexSnapshot()
+      const snapshot = await createManager().getIndexSnapshot()
       expect(snapshot.itemIds).toEqual(['item-1', 'item-2'])
       expect(snapshot.metadata).toEqual({ prayerGoal: 10 })
 
     })
 
     it('handles aborted lock request cleanly and does not deadlock queue', async () => {
-      const manager = new AutomergeIndexManager({ accountId, indexStore })
+      const manager = createManager()
 
       // Mock request to throw an abort error once
       const abortError = new Error('Index lock request timed out after 10000ms')
@@ -456,7 +466,7 @@ describe('AutomergeIndexManager', () => {
 
     it("reads this session's copy without the cross-tab lock, but writes take it", async () => {
       const lockRequestSpy = vi.spyOn(mockLockManager, 'request')
-      const manager = new AutomergeIndexManager({ accountId, indexStore })
+      const manager = createManager()
 
       await manager.getIndexSnapshot()
       await manager.listItemIds()
@@ -474,11 +484,11 @@ describe('AutomergeIndexManager', () => {
 
     it('never revives an item another engine tombstoned since this copy was read', async () => {
       mockStore.data = { accountId, itemIds: ['item-X' as ItemId], tombstoneIds: [], metadata: {}, lastManifestSyncTime: 0 }
-      const managerA = new AutomergeIndexManager({ accountId, indexStore })
+      const managerA = createManager()
       expect(await managerA.listItemIds()).toEqual(['item-X'])
 
       // A frozen tab that thawed, say, deletes X after A read its copy
-      await new AutomergeIndexManager({ accountId, indexStore }).removeItemIds(['item-X' as ItemId])
+      await createManager().removeItemIds(['item-X' as ItemId])
 
       // A's copy still has X live, so re-adding it (as binding it does) writes nothing
       mockStore.saveIndex.mockClear()

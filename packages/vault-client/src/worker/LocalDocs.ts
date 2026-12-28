@@ -122,7 +122,7 @@ function sizeOf(chunks: StoredChunk[], type: 'snapshot' | 'incremental'): number
 
 export interface LocalDocsOptions {
   /** Called when a doc gets new changes, or is added, but not when it loads */
-  onChange?: (documentId: DocumentId, doc: Doc) => void
+  onChange: (documentId: DocumentId, doc: Doc) => void
 }
 
 /**
@@ -149,7 +149,7 @@ export class LocalDocs {
   private readonly storageQueue = new KeyedAsyncMutex<DocumentId>()
   isShutDown = false
 
-  constructor(private readonly storage: DocChunkStorage, private readonly options: LocalDocsOptions = {}) {}
+  constructor(private readonly storage: DocChunkStorage, private readonly options: LocalDocsOptions) {}
 
   /** The doc, if it's loaded */
   get(documentId: DocumentId): LocalDocHandle | undefined {
@@ -218,7 +218,7 @@ export class LocalDocs {
   }
 
   private handleNewChanges(entry: DocEntry): void {
-    this.options.onChange?.(entry.doc.documentId, entry.doc.doc())
+    this.options.onChange(entry.doc.documentId, entry.doc.doc())
   }
 
   /**

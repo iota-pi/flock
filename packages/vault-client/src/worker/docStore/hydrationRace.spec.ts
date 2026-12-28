@@ -139,7 +139,7 @@ describe('Document Hydration Race Condition (C4)', () => {
     })
 
     await docStore.hydrateAutomergeDocumentBinary(itemId, baseBinary)
-    await docStore.applyIncomingChanges(itemId, changesSince(docA, baseDoc))
+    await docStore.applyIncomingChanges(itemId, changesSince(docA, baseDoc), vi.fn())
     const result = await docStore.hydrateAutomergeDocumentBinary(itemId, Automerge.save(docB))
 
     expect(result.hasLocalChanges).toBe(true)

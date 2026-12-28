@@ -1,4 +1,4 @@
-import { ManifestHydrator, REPEATED_ERROR_LIMIT, type FetchOutcome } from './ManifestHydrator'
+import { ManifestHydrator, REPEATED_ERROR_LIMIT, type FetchOutcome, type ManifestHydratorDeps } from './ManifestHydrator'
 import type { ItemId } from '@vault/shared'
 
 import { createMockKeyProvider, createMockVault } from './__test__/testUtils'
@@ -48,6 +48,29 @@ describe('ManifestHydrator', () => {
   let onDecryptionFailureSpy: any
   let onItemsSettledSpy: any
 
+  /** A hydrator over the mocks. Its callbacks do nothing unless they're given or have a spy here. */
+  function buildHydrator(overrides: Partial<ManifestHydratorDeps> = {}): ManifestHydrator {
+    return new ManifestHydrator({
+      accountId: 'acc-test',
+      apiClient: mockApiClient,
+      docStore: mockDocStore,
+      indexManager: mockIndexManager,
+      itemSyncState: mockItemSyncState,
+      snapshotSchedule: mockSnapshotSchedule,
+      keys,
+      storeItems: storeItemsSpy,
+      applyServerDeletes: applyServerDeletesSpy,
+      session: { isShutdown: false },
+      onDecryptionFailure: onDecryptionFailureSpy,
+      onItemsSettled: onItemsSettledSpy,
+      onLocalChangesFound: vi.fn(),
+      onKeyVersionMissing: vi.fn(),
+      onMigrationRequired: vi.fn(),
+      onRepeatedHydrationError: vi.fn(),
+      ...overrides,
+    })
+  }
+
   beforeEach(() => {
     vi.clearAllMocks()
     mockVault.reset()
@@ -77,38 +100,10 @@ describe('ManifestHydrator', () => {
     onDecryptionFailureSpy = vi.fn()
     onItemsSettledSpy = vi.fn()
 
-    hydrator = new ManifestHydrator({
-      accountId: 'acc-test',
-      apiClient: mockApiClient,
-      docStore: mockDocStore,
-      indexManager: mockIndexManager,
-      itemSyncState: mockItemSyncState,
-      snapshotSchedule: mockSnapshotSchedule,
-      keys,
-      storeItems: storeItemsSpy,
-      applyServerDeletes: applyServerDeletesSpy,
-      session: { isShutdown: false },
-      onDecryptionFailure: onDecryptionFailureSpy,
-      onItemsSettled: onItemsSettledSpy,
-    })
+    hydrator = buildHydrator()
   })
 
   describe('fetchSnapshots', () => {
-    function createHydrator(session: { isShutdown: boolean }) {
-      return new ManifestHydrator({
-        accountId: 'acc-test',
-        apiClient: mockApiClient,
-        docStore: mockDocStore,
-        indexManager: mockIndexManager,
-        itemSyncState: mockItemSyncState,
-        snapshotSchedule: mockSnapshotSchedule,
-        keys,
-        storeItems: storeItemsSpy,
-        applyServerDeletes: applyServerDeletesSpy,
-        session,
-      })
-    }
-
     beforeEach(() => {
       mockIndexManager.listItemIds = vi.fn().mockResolvedValue(['item-known'])
       mockIndexManager.listTombstoneIds = vi.fn().mockResolvedValue([])
@@ -173,7 +168,7 @@ describe('ManifestHydrator', () => {
     })
 
     it('never talks to the server once the session is shutting down', async () => {
-      await expect(fetchAll(createHydrator({ isShutdown: true }), ['item-known'])).rejects.toThrow(AbortError)
+      await expect(fetchAll(buildHydrator({ session: { isShutdown: true } }), ['item-known'])).rejects.toThrow(AbortError)
 
       expect(mockApiClient.fetchSnapshotsByIds).not.toHaveBeenCalled()
     })
@@ -324,20 +319,7 @@ describe('ManifestHydrator', () => {
     let decodeLegacyItem: any
 
     function createHydrator() {
-      return new ManifestHydrator({
-        accountId: 'acc-test',
-        apiClient: mockApiClient,
-        docStore: mockDocStore,
-        indexManager: mockIndexManager,
-        itemSyncState: mockItemSyncState,
-        snapshotSchedule: mockSnapshotSchedule,
-        keys,
-        storeItems: storeItemsSpy,
-        applyServerDeletes: applyServerDeletesSpy,
-        session: { isShutdown: false },
-        onDecryptionFailure: onDecryptionFailureSpy,
-        decodeLegacyItem,
-      })
+      return buildHydrator({ decodeLegacyItem })
     }
 
     beforeEach(() => {
@@ -380,20 +362,7 @@ describe('ManifestHydrator', () => {
         expect(await context.ensureKey('2')).toBe(true)
         return { type: 'person' }
       })
-      const withKeyHandler = new ManifestHydrator({
-        accountId: 'acc-test',
-        apiClient: mockApiClient,
-        docStore: mockDocStore,
-        indexManager: mockIndexManager,
-        itemSyncState: mockItemSyncState,
-        snapshotSchedule: mockSnapshotSchedule,
-        keys,
-        storeItems: storeItemsSpy,
-        applyServerDeletes: applyServerDeletesSpy,
-        session: { isShutdown: false },
-        onKeyVersionMissing,
-        decodeLegacyItem,
-      })
+      const withKeyHandler = buildHydrator({ onKeyVersionMissing, decodeLegacyItem })
 
       const result = await withKeyHandler.hydrateRemoteItem(legacyRow as any, new Set())
 
@@ -421,20 +390,7 @@ describe('ManifestHydrator', () => {
 
     it('skips legacy rows without a hook rather than quarantining them, and reports it once', async () => {
       const onMigrationRequired = vi.fn()
-      const withoutHook = new ManifestHydrator({
-        accountId: 'acc-test',
-        apiClient: mockApiClient,
-        docStore: mockDocStore,
-        indexManager: mockIndexManager,
-        itemSyncState: mockItemSyncState,
-        snapshotSchedule: mockSnapshotSchedule,
-        keys,
-        storeItems: storeItemsSpy,
-        applyServerDeletes: applyServerDeletesSpy,
-        session: { isShutdown: false },
-        onDecryptionFailure: onDecryptionFailureSpy,
-        onMigrationRequired,
-      })
+      const withoutHook = buildHydrator({ onMigrationRequired })
       mockApiClient.fetchSnapshotsByIds.mockResolvedValue({
         items: [legacyRow, { ...legacyRow, item: 'item-legacy-2' }],
       })
@@ -499,8 +455,7 @@ describe('ManifestHydrator', () => {
         mockApiClient.fetchSnapshotsByIds.mockResolvedValue({ items: [row('item-ok'), row('item-stuck')] })
         ;(isDelete ? applyServerDeletesSpy : storeItemsSpy).mockResolvedValue(['item-stuck'])
         const onRepeatedHydrationError = vi.fn()
-        const storing = new ManifestHydrator({
-          ...hydrator['deps'],
+        const storing = buildHydrator({
           decodeLegacyItem: async () => ({ type: 'person' }),
           onRepeatedHydrationError,
         })
@@ -661,19 +616,7 @@ describe('ManifestHydrator', () => {
 
       beforeEach(() => {
         onRepeatedHydrationError = vi.fn()
-        hydrator = new ManifestHydrator({
-          accountId: 'acc-test',
-          apiClient: mockApiClient,
-          docStore: mockDocStore,
-          indexManager: mockIndexManager,
-          itemSyncState: mockItemSyncState,
-          snapshotSchedule: mockSnapshotSchedule,
-          keys,
-          storeItems: storeItemsSpy,
-          applyServerDeletes: applyServerDeletesSpy,
-          session: { isShutdown: false },
-          onRepeatedHydrationError,
-        })
+        hydrator = buildHydrator({ onRepeatedHydrationError })
         mockApiClient.fetchSnapshotsByIds.mockResolvedValue({
           items: [{ item: 'item-err', version: 7, snapshot: { iv: 'iv', cipher: 'cipher' } }],
         })

@@ -46,6 +46,21 @@ describe('SyncLogPuller', () => {
   let onRowsLost: AnyMock
   let puller: SyncLogPuller
 
+  function createPuller(overrides: Partial<SyncLogPullerDeps> = {}): SyncLogPuller {
+    return new SyncLogPuller({
+      cursorStore: cursorStore as unknown as SyncLogPullerDeps['cursorStore'],
+      keys: keys as unknown as KeyProvider,
+      session,
+      incoming: incoming as unknown as SyncLogPullerDeps['incoming'],
+      reconciler: reconciler as unknown as SyncLogPullerDeps['reconciler'],
+      onRowsLost,
+      itemSyncState: itemSyncState as unknown as SyncLogPullerDeps['itemSyncState'],
+      onKeyVersionMissing: vi.fn(),
+      onRemoteChangesApplied,
+      ...overrides,
+    })
+  }
+
   beforeEach(async () => {
     session = new SyncSessionState()
     stored = { cursor: 0, lastPullAt: NOW - 1000 }
@@ -68,16 +83,7 @@ describe('SyncLogPuller', () => {
     itemSyncState = { save: vi.fn().mockResolvedValue(undefined) }
     onRemoteChangesApplied = vi.fn()
     onRowsLost = vi.fn()
-    puller = new SyncLogPuller({
-      cursorStore: cursorStore as unknown as SyncLogPullerDeps['cursorStore'],
-      keys: keys as unknown as KeyProvider,
-      session,
-      incoming: incoming as unknown as SyncLogPullerDeps['incoming'],
-      reconciler: reconciler as unknown as SyncLogPullerDeps['reconciler'],
-      onRowsLost,
-      itemSyncState: itemSyncState as unknown as SyncLogPullerDeps['itemSyncState'],
-      onRemoteChangesApplied,
-    })
+    puller = createPuller()
     await puller.loadState()
   })
 
@@ -300,15 +306,7 @@ describe('SyncLogPuller', () => {
 
     it('expects gaps while catching up, and requests no manifest sync', async () => {
       stored = { cursor: 0, lastPullAt: null }
-      const fresh = new SyncLogPuller({
-        cursorStore: cursorStore as unknown as SyncLogPullerDeps['cursorStore'],
-        keys: keys as unknown as KeyProvider,
-        session,
-        incoming: incoming as unknown as SyncLogPullerDeps['incoming'],
-        reconciler: reconciler as unknown as SyncLogPullerDeps['reconciler'],
-        onRowsLost,
-        itemSyncState: itemSyncState as unknown as SyncLogPullerDeps['itemSyncState'],
-      })
+      const fresh = createPuller()
       await fresh.loadState()
       fresh.onCatchUpSynced()
 
@@ -323,15 +321,7 @@ describe('SyncLogPuller', () => {
   describe('catch-up', () => {
     it('needs a manifest sync with no record of a finished pull', async () => {
       stored = { cursor: 3, lastPullAt: null }
-      const fresh = new SyncLogPuller({
-        cursorStore: cursorStore as unknown as SyncLogPullerDeps['cursorStore'],
-        keys: keys as unknown as KeyProvider,
-        session,
-        incoming: incoming as unknown as SyncLogPullerDeps['incoming'],
-        reconciler: reconciler as unknown as SyncLogPullerDeps['reconciler'],
-        onRowsLost,
-        itemSyncState: itemSyncState as unknown as SyncLogPullerDeps['itemSyncState'],
-      })
+      const fresh = createPuller()
       await fresh.loadState()
 
       expect(fresh.isCaughtUp).toBe(false)
@@ -357,15 +347,7 @@ describe('SyncLogPuller', () => {
     it('stays caught up until the end of the log, then goes by the last finished pull', async () => {
       stored = { cursor: 0, lastPullAt: null }
       await puller.shutdown({ clearLocalData: true })
-      const fresh = new SyncLogPuller({
-        cursorStore: cursorStore as unknown as SyncLogPullerDeps['cursorStore'],
-        keys: keys as unknown as KeyProvider,
-        session,
-        incoming: incoming as unknown as SyncLogPullerDeps['incoming'],
-        reconciler: reconciler as unknown as SyncLogPullerDeps['reconciler'],
-        onRowsLost,
-        itemSyncState: itemSyncState as unknown as SyncLogPullerDeps['itemSyncState'],
-      })
+      const fresh = createPuller()
       puller = fresh
       await fresh.loadState()
       fresh.onCatchUpSynced()
@@ -561,16 +543,9 @@ describe('SyncLogPuller', () => {
           itemSyncState: state,
           onItemApplied: vi.fn(),
           onItemsDeleted: vi.fn().mockResolvedValue(undefined),
+          isUnindexed: () => false,
         })
-        realPuller = new SyncLogPuller({
-          cursorStore: cursorStore as unknown as SyncLogPullerDeps['cursorStore'],
-          keys: keys as unknown as KeyProvider,
-          session,
-          incoming: realIncoming,
-          reconciler: reconciler as unknown as SyncLogPullerDeps['reconciler'],
-          onRowsLost,
-          itemSyncState: state,
-        })
+        realPuller = createPuller({ incoming: realIncoming, itemSyncState: state })
       })
 
       afterEach(async () => {

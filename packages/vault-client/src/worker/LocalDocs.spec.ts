@@ -122,7 +122,7 @@ describe('LocalDocs', () => {
   describe('handles', () => {
     const adapters: ReturnType<TestDisk['openAdapter']>[] = []
 
-    function start(options: LocalDocsOptions = {}, onOpenFailure?: () => void) {
+    function start(options: LocalDocsOptions = { onChange: vi.fn() }, onOpenFailure?: () => void) {
       const adapter = disk.openAdapter(undefined, onOpenFailure)
       adapters.push(adapter)
       return { adapter, docs: new LocalDocs(adapter, options) }
@@ -289,7 +289,7 @@ describe('LocalDocs', () => {
       const onOpenFailure = vi.fn()
       const syncState = [id, 'sync-state', 'peer']
       await disk.writeUnreadable(syncState)
-      const { docs, adapter } = start({}, onOpenFailure)
+      const { docs, adapter } = start(undefined, onOpenFailure)
 
       const handle = await docs.find(id)
 

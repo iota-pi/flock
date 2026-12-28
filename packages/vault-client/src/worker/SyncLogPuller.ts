@@ -53,12 +53,12 @@ export interface SyncLogPullerDeps {
   onRowsLost: () => void
   /** Stores the `pulledAt` S2 records applying rows set, which has to happen before the cursor moves past their rows */
   itemSyncState: Pick<ItemSyncState, 'save'>
-  onKeyVersionMissing?: (kver: string) => void
+  onKeyVersionMissing: (kver: string) => void
   /**
    * Called once a page with the items it applied changes other devices pushed to. A failure fails the
    * page, and the items are reported again with the next one.
    */
-  onRemoteChangesApplied?: (itemIds: ItemId[]) => Promise<void>
+  onRemoteChangesApplied: (itemIds: ItemId[]) => Promise<void>
 }
 
 /** What the rows of one page share */
@@ -281,7 +281,7 @@ export class SyncLogPuller {
   /** Reports the applied items, keeping them for the next page if that fails, since the cursor has passed their rows */
   private async reportApplied(): Promise<void> {
     if (this.unreportedItems.size === 0) return
-    await this.deps.onRemoteChangesApplied?.(Array.from(this.unreportedItems))
+    await this.deps.onRemoteChangesApplied(Array.from(this.unreportedItems))
     this.unreportedItems.clear()
   }
 

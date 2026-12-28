@@ -305,9 +305,10 @@ export function createTestDocStore(
   overrides?: Partial<AutomergeDocStoreOptions>,
 ): AutomergeDocStore {
   return new AutomergeDocStore({
-    docs: new LocalDocs(storage),
+    docs: new LocalDocs(storage, { onChange: () => {} }),
     storageAdapter: storage,
     codec: passthroughCodec,
+    onLocalDataMissing: () => {},
     ...overrides,
   })
 }

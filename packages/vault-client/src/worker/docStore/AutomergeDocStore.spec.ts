@@ -377,7 +377,7 @@ describe('AutomergeDocStore', () => {
   })
 
   it('leaves the docs running when it shuts down, since their storage closes them', async () => {
-    const docs = new LocalDocs(storage)
+    const docs = new LocalDocs(storage, { onChange: vi.fn() })
     const shutdown = vi.spyOn(docs, 'shutdown')
     createTestDocStore(storage, { docs }).shutdown()
     expect(shutdown).not.toHaveBeenCalled()
@@ -414,8 +414,8 @@ describe('AutomergeDocStore', () => {
       const edited = Automerge.change(Automerge.clone(start), d => { d.a = 1 })
       const row = concatenate(Automerge.getChangesSince(edited, Automerge.getHeads(start)))
 
-      await docStore.applyIncomingChanges(itemId, row)
-      const result = await docStore.applyIncomingChanges(itemId, row)
+      await docStore.applyIncomingChanges(itemId, row, vi.fn())
+      const result = await docStore.applyIncomingChanges(itemId, row, vi.fn())
 
       expect(result).toEqual({ status: 'applied', addedChanges: false })
     })
@@ -427,7 +427,7 @@ describe('AutomergeDocStore', () => {
       handle.change(d => { d.local = true })
       const edited = Automerge.change(Automerge.clone(start), d => { d.remote = true })
 
-      await docStore.applyIncomingChanges(itemId, concatenate(Automerge.getChangesSince(edited, Automerge.getHeads(start))))
+      await docStore.applyIncomingChanges(itemId, concatenate(Automerge.getChangesSince(edited, Automerge.getHeads(start))), vi.fn())
 
       expect(await docStore.readItemSnapshot(itemId)).toMatchObject({ local: true, remote: true })
     })
@@ -451,6 +451,7 @@ describe('AutomergeDocStore', () => {
       const result = await docStore.applyIncomingChanges(
         itemId,
         concatenate(Automerge.getChangesSince(edited, Automerge.getHeads(start))),
+        vi.fn(),
       )
 
       expect(result).toEqual({ status: 'missingDeps' })
@@ -466,7 +467,7 @@ describe('AutomergeDocStore', () => {
       const child = Automerge.change(Automerge.clone(parent), d => { d.b = 2 })
       const orphan = concatenate(Automerge.getChangesSince(child, Automerge.getHeads(parent)))
 
-      expect(await docStore.applyIncomingChanges(itemId, orphan)).toEqual({ status: 'missingDeps' })
+      expect(await docStore.applyIncomingChanges(itemId, orphan, vi.fn())).toEqual({ status: 'missingDeps' })
       expect((await docStore.getMissingDeps(itemId)).length).toBe(1)
 
       await docStore.hydrateAutomergeDocumentBinary(itemId, Automerge.save(parent))

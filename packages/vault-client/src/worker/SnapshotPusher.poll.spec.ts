@@ -76,7 +76,7 @@ function createSnapshots(
   db: ItemRecordsDb,
   options: { runPollNow?: (target: Snapshots) => Promise<void> } = {},
 ): Snapshots {
-  const { docStore, keys, codec = passthroughCodec, onDueChanged, ...deps } = context
+  const { docStore, keys, codec = passthroughCodec, onDueChanged = vi.fn(), ...deps } = context
   const session = new SyncSessionState()
   const state = new ItemSyncState({ db, session })
   const schedule = new SnapshotSchedule({ state, session, onDueChanged })
