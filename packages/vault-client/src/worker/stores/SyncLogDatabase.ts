@@ -6,7 +6,7 @@ import {
 } from '../../shared/syncLogStorage'
 import type { ItemSyncRecord } from './itemSyncRecords'
 import { runStorageOperation } from '../../utils/storageManager'
-import { IndexedDBConnection } from '../IndexedDBConnection'
+import { IndexedDBConnection } from '../../utils/IndexedDBConnection'
 
 /** 2 added the `items` store, and 3 removed `snapshot-rechecks` */
 const DB_VERSION = 3

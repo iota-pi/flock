@@ -18,6 +18,9 @@ import * as Automerge from '@automerge/automerge/slim'
 import type { AutomergeDocStore } from './docStore'
 import * as docStoreModule from './docStore'
 
+/** Never opened, as its functions are mocked */
+const recoveryStore = manualRecoveryStoreModule.createManualRecoveryStore('test-account')
+
 const mockPutSnapshots = vi.fn()
 
 const mockUpsertManualRecoveryEntry = vi.fn().mockResolvedValue({ entry: { id: 'mock-entry' }, changed: true })
@@ -132,6 +135,7 @@ beforeEach(() => {
     upsertManualRecoveryEntry: (...args: any[]) => mockUpsertManualRecoveryEntry(...args),
     removeManualRecoveryEntryIfMatches: (...args: any[]) => mockRemoveManualRecoveryEntryIfMatches(...args),
     readManualRecoveryEntries: (...args: any[]) => mockReadManualRecoveryEntries(...args),
+    readManualRecoveryCount: async () => 0,
   })
   spyOnExports(Automerge, {
     save: vi.fn().mockReturnValue(new Uint8Array([1, 2, 3])),
@@ -191,7 +195,7 @@ describe('SnapshotPusher in a poll', () => {
       onSnapshotStored: vi.fn(),
       conflicts: { settle: vi.fn().mockResolvedValue([]) },
       eventHub: mockEventHub,
-      recoveryManager: new RecoveryManager({ accountId: 'test-account', eventHub: mockEventHub as any }),
+      recoveryManager: new RecoveryManager({ store: recoveryStore, eventHub: mockEventHub as any }),
       apiClient: new SyncApiClient(),
       keys,
       onDueChanged: () => onDueChanged(),

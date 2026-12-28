@@ -1,22 +1,12 @@
-import { createRequire } from 'node:module'
 import { IDBFactory, IDBKeyRange as FakeIDBKeyRange } from 'fake-indexeddb'
 import { deleteDatabase } from '../utils/deleteDatabase'
 import { closeUnexpectedly, collectConnections, listDatabaseNames } from '../worker/__test__/closedDatabase'
+import { loadLocalForage } from '../worker/__test__/realLocalForage'
 import { mockLocalForage } from '../worker/__test__/testUtils'
 import { clearAccountStore, createAccountStore, getAccountDatabaseName } from './createAccountStore'
 
-const nodeRequire = createRequire(import.meta.url)
-
-/** A new copy of localforage, as in a new worker. It keeps the `indexedDB` it finds when it loads. */
-function loadLocalForage(): LocalForage {
-  const path = nodeRequire.resolve('localforage')
-  delete nodeRequire.cache[path]
-  const loaded = nodeRequire(path) as LocalForage
-  delete nodeRequire.cache[path]
-  return loaded
-}
-
-describe.each(['sync-metadata', 'manual-recovery-items'])('the %s store with real localforage', storeName => {
+describe('the sync-metadata store with real localforage', () => {
+  const storeName = 'sync-metadata'
   const accountId = 'account-1'
   const name = getAccountDatabaseName(storeName, accountId)
   let store: LocalForage

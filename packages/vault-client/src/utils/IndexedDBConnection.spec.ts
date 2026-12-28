@@ -1,8 +1,8 @@
 import { IDBDatabase as FakeIDBDatabase, IDBFactory } from 'fake-indexeddb'
-import { isAbortError } from '../utils/abort'
-import { deleteDatabase } from '../utils/deleteDatabase'
-import * as storageManager from '../utils/storageManager'
-import { closeUnexpectedly, collectConnections, failingRequest, listDatabaseNames, watchCommits } from './__test__/closedDatabase'
+import { isAbortError } from './abort'
+import { deleteDatabase } from './deleteDatabase'
+import * as storageManager from './storageManager'
+import { closeUnexpectedly, collectConnections, failingRequest, listDatabaseNames, watchCommits } from '../worker/__test__/closedDatabase'
 import { IndexedDBConnection } from './IndexedDBConnection'
 
 const NAME = 'test-db'
@@ -91,11 +91,13 @@ describe('IndexedDBConnection', () => {
       await expect(running).rejects.toMatchObject({ name: 'UnknownError' })
     })
 
-    it('rejects with what the task throws', async () => {
+    it('rejects with what the task throws, storing nothing', async () => {
       const error = new Error('Task failed')
-      await expect(connection.run(STORE, 'readwrite', () => {
+      await expect(connection.run(STORE, 'readwrite', transaction => {
+        transaction.objectStore(STORE).put('1', 'a')
         throw error
       })).rejects.toBe(error)
+      expect(await get()).toBeUndefined()
     })
 
     it.each([
@@ -257,6 +259,63 @@ describe('IndexedDBConnection', () => {
 
       expect(await get('a', newer)).toBe('1')
       await expect(get()).rejects.toThrow('another tab')
+    })
+  })
+
+  describe('with a required store', () => {
+    const OTHER = 'others'
+
+    function createRequiring(requiredStore: string): IndexedDBConnection {
+      const result = new IndexedDBConnection(NAME, {
+        label: 'test database',
+        requiredStore,
+        upgrade: db => {
+          db.createObjectStore(requiredStore)
+        },
+      })
+      created.push(result)
+      return result
+    }
+
+    it('creates it in a new database, and leaves the version of one that has it', async () => {
+      const first = createRequiring(STORE)
+      await put('1', 'a', first)
+      expect((await first.open()).version).toBe(1)
+
+      const second = createRequiring(STORE)
+      expect(await get('a', second)).toBe('1')
+      expect((await second.open()).version).toBe(1)
+    })
+
+    it('adds it to a database without it, whose connections reopen', async () => {
+      const first = createRequiring(STORE)
+      await put('1', 'a', first)
+
+      const others = [createRequiring(OTHER), createRequiring(OTHER)]
+      const counts = others.map(each => each.run(OTHER, 'readonly', transaction => transaction.objectStore(OTHER).count()))
+      expect(await Promise.all(counts)).toEqual([0, 0])
+
+      expect((await others[0].open()).version).toBe(2)
+      expect(await get('a', first)).toBe('1')
+    })
+
+    it('never recreates the database if it is deleted after an upgrade', async () => {
+      const first = createRequiring(STORE)
+      await put('1', 'a', first)
+      await createRequiring(OTHER).open()
+      await deleteDatabase(NAME)
+
+      await expect(get('a', first)).rejects.toThrow('deleted')
+      expect(await listDatabaseNames()).not.toContain(NAME)
+    })
+
+    it('closes for good for a deletion', async () => {
+      const first = createRequiring(STORE)
+      await put('1', 'a', first)
+      await deleteDatabase(NAME)
+
+      await expect(get('a', first)).rejects.toThrow('another tab')
+      expect(await listDatabaseNames()).not.toContain(NAME)
     })
   })
 

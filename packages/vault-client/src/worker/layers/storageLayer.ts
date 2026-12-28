@@ -1,4 +1,6 @@
 import { settingsDocId, type ItemId } from '@vault/shared'
+import { createManualRecoveryStore } from '../../shared/manualRecoveryStore'
+import type { KeyValueStore } from '../../utils/KeyValueStore'
 import { AccountSettings } from '../AccountSettings'
 import { AutomergeDocStore, AutomergeIndexManager, type RepoDoc } from '../docStore'
 import { ItemOperations } from '../ItemOperations'
@@ -33,6 +35,8 @@ export interface StorageLayer {
   docs: LocalDocs
   docStore: AutomergeDocStore
   indexManager: AutomergeIndexManager
+  /** Only `recoveryManager` uses it */
+  manualRecoveryStore: KeyValueStore
   recoveryManager: RecoveryManager
   oversizedItems: OversizedItems
   /** Here rather than in the snapshot layer, because the layers before that one mark items due */
@@ -72,7 +76,8 @@ export function buildStorageLayer(context: LayerContext, deps: StorageLayerDeps)
     onMetadataUpdated: metadata => signals.raise.metadataUpdated(metadata),
   })
 
-  const recoveryManager = new RecoveryManager({ accountId, eventHub: clientEventHub })
+  const manualRecoveryStore = createManualRecoveryStore(accountId)
+  const recoveryManager = new RecoveryManager({ store: manualRecoveryStore, eventHub: clientEventHub })
   const oversizedItems = new OversizedItems({ recoveryManager, eventHub: clientEventHub })
 
   const snapshotSchedule = new SnapshotSchedule({
@@ -126,6 +131,7 @@ export function buildStorageLayer(context: LayerContext, deps: StorageLayerDeps)
     docs,
     docStore,
     indexManager,
+    manualRecoveryStore,
     recoveryManager,
     oversizedItems,
     snapshotSchedule,

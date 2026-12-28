@@ -6,6 +6,9 @@ import { settingsDocId, type ItemId } from '@vault/shared'
 import * as manualRecoveryStoreModule from '../shared/manualRecoveryStore'
 import { spyOnExports } from '../../test/moduleMocks'
 
+/** Never opened, as its functions are mocked */
+const recoveryStore = manualRecoveryStoreModule.createManualRecoveryStore('account-1')
+
 const mockReadManualRecoveryEntries = vi.fn()
 const mockReadManualRecoveryCount = vi.fn()
 const mockRemoveManualRecoveryEntryByItemId = vi.fn()
@@ -75,7 +78,7 @@ describe('ItemOperations', () => {
       forgetPendingChanges: forgetPendingChangesMock,
       replaceServerSnapshot: replaceServerSnapshotMock,
       isHeld: () => false,
-      recoveryManager: new RecoveryManager({ accountId: 'account-1', eventHub: { emit: emitMock } as any }),
+      recoveryManager: new RecoveryManager({ store: recoveryStore, eventHub: { emit: emitMock } as any }),
     }
 
     operations = new ItemOperations(deps)
@@ -643,7 +646,7 @@ describe('ItemOperations', () => {
 
       expect(removeItemIdsMock).toHaveBeenCalledWith([id])
       expect(forgetPendingChangesMock).toHaveBeenCalledWith(id)
-      expect(mockRemoveManualRecoveryEntryByItemId).toHaveBeenCalledWith('account-1', id)
+      expect(mockRemoveManualRecoveryEntryByItemId).toHaveBeenCalledWith(recoveryStore, id)
     })
 
     it('leaves an item whose readable doc couldn\'t take the delete, such as one that loads too slowly', async () => {
@@ -723,7 +726,7 @@ describe('ItemOperations', () => {
         await operations.forceOverwriteRecoveryItem('item-3' as ItemId)
 
         expect(getAutomergeItemMock).toHaveBeenCalledWith('item-3')
-        expect(mockRemoveManualRecoveryEntryByItemId).toHaveBeenCalledWith('account-1', 'item-3')
+        expect(mockRemoveManualRecoveryEntryByItemId).toHaveBeenCalledWith(recoveryStore, 'item-3')
         expect(changeDocumentMock).toHaveBeenCalledWith(
           'item-3',
           expect.any(Function),
@@ -787,7 +790,7 @@ describe('ItemOperations', () => {
           expect.any(Function),
           { createIfMissing: true }
         )
-        expect(mockRemoveManualRecoveryEntryByItemId).toHaveBeenCalledWith('account-1', 'item-4')
+        expect(mockRemoveManualRecoveryEntryByItemId).toHaveBeenCalledWith(recoveryStore, 'item-4')
         expect(removeItemIdsMock).toHaveBeenCalledWith(['item-4'])
         expect(markDocumentDirtyMock).toHaveBeenCalledWith('item-4')
 
@@ -855,7 +858,7 @@ describe('ItemOperations', () => {
         expect(typeof newItemId).toBe('string')
         expect(newItemId).not.toBe('item-5')
         expect(getAutomergeItemMock).toHaveBeenCalledWith('item-5')
-        expect(mockRemoveManualRecoveryEntryByItemId).toHaveBeenCalledWith('account-1', 'item-5')
+        expect(mockRemoveManualRecoveryEntryByItemId).toHaveBeenCalledWith(recoveryStore, 'item-5')
         expect(markDocumentDirtyMock).toHaveBeenCalledWith(newItemId)
         expect(markDocumentDirtyMock).toHaveBeenCalledWith('item-5')
         expect(emitMock).toHaveBeenCalledWith({ type: 'recoveryItemsChanged', entries: mockEntries })
@@ -927,7 +930,7 @@ describe('ItemOperations', () => {
         expect(addItemIdsMock).not.toHaveBeenCalled()
         expect(removeItemIdsMock).toHaveBeenCalledWith(['item-1'])
         expect(markDocumentDirtyMock).toHaveBeenCalledWith('item-1')
-        expect(mockRemoveManualRecoveryEntryByItemId).toHaveBeenCalledWith('account-1', 'item-1')
+        expect(mockRemoveManualRecoveryEntryByItemId).toHaveBeenCalledWith(recoveryStore, 'item-1')
         expect(emitMock).toHaveBeenCalledWith({ type: 'itemUpdated', id: 'item-1', item: null })
       })
 
