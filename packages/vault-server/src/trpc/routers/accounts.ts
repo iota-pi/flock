@@ -18,7 +18,7 @@ import { raiseDataVersion } from '../../services/dataVersion'
 import { AuthenticationError, TooManyLoginAttemptsError } from '../../errors'
 import { authenticateLogin, matchesAuthTokenHash } from '../../authentication'
 import { isLoginDevice } from '../../loginDevices'
-import { toTrpcError } from '../errors'
+import { toTrpcError, type TrpcErrorMapping } from '../errors'
 import type { StoredAccount, VaultAccountWithAuth, VaultDriver } from '../../drivers/vaultDriver'
 import type { KdfParams } from '@vault/shared'
 import type { UnknownAccountParams } from '../trpc'
@@ -45,6 +45,16 @@ function assertCurrentAuthToken(accountData: VaultAccountWithAuth, currentAuthTo
   if (!matchesAuthTokenHash(accountData, hashString(currentAuthToken))) {
     throw new TRPCError({ code: 'UNAUTHORIZED', message: 'Incorrect current password' })
   }
+}
+
+/**
+ * A write refused because the password changed after `assertCurrentAuthToken` checked it. It's reported
+ * as if the request had come after the change.
+ */
+const PASSWORD_CHANGED: TrpcErrorMapping = {
+  error: AuthenticationError,
+  code: 'UNAUTHORIZED',
+  message: 'Incorrect current password',
 }
 
 function accountSecurityParams(record: StoredAccount): SecurityParams {
@@ -194,12 +204,18 @@ export const accountsRouter = router({
       // The driver adds it with a conditional write, so concurrent logins don't drop each other's
       // sessions or devices
       const session = randomBytes(16).toString('base64')
-      await ctx.vault.addSession({
-        account: input.account,
-        session,
-        expiry: Date.now() + SESSION_EXPIRY_MS,
-        ...(deviceHash === undefined ? {} : { device: deviceHash }),
-      })
+      try {
+        await ctx.vault.addSession({
+          account: input.account,
+          session,
+          expiry: Date.now() + SESSION_EXPIRY_MS,
+          expectedAuthToken: authTokenHash,
+          ...(deviceHash === undefined ? {} : { device: deviceHash }),
+        })
+      } catch (error) {
+        // The password changed, or the account began to be deleted, after the check above
+        throw toTrpcError(error, [{ error: AuthenticationError, code: 'UNAUTHORIZED' }])
+      }
 
       return {
         success: true,
@@ -263,9 +279,13 @@ export const accountsRouter = router({
           keyring: input.keyring,
           keyringVersion: input.keyringVersion,
           expectedKeyringVersion: input.expectedKeyringVersion,
+          // A password change doesn't raise the keyring version, so without this a keyring wrapped with
+          // the old password's key could replace the one the change wrote
+          expectedAuthToken: ctx.accountData.authToken,
         })
       } catch (error) {
         throw toTrpcError(error, [
+          PASSWORD_CHANGED,
           { error: VersionConflictError, code: 'CONFLICT', message: 'Concurrent key rotation detected: keyringVersion conflict' },
         ])
       }
@@ -295,6 +315,7 @@ export const accountsRouter = router({
           saltVersion: input.saltVersion,
           keyringVersion: input.keyringVersion,
           expectedKeyringVersion: input.expectedKeyringVersion,
+          expectedAuthToken: ctx.accountData.authToken,
           sessions: addSessionRecord([], ctx.authToken, currentSessionExpiry),
           loginDevices: [],
           // The new password always uses Argon2id, so a migrated PBKDF2 account's iteration count
@@ -303,6 +324,7 @@ export const accountsRouter = router({
         })
       } catch (error) {
         throw toTrpcError(error, [
+          PASSWORD_CHANGED,
           { error: VersionConflictError, code: 'CONFLICT', message: 'Concurrent credential update detected: keyringVersion conflict' },
         ])
       }
@@ -326,12 +348,18 @@ export const accountsRouter = router({
 
       const currentSessionExpiry = findSession(ctx.accountData.sessions, ctx.authToken)?.expiry
         ?? Date.now() + SESSION_EXPIRY_MS
-      await ctx.vault.updateAccountData({
-        account: input.account,
-        sessions: addSessionRecord([], ctx.authToken, currentSessionExpiry),
-        loginDevices: [],
-        deletingSince: ctx.accountData.deletingSince ?? Date.now(),
-      })
+      try {
+        await ctx.vault.updateAccountData({
+          account: input.account,
+          sessions: addSessionRecord([], ctx.authToken, currentSessionExpiry),
+          loginDevices: [],
+          deletingSince: ctx.accountData.deletingSince ?? Date.now(),
+          // Otherwise this could bring back a session that a password change has just ended
+          expectedAuthToken: ctx.accountData.authToken,
+        })
+      } catch (error) {
+        throw toTrpcError(error, [PASSWORD_CHANGED])
+      }
 
       const items = await ctx.vault.deleteItems({ account: input.account, limit: DELETE_BATCH_LIMIT })
       if (!items.done) {

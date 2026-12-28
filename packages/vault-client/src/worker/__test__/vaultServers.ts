@@ -56,6 +56,7 @@ export class RealVaultServer implements VaultServerBackend {
   readonly driver = new DynamoDriver({ tables: TEST_TABLES }).connect()
   readonly account = `contract${randomId().slice(0, 16)}`
   readonly session = randomId()
+  private readonly authToken = randomId()
   /** Set to make every request fail, as it does while the server can't be reached */
   isDown = false
   /** Log rows a read can't see yet, like the part of a transaction that isn't visible */
@@ -71,13 +72,18 @@ export class RealVaultServer implements VaultServerBackend {
         ? { ...output, Items: output.Items.filter(item => !this.hiddenSeqs.has(item.seq as number)) }
         : output
     }) as never)
-    await this.driver.createAccount({ account: this.account, authToken: randomId(), salt: randomId(), iterations: 1 })
+    await this.driver.createAccount({ account: this.account, authToken: this.authToken, salt: randomId(), iterations: 1 })
     await this.startSession()
     return this
   }
 
   async startSession(): Promise<void> {
-    await this.driver.addSession({ account: this.account, session: this.session, expiry: Date.now() + DAY })
+    await this.driver.addSession({
+      account: this.account,
+      session: this.session,
+      expiry: Date.now() + DAY,
+      expectedAuthToken: this.authToken,
+    })
   }
 
   /** Ends the session, as logging out on another device or changing the password does */

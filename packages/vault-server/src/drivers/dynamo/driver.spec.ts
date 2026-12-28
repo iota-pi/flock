@@ -300,8 +300,8 @@ describe('DynamoDriver', function () {
     const account = generateTestAccountId()
     await driver.createAccount({ account, authToken, salt, iterations })
     const expiry = Date.now() + SESSION_EXPIRY_MS
-    await driver.addSession({ account, session: 'session-A', expiry })
-    await driver.addSession({ account, session: 'session-B', expiry })
+    await driver.addSession({ account, session: 'session-A', expectedAuthToken: authToken, expiry })
+    await driver.addSession({ account, session: 'session-B', expectedAuthToken: authToken, expiry })
 
     await driver.removeSession({ account, session: 'session-A' })
 

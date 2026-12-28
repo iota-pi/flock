@@ -1,9 +1,11 @@
+import type { ConditionalCheckFailedException } from '@aws-sdk/client-dynamodb'
 import { GetCommand, PutCommand, UpdateCommand } from '@aws-sdk/lib-dynamodb'
 import { backOff, VersionConflictError, type BackoffOptions } from '@vault/shared'
 import { addSessionRecord, isSessionFor, normalizeSessionRecords, renewSessionRecord } from '../../sessions'
 import { AuthenticationError } from '../../errors'
 import { normalizeLoginDevices, withLoginDevice, withoutLoginDevice } from '../../loginDevices'
 import type {
+  AddSessionParams,
   AuthData,
   BaseData,
   StoredAccount,
@@ -74,24 +76,29 @@ export async function updateAccountData<TExtra extends object = Record<never, ne
   {
     account,
     expectedKeyringVersion,
+    expectedAuthToken,
     sessions,
     remove,
     ...rest
   }: UpdateAccountDataParams & Partial<TExtra>,
 ): Promise<void> {
+  const conditions = ['attribute_exists(account)']
+  const conditionValues: Record<string, unknown> = {}
+  if (expectedKeyringVersion !== undefined) {
+    conditions.push('(keyringVersion = :expectedKeyringVersion OR attribute_not_exists(keyringVersion))')
+    conditionValues[':expectedKeyringVersion'] = expectedKeyringVersion
+  }
+  if (expectedAuthToken !== undefined) {
+    conditions.push('authToken = :expectedAuthToken')
+    conditionValues[':expectedAuthToken'] = expectedAuthToken
+  }
   const update = buildUpdateParams({
     set: {
       ...rest,
       sessions: sessions !== undefined ? normalizeSessionRecords(sessions) : undefined,
     },
     remove,
-    condition: typeof expectedKeyringVersion === 'number'
-      ? {
-        expression: 'attribute_exists(account)'
-          + ' AND (keyringVersion = :expectedKeyringVersion OR attribute_not_exists(keyringVersion))',
-        values: { ':expectedKeyringVersion': expectedKeyringVersion },
-      }
-      : { expression: 'attribute_exists(account)' },
+    condition: { expression: conditions.join(' AND '), values: conditionValues },
   })
   if (!update.UpdateExpression) {
     return
@@ -108,9 +115,18 @@ export async function updateAccountData<TExtra extends object = Record<never, ne
     if (!isConditionalCheckFailure(error)) {
       throw error
     }
-    // The failed check returns the item as it was, if there was one
-    if (!(error as { Item?: unknown }).Item) {
+    // The failed check returns the item as it was, if there was one, still marshalled
+    const { Item: stored } = error as ConditionalCheckFailedException
+    if (!stored) {
       throw new AuthenticationError(`Could not find account ${account}`)
+    }
+    // The SDK resends a write whose reply it lost. New credentials have a fresh salt, so finding the ones
+    // this sets means the first try stored them.
+    if (expectedAuthToken !== undefined && rest.authToken !== undefined && stored.authToken?.S === rest.authToken) {
+      return
+    }
+    if (expectedAuthToken !== undefined && stored.authToken?.S !== expectedAuthToken) {
+      throw new AuthenticationError(`The password of account ${account} has changed`)
     }
     throw new VersionConflictError('keyringVersion has changed')
   }
@@ -132,12 +148,12 @@ export async function addStorageUsage(
 
 export async function addSession(
   context: DynamoContext,
-  { account, session, expiry, device }: AuthData & { expiry: number, device?: string },
+  { account, session, expiry, device, expectedAuthToken }: AddSessionParams,
 ): Promise<void> {
   const added = await updateAccess(context, account, ({ sessions, devices }) => ({
     sessions: addSessionRecord(sessions, session, expiry),
     devices: device === undefined ? undefined : withLoginDevice(devices, device),
-  }))
+  }), { expectedAuthToken })
   if (!added) {
     throw new Error(`Could not add a session to account ${account}`)
   }
@@ -178,16 +194,27 @@ interface AccessState {
  * they were read, retrying when a concurrent login, renewal, device removal or password change got
  * there first. `update` gets both and returns those to change, or undefined to leave them as they
  * are. Returns whether it wrote.
+ *
+ * With `expectedAuthToken`, it throws `AuthenticationError` if the account's auth token hash isn't
+ * that, or the account is being deleted. The unchanged sessions alone don't show it: a password change
+ * keeps the session that made it, so an account with only that one has the same sessions afterwards.
  */
 async function updateAccess(
   context: DynamoContext,
   account: string,
   update: (state: AccessState, now: number, attempt: number) => Partial<AccessState> | undefined,
+  { expectedAuthToken }: { expectedAuthToken?: string } = {},
 ): Promise<boolean> {
   for (let attempt = 0; attempt < MAX_SESSION_UPDATE_ATTEMPTS; attempt += 1) {
     const record = await getAccountRecord(context, { account })
     if (!record) {
       return false
+    }
+    if (
+      expectedAuthToken !== undefined
+      && (record.authToken !== expectedAuthToken || record.deletingSince !== undefined)
+    ) {
+      throw new AuthenticationError(`Account ${account} has changed since the login was checked`)
     }
 
     const rawSessions: unknown = record.sessions
@@ -224,6 +251,10 @@ async function updateAccess(
     } else {
       conditions.push('loginDevices = :expectedDevices')
       values[':expectedDevices'] = rawDevices
+    }
+    if (expectedAuthToken !== undefined) {
+      conditions.push('authToken = :expectedAuthToken', 'attribute_not_exists(deletingSince)')
+      values[':expectedAuthToken'] = expectedAuthToken
     }
     const written = await sendConditional(context.client, new UpdateCommand({
       TableName: context.tables.accounts,

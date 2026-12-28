@@ -345,7 +345,7 @@ Settings → Delete account hard-deletes everything the server holds, in this or
 3. `accounts.deleteAccount` deletes the account record. Every other account write is conditional on the record existing, so nothing recreates it.
 4. The client removes the account from this device (`removeVaultFromDevice`).
 
-Both server procedures need the password-derived auth token as well as the session.
+Both server procedures need the password-derived auth token as well as the session. As with every request that checks the password, the write is conditional on the hash it was checked against (`expectedAuthToken`), so a request that a password change or deletion got ahead of is refused. That includes a login, which would otherwise get a session after the others had ended.
 
 ## Concurrent string edits
 

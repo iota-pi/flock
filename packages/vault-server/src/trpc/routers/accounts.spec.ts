@@ -124,6 +124,7 @@ describe('accountsRouter security contracts', () => {
       account: 'acct-1',
       session: result.session,
       expiry: expect.any(Number),
+      expectedAuthToken: hashString(CURRENT_AUTH_TOKEN),
     })
     expect(ctx.vault.updateAccountData).not.toHaveBeenCalled()
   })
@@ -209,6 +210,7 @@ describe('accountsRouter security contracts', () => {
       account: 'acct-1',
       session: result.session,
       expiry: expect.any(Number),
+      expectedAuthToken: hashString(CURRENT_AUTH_TOKEN),
       device: hashString(DEVICE_TOKEN),
     })
   })
@@ -427,6 +429,7 @@ describe('accountsRouter security contracts', () => {
     expect(ctx.vault.updateAccountData).toHaveBeenCalledWith({
       account: 'acct-1',
       keyring: newKeyring,
+      expectedAuthToken: hashString(CURRENT_AUTH_TOKEN),
     })
   })
 
@@ -460,6 +463,7 @@ describe('accountsRouter security contracts', () => {
     expect(ctx.vault.updateAccountData).toHaveBeenCalledWith({
       account: 'acct-1',
       keyring: newKeyring,
+      expectedAuthToken: hashString(CURRENT_AUTH_TOKEN),
       keyringVersion: 2,
       expectedKeyringVersion: 1,
     })
@@ -538,6 +542,7 @@ describe('accountsRouter security contracts', () => {
       keyring: 'new-keyring',
       sessions: [{ token: hashSessionToken(SESSION_TOKEN), expiry: SESSION_EXPIRY }],
       loginDevices: [],
+      expectedAuthToken: serverStoredAuthToken,
       remove: ['iterations'],
     })
   })
@@ -847,6 +852,7 @@ describe('accountsRouter account deletion', () => {
       sessions: [{ token: hashSessionToken(SESSION_TOKEN), expiry: SESSION_EXPIRY }],
       loginDevices: [],
       deletingSince: expect.any(Number),
+      expectedAuthToken: hashString(CURRENT_AUTH_TOKEN),
     })
     expect(ctx.vault.updateAccountData.mock.invocationCallOrder[0])
       .toBeLessThan(ctx.vault.deleteItems.mock.invocationCallOrder[0])

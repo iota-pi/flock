@@ -36,6 +36,12 @@ export interface AuthData extends BaseData {
   session: string,
 }
 
+export interface AddSessionParams extends AuthData {
+  expiry: number,
+  device?: string,
+  expectedAuthToken: string,
+}
+
 export type UpdateAccountDataParams = BaseData & {
   sessions?: VaultSessionRecord[],
   keyring?: string,
@@ -47,6 +53,11 @@ export type UpdateAccountDataParams = BaseData & {
   loginDevices?: string[],
   keyringVersion?: number,
   expectedKeyringVersion?: number,
+  /**
+   * The stored auth token hash the caller checked the password against. Give it with every write that
+   * needed the password, so that one a password change got ahead of is refused.
+   */
+  expectedAuthToken?: string,
   /** Marks the account as being deleted, which stops it logging in (see `authenticateLogin`) */
   deletingSince?: number,
   /** App fields to delete from the account record, such as a sparse index's key */
@@ -171,8 +182,8 @@ export interface VaultDriver {
   /**
    * Updates the given account fields, leaving the others as they are. Apps can store their own
    * fields on the account record by passing them via `TExtra`. Throws `AuthenticationError` when
-   * the account doesn't exist, and `VersionConflictError` when `expectedKeyringVersion` is given
-   * and doesn't match.
+   * the account doesn't exist, or `expectedAuthToken` is given and doesn't match, and
+   * `VersionConflictError` when `expectedKeyringVersion` is given and doesn't match.
    */
   updateAccountData<TExtra extends object = Record<never, never>>(
     data: UpdateAccountDataParams & Partial<TExtra>,
@@ -181,8 +192,10 @@ export interface VaultDriver {
   /**
    * Adds a session to an account, keeping its other active sessions (called on login). `device` is
    * the hash of the logging-in device's token, which is added to the account's login devices.
+   * Throws `AuthenticationError`, adding nothing, when the stored auth token hash is no longer the
+   * one the login was checked against (`expectedAuthToken`), or the account is being deleted.
    */
-  addSession(data: AuthData & { expiry: number, device?: string }): Promise<void>
+  addSession(data: AddSessionParams): Promise<void>
 
   /** Extends a session's expiry (called on authenticated requests) */
   extendSession(data: AuthData): Promise<void>
