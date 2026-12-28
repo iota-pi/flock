@@ -789,14 +789,18 @@ async function overwriteItem(model: Model, world: World, device: number, entry: 
   if (!isOffered || !await active.heads(itemId)) return false
   const key = versionKey(active.name, itemId)
   const told = world.toldVersions.get(key) ?? 0
+  const previous = world.overwrittenVersions.get(key)
+  // Recorded first, since the device may upload over that version before the call returns
+  world.overwrittenVersions.set(key, told)
   try {
     await as(world, active, () => active.services.itemOperations.forceOverwriteRecoveryItem(itemId))
   } catch (error) {
+    if (previous === undefined) world.overwrittenVersions.delete(key)
+    else world.overwrittenVersions.set(key, previous)
     // Its state couldn't be saved (`FailStateSave`), so the user sees an error and the item stays quarantined
     if (error instanceof DOMException && error.name === 'QuotaExceededError') return false
     throw error
   }
-  world.overwrittenVersions.set(key, told)
   return true
 }
 

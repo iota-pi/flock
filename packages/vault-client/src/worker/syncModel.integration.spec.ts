@@ -52,8 +52,10 @@ const LOG_CURSOR_SAVE_DELAY_MS = 1500
  * shrunk list of operations.
  *
  * - `SYNC_MODEL_SEED`, `SYNC_MODEL_PATH` and `SYNC_MODEL_REPLAY_PATH` (the `replayPath` in the
- *   counterexample) replay a reported failure. `SYNC_MODEL_SHRINK_MS` gives shrinking longer.
+ *   counterexample) replay a reported failure.
  * - `SYNC_MODEL_RUNS` runs more (or fewer) random scenarios.
+ * - `SYNC_MODEL_TIME_LIMIT_MS` limits the whole property, both its runs and any shrinking. Reaching it
+ *   fails the property, so the default grows with the number of runs.
  *
  * CI runs this file in its own job (`yarn test:sync-model`) with the fixed seed below, so a PR only
  * fails on scenarios that already passed on master. The nightly Sync Model Exploration workflow
@@ -64,22 +66,38 @@ const SEED = Number(process.env.SYNC_MODEL_SEED ?? 0x5eed)
 const PATH = process.env.SYNC_MODEL_PATH
 const REPLAY_PATH = process.env.SYNC_MODEL_REPLAY_PATH
 const RUNS = Number(process.env.SYNC_MODEL_RUNS ?? 20)
-/** Shrinking re-runs whole scenarios, so it stops here and reports the smallest failure it has */
-const SHRINK_TIME_LIMIT = Number(process.env.SYNC_MODEL_SHRINK_MS ?? 2 * 60 * 1000)
-/** A scenario takes a few seconds on a CI runner, so this leaves room for slow ones, then shrinking */
-const TIMEOUT = Math.max(10 * 60 * 1000, RUNS * 15 * 1000 + SHRINK_TIME_LIMIT)
+/**
+ * A scenario takes about a second on a CI runner, so healthy runs finish well inside this. Shrinking
+ * re-runs whole scenarios, so it stops here too, and reports the smallest failure it has.
+ */
+const TIME_LIMIT = Number(process.env.SYNC_MODEL_TIME_LIMIT_MS ?? 2 * 60 * 1000 + RUNS * 5 * 1000)
+/** Only a backstop, since fast-check stops at the limit above and says what it found */
+const TIMEOUT = TIME_LIMIT + 60 * 1000
 
 describe('sync model', () => {
+  /** The property's latest scenario. At the time limit, fast-check stops waiting for it but it runs on. */
+  let latestScenario: Promise<unknown> = Promise.resolve()
+
+  // Tests share the clock and storage, so a scenario still running would break the tests after it. A hook
+  // waits, not the test, so that a scenario that hangs can't hide what the property reported.
+  afterEach(async () => {
+    await latestScenario
+  }, 60_000)
+
   it('converges, losing nothing a device stored, whatever the devices do', { timeout: TIMEOUT }, async () => {
     const commands = fc.commands([commandArbitrary(DEVICES)], { maxCommands: 60, size: 'max', replayPath: REPLAY_PATH })
     // Each scenario checks itself, and throws (failing the property) if anything didn't converge
     await expect(fc.assert(
-      fc.asyncProperty(commands, scenario => runScenario(DEVICES, scenario)),
+      fc.asyncProperty(commands, scenario => {
+        const run = runScenario(DEVICES, scenario)
+        latestScenario = run.catch(() => {})
+        return run
+      }),
       {
         seed: SEED,
         path: PATH,
         numRuns: RUNS,
-        plugins: [fc.interruptAfterTimeLimit(SHRINK_TIME_LIMIT, { failOnInterrupt: true })],
+        plugins: [fc.interruptAfterTimeLimit(TIME_LIMIT, { failOnInterrupt: true })],
       },
     )).resolves.toBeUndefined()
   })
@@ -265,6 +283,17 @@ describe('sync model', () => {
       new Recover('overwrite', 0),
       new UploadSnapshots(1),
       new Poll(1),
+    ])).resolves.toBeUndefined()
+  })
+
+  // Found by the property (seed 1). The device uploads during the overwrite itself, over the version the
+  // user gave up on, and the model wrongly called that a loss
+  it('lets a device upload during an overwrite of the version it was told of', { timeout: 60_000 }, async () => {
+    await expect(runScenario(3, [
+      new Create(2),
+      new ReadDamagedRow(0, 2, 25, 25, 'unseen', 'editAndRestart'),
+      new ManifestSyncWithFailedFetch(0, 4),
+      new Recover('overwrite', 11),
     ])).resolves.toBeUndefined()
   })
 
