@@ -10,6 +10,7 @@ import { areHeadsEqual } from './utils/automerge'
 import { compressChange } from './utils/compressChange'
 import { encryptedLength } from './utils/encryptedLength'
 import { SYNC_BATCH_SIZES, SYNC_TIMEOUTS } from '../shared/syncConfig'
+import { concatenate } from '../utils/concatenate'
 import { checkAlive } from '../utils/abort'
 import { classifySyncError } from '../utils/errorClassifier'
 import { createLogger } from '../utils/logger'
@@ -75,20 +76,6 @@ export interface ChangeOutboxDeps {
    */
   onAcknowledged: (itemId: ItemId) => void
   now?: () => number
-}
-
-function byteLength(chunks: Uint8Array[]): number {
-  return chunks.reduce((total, part) => total + part.byteLength, 0)
-}
-
-function concatenate(chunks: Uint8Array[]): Uint8Array {
-  const joined = new Uint8Array(byteLength(chunks))
-  let offset = 0
-  for (const part of chunks) {
-    joined.set(part, offset)
-    offset += part.byteLength
-  }
-  return joined
 }
 
 /** Groups changes, in order, into runs of at most `MAX_INCREMENTAL_MESSAGE_BYTES` */

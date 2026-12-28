@@ -332,7 +332,7 @@ export class Device {
 
   /** A poll with a manifest sync, whenever the last one ran. If the poll fails first, the next one runs it. */
   async manifestSync(): Promise<void> {
-    this.services.manifestSyncManager.request('now')
+    this.services.manifestSyncManager.request()
     await this.poll()
   }
 

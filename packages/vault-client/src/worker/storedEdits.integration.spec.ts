@@ -43,6 +43,19 @@ describe('storing edits', () => {
 
   const typesOf = (events: ClientEvent[]) => events.map(({ type }) => type)
 
+  /** Has every write to the docs' database fail as if the disk were full, until the spy is restored */
+  function fillDisk() {
+    const docsDatabase = getSealedAutomergeDBName(device.name)
+    const { transaction } = IDBDatabase.prototype
+    return vi.spyOn(IDBDatabase.prototype, 'transaction')
+      .mockImplementation(function (this: IDBDatabase, stores, mode) {
+        if (this.name === docsDatabase && mode === 'readwrite') {
+          throw new DOMException('The disk is full', 'QuotaExceededError')
+        }
+        return transaction.call(this, stores, mode)
+      })
+  }
+
   async function restartAfterCrash(): Promise<void> {
     await device.crash()
     await device.start()
@@ -104,15 +117,7 @@ describe('storing edits', () => {
     await device.sync()
     device.setOnline(false)
     const events = listen()
-    const docsDatabase = getSealedAutomergeDBName(device.name)
-    const { transaction } = IDBDatabase.prototype
-    const fullDisk = vi.spyOn(IDBDatabase.prototype, 'transaction')
-      .mockImplementation(function (this: IDBDatabase, stores, mode) {
-        if (this.name === docsDatabase && mode === 'readwrite') {
-          throw new DOMException('The disk is full', 'QuotaExceededError')
-        }
-        return transaction.call(this, stores, mode)
-      })
+    const fullDisk = fillDisk()
 
     await device.edit(itemId, { title: 'two' })
 
@@ -125,6 +130,27 @@ describe('storing edits', () => {
     expect(await device.context.retrySave()).toEqual({ success: true })
     await restartAfterCrash()
     expect(await device.read(itemId)).toMatchObject({ title: 'two' })
+  })
+
+  it('never records a delete in the index that a full disk kept out of the doc', async () => {
+    const itemId = await device.create('item-1', { title: 'one' })
+    await device.sync()
+    device.setOnline(false)
+    const events = listen()
+    const fullDisk = fillDisk()
+
+    await device.edit(itemId, { deleted: true })
+
+    expect(typesOf(events)).toContain('quotaExceeded')
+    expect(typesOf(events)).toContain('mutationFailed')
+    expect(await device.tombstoneIds()).toEqual([])
+    expect(await device.pending()).toEqual([itemId])
+
+    await device.crash()
+    fullDisk.mockRestore()
+    await device.start()
+    expect(await device.liveIds()).toEqual([itemId])
+    expect(await device.read(itemId)).toMatchObject({ title: 'one' })
   })
 
   it('refuses an edit made once the docs have shut down, and tells the user', async () => {

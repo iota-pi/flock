@@ -596,7 +596,7 @@ export class SyncWorkerContext {
     const hasItems = async () => (await indexManager.listItemIds()).length > 0
     await orchestrator.pollNow()
     if (await hasItems() && !this.legacy.fetchManifestEverySession) return
-    const result = await orchestrator.syncManifest('now')
+    const result = await orchestrator.syncManifest()
     if (result || orchestrator.isAuthPaused) return
     if (!await hasItems()) {
       throw new Error('Could not load the account\'s items from the server')
@@ -608,7 +608,7 @@ export class SyncWorkerContext {
    * and uploads what this device owes. Returns whether it all merged.
    */
   async fullResync(): Promise<boolean> {
-    const result = await this.services.orchestrator.syncManifest('force')
+    const result = await this.services.orchestrator.syncManifest({ force: true })
     return result?.success ?? false
   }
 
@@ -731,6 +731,6 @@ function bindSignals(signals: SyncSignals, services: SyncWorkerServices): void {
       'SyncWorkerContext:restoreMissing',
     ),
     metadataUpdated: metadata => accountSettings.handleLocalMetadata(metadata),
-    logRowsLost: () => manifestSyncManager.request('now'),
+    logRowsLost: () => manifestSyncManager.request(),
   })
 }

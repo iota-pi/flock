@@ -320,7 +320,7 @@ export class SyncWorker implements SyncApi {
       if (failed.length > 0 || leftOut.length > 0) {
         // The server may have them, and sync fetches what the index doesn't list
         log.warn('Items in the backup were not restored', { failed, leftOut })
-        manifestSyncManager.request('now')
+        manifestSyncManager.request()
         orchestrator.flush()
       }
       if (failed.length > 0) {

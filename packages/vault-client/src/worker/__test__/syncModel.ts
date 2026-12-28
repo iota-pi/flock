@@ -535,7 +535,7 @@ export class ManifestSyncWithFailedFetch extends DeviceCommand {
     try {
       const { manifestSyncManager } = device.services
       const previous = manifestSyncManager.lastResult
-      manifestSyncManager.request('now')
+      manifestSyncManager.request()
       await asDevice(world, this.device, active => active.poll())
       // A sync that failed as a whole, as with a lost response, hasn't shown the device the snapshot
       if (manifestSyncManager.lastResult === previous) return

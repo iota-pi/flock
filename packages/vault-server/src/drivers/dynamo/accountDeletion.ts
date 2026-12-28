@@ -1,4 +1,5 @@
 import { BatchWriteCommand, DeleteCommand, QueryCommand, type BatchWriteCommandInput } from '@aws-sdk/lib-dynamodb'
+import { chunk } from '@vault/shared'
 import type { BaseData, DeleteBatchResult } from '../vaultDriver'
 import { sendBatchWithRetry } from './batchRetry'
 import { partitionKeyCondition, projection } from './expressions'
@@ -25,11 +26,7 @@ async function deleteAccountRows(
   }))
   const keys = (response.Items ?? []).map(row => ({ account, [sortKey]: row[sortKey] as unknown }))
 
-  const batches: (typeof keys)[] = []
-  for (let start = 0; start < keys.length; start += BATCH_WRITE_SIZE) {
-    batches.push(keys.slice(start, start + BATCH_WRITE_SIZE))
-  }
-  await Promise.all(batches.map(batch => sendBatchWithRetry<BatchWriteCommandInput['RequestItems']>({
+  await Promise.all(chunk(keys, BATCH_WRITE_SIZE).map(batch => sendBatchWithRetry<BatchWriteCommandInput['RequestItems']>({
     request: { [table]: batch.map(Key => ({ DeleteRequest: { Key } })) },
     commandName: 'BatchWriteCommand',
     unprocessedName: 'items',
