@@ -211,6 +211,11 @@ export class AutomergeIndexManager {
     this.cached = normalizeIndexDocument(doc, this.deps.accountId)
   }
 
+  /** Resolves once every operation called so far has finished */
+  waitForIdle(): Promise<void> {
+    return this.mutex.waitForIdle()
+  }
+
   async getIndexSnapshot(): Promise<NormalizedIndexDocument> {
     return this.read(doc => normalizeIndexDocument(doc, this.deps.accountId))
   }

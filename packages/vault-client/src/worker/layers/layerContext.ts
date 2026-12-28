@@ -4,6 +4,7 @@ import type { SyncApiClient } from '../SyncApiClient'
 import type { ClientEventHub } from '../SyncEventHub'
 import type { SyncSessionState } from '../SyncSessionState'
 import type { SyncSignals } from '../SyncSignals'
+import type { KeyValueStore } from '../../utils/KeyValueStore'
 
 /**
  * What every layer of a session's components is built with. `SyncWorkerContext` builds the layers in
@@ -12,6 +13,8 @@ import type { SyncSignals } from '../SyncSignals'
  */
 export interface LayerContext {
   accountId: string
+  /** The session's connection to the account's sync metadata, which the context closes */
+  syncMetadata: KeyValueStore
   session: SyncSessionState
   clientEventHub: ClientEventHub
   apiClient: SyncApiClient

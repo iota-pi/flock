@@ -1,16 +1,15 @@
 import localforage from 'localforage'
 import type { ItemId } from '@vault/shared'
 import {
-  createAccountStore,
-  getAccountDatabaseName,
+  createManualRecoveryStore,
   runStorageOperation,
-  getSyncMetadataStorage,
   SYNC_METADATA_KEYS,
   databaseExists,
   importItemSyncRecords,
   importPendingMarks,
 } from '@vault/client/worker'
-import type { PersistedSyncCursors, ItemSyncRecord } from '@vault/client/worker'
+import type { KeyValueStore, PersistedSyncCursors, ItemSyncRecord } from '@vault/client/worker'
+import { FLOCK_STORAGE_NAMES } from 'src/app/vault/storageNames'
 import { createLogger } from 'src/utils/logger'
 
 const log = createLogger('localData')
@@ -42,7 +41,6 @@ interface ItemSyncTimestamps {
   baseVersion?: number
 }
 
-const MANUAL_RECOVERY_STORE = 'manual-recovery-items'
 const LEGACY_MANUAL_RECOVERY_META_STORE = 'manual-recovery-metadata'
 /** Set once manual recovery entries are keyed by item ID with one entry per item */
 const MANUAL_RECOVERY_MIGRATED_KEY = 'manualRecoveryMigrated'
@@ -164,35 +162,33 @@ async function readLegacyDatabase(
   }
 }
 
-async function migrateMetadataValue(value: LegacyMetadataValue, accountId: string): Promise<void> {
-  const metadata = getSyncMetadataStorage(accountId)
-  const existing = await metadata.getItem<unknown>(value.key)
+async function migrateMetadataValue(
+  value: LegacyMetadataValue,
+  accountId: string,
+  metadata: KeyValueStore,
+): Promise<void> {
+  const { key, legacyKey } = value
+  const [existing, renamed] = await metadata.getMany(legacyKey ? [key, legacyKey] : [key])
   if (isPresent(existing)) {
-    if (value.needsUpgrade?.(existing)) {
-      const upgraded = value.toCurrent(existing)
-      if (isPresent(upgraded)) {
-        await runStorageOperation(() => metadata.setItem(value.key, upgraded))
-      }
-    }
-    if (value.legacyKey) {
-      await runStorageOperation(() => metadata.removeItem(value.legacyKey!))
+    const upgraded = value.needsUpgrade?.(existing) ? value.toCurrent(existing) : null
+    if (isPresent(upgraded) || isPresent(renamed)) {
+      await metadata.write({
+        put: isPresent(upgraded) ? { [key]: upgraded } : {},
+        delete: legacyKey ? [legacyKey] : [],
+      })
     }
     return
   }
 
-  if (value.legacyKey) {
-    const raw = await metadata.getItem<unknown>(value.legacyKey)
-    const current = isPresent(raw) ? value.toCurrent(raw) : null
-    if (isPresent(current)) {
-      await runStorageOperation(() => metadata.setItem(value.key, current))
-      await runStorageOperation(() => metadata.removeItem(value.legacyKey!))
-      return
-    }
+  const current = isPresent(renamed) ? value.toCurrent(renamed) : null
+  if (legacyKey && isPresent(current)) {
+    await metadata.write({ put: { [key]: current }, delete: [legacyKey] })
+    return
   }
 
   const legacy = await readLegacyDatabase(value, accountId)
   if (legacy) {
-    await runStorageOperation(() => metadata.setItem(value.key, legacy.current))
+    await metadata.write({ put: { [key]: legacy.current } })
     await runStorageOperation(() => legacy.store.removeItem(value.legacyDatabase.key)).catch(error => {
       log.warn(`Failed to remove legacy value from ${value.legacyDatabase.name}`, error)
     })
@@ -235,22 +231,19 @@ export function toItemSyncRecords(timestamps: unknown, syncedHeads: unknown): It
 }
 
 /** Moves the whole-account values into per-item sync records, then removes them */
-async function migrateItemSyncRecords(accountId: string): Promise<void> {
-  const metadata = getSyncMetadataStorage(accountId)
-  const timestamps = await metadata.getItem<unknown>(LAST_MODIFIED_KEY)
-  const syncedHeads = await metadata.getItem<unknown>(SYNCED_HEADS_KEY)
+async function migrateItemSyncRecords(accountId: string, metadata: KeyValueStore): Promise<void> {
+  const [timestamps, syncedHeads] = await metadata.getMany([LAST_MODIFIED_KEY, SYNCED_HEADS_KEY])
   if (!isPresent(timestamps) && !isPresent(syncedHeads)) return
 
   await importItemSyncRecords(accountId, toItemSyncRecords(timestamps, syncedHeads))
-  await runStorageOperation(async () => {
-    await metadata.removeItem(LAST_MODIFIED_KEY)
-    await metadata.removeItem(SYNCED_HEADS_KEY)
-  })
+  await metadata.write({ delete: [LAST_MODIFIED_KEY, SYNCED_HEADS_KEY] })
 }
 
+/** Shares the current manual recovery database, whose own store adds itself if this creates the database first */
 function getLegacyManualRecoveryMetaStorage(accountId: string): LocalForage {
-  return createAccountStore(LEGACY_MANUAL_RECOVERY_META_STORE, accountId, {
-    name: getAccountDatabaseName(MANUAL_RECOVERY_STORE, accountId),
+  return localforage.createInstance({
+    name: `${FLOCK_STORAGE_NAMES.accountPrefixes.manualRecoveryDatabase}${accountId}`,
+    storeName: LEGACY_MANUAL_RECOVERY_META_STORE,
   })
 }
 
@@ -263,9 +256,12 @@ interface StoredManualRecoveryEntry {
 }
 
 /** Keys manual recovery entries by item ID, merging duplicates for the same item */
-async function migrateManualRecoveryEntries(accountId: string): Promise<void> {
-  const metadata = getSyncMetadataStorage(accountId)
-  if (await metadata.getItem<boolean>(MANUAL_RECOVERY_MIGRATED_KEY)) {
+async function migrateManualRecoveryEntries(
+  accountId: string,
+  metadata: KeyValueStore,
+  storage: KeyValueStore,
+): Promise<void> {
+  if (await metadata.get<boolean>(MANUAL_RECOVERY_MIGRATED_KEY)) {
     return
   }
 
@@ -273,7 +269,7 @@ async function migrateManualRecoveryEntries(accountId: string): Promise<void> {
     const legacyMetaStorage = getLegacyManualRecoveryMetaStorage(accountId)
     const legacyMigrated = await legacyMetaStorage.getItem<boolean>(LEGACY_MANUAL_RECOVERY_MIGRATED_KEY)
     if (legacyMigrated) {
-      await runStorageOperation(() => metadata.setItem(MANUAL_RECOVERY_MIGRATED_KEY, true))
+      await metadata.write({ put: { [MANUAL_RECOVERY_MIGRATED_KEY]: true } })
       await runStorageOperation(() => legacyMetaStorage.clear()).catch(() => {})
       return
     }
@@ -281,13 +277,11 @@ async function migrateManualRecoveryEntries(accountId: string): Promise<void> {
     // Ignore legacy metadata store lookup errors
   }
 
-  const storage = createAccountStore(MANUAL_RECOVERY_STORE, accountId)
-  const keys = await storage.keys()
   const entriesByItemId = new Map<ItemId, StoredManualRecoveryEntry[]>()
   const keysToRemove = new Set<string>()
 
-  for (const key of keys) {
-    const value = await storage.getItem<StoredManualRecoveryEntry>(key)
+  for (const [key, stored] of await storage.entries()) {
+    const value = stored as StoredManualRecoveryEntry | null | undefined
     if (value && typeof value === 'object' && typeof value.itemId === 'string') {
       const list = entriesByItemId.get(value.itemId) ?? []
       list.push(value)
@@ -300,14 +294,10 @@ async function migrateManualRecoveryEntries(accountId: string): Promise<void> {
     }
   }
 
+  const merged: Record<ItemId, StoredManualRecoveryEntry> = {}
   for (const [itemId, entries] of entriesByItemId.entries()) {
     if (entries.length === 1) {
-      const single = entries[0]
-      const newItem: StoredManualRecoveryEntry = {
-        ...single,
-        id: itemId,
-      }
-      await runStorageOperation(() => storage.setItem(itemId, newItem))
+      merged[itemId] = { ...entries[0], id: itemId }
     } else {
       // Sort chronologically ascending to preserve order of reasons
       entries.sort((a, b) => a.createdAt - b.createdAt)
@@ -323,21 +313,17 @@ async function migrateManualRecoveryEntries(accountId: string): Promise<void> {
       const combinedReason = uniqueReasons.join('; ') || 'Manual recovery required'
       const latestCreatedAt = Math.max(...entries.map(e => e.createdAt || 0))
 
-      const mergedEntry: StoredManualRecoveryEntry = {
+      merged[itemId] = {
         id: itemId,
         itemId,
         reason: combinedReason,
         createdAt: latestCreatedAt > 0 ? latestCreatedAt : Date.now(),
       }
-      await runStorageOperation(() => storage.setItem(itemId, mergedEntry))
     }
   }
 
-  for (const key of keysToRemove) {
-    await runStorageOperation(() => storage.removeItem(key))
-  }
-
-  await runStorageOperation(() => metadata.setItem(MANUAL_RECOVERY_MIGRATED_KEY, true))
+  await storage.write({ put: merged, delete: [...keysToRemove] })
+  await metadata.write({ put: { [MANUAL_RECOVERY_MIGRATED_KEY]: true } })
 
   try {
     await runStorageOperation(() => getLegacyManualRecoveryMetaStorage(accountId).clear())
@@ -370,34 +356,36 @@ function inferManualRecoveryKind(reason: string): string {
  * content, so it's removed. The kind decides which later quarantines may replace the entry, so an
  * entry without one gets the kind its reason implies.
  */
-async function rewriteManualRecoveryReasons(accountId: string): Promise<void> {
-  const storage = createAccountStore(MANUAL_RECOVERY_STORE, accountId)
-  for (const key of await storage.keys()) {
-    const value = await storage.getItem<Record<string, unknown>>(key)
+async function rewriteManualRecoveryReasons(storage: KeyValueStore): Promise<void> {
+  const rewritten: Record<string, unknown> = {}
+  for (const [key, value] of await storage.entries()) {
     if (!value || typeof value !== 'object' || !('reason' in value)) continue
-    const { reason, ...rest } = value
+    const { reason, ...rest } = value as Record<string, unknown>
     const kind = typeof rest.kind === 'string'
       ? rest.kind
       : inferManualRecoveryKind(typeof reason === 'string' ? reason : '')
-    await runStorageOperation(() => storage.setItem(key, {
-      ...rest,
-      kind,
-      detail: rest.detail ?? { code: 'unspecified' },
-    }))
+    rewritten[key] = { ...rest, kind, detail: rest.detail ?? { code: 'unspecified' } }
   }
+  if (Object.keys(rewritten).length > 0) await storage.write({ put: rewritten })
 }
 
 /** The sync worker's `migrateLocalData` hook. Errors from the current stores propagate. */
-export async function migrateLegacyLocalData(accountId: string): Promise<void> {
+export async function migrateLegacyLocalData(accountId: string, metadata: KeyValueStore): Promise<void> {
   for (const value of LEGACY_METADATA_VALUES) {
-    await migrateMetadataValue(value, accountId)
+    await migrateMetadataValue(value, accountId, metadata)
   }
   // After the values above, which bring older layouts into the keys it reads
-  await migrateItemSyncRecords(accountId)
+  await migrateItemSyncRecords(accountId, metadata)
   await importPendingMarks(accountId)
-  await migrateManualRecoveryEntries(accountId)
-  // After the merge above, which keeps reasons
-  await rewriteManualRecoveryReasons(accountId)
+  // Closed here, since the session opens its own
+  const manualRecovery = createManualRecoveryStore(accountId)
+  try {
+    await migrateManualRecoveryEntries(accountId, metadata, manualRecovery)
+    // After the merge above, which keeps reasons
+    await rewriteManualRecoveryReasons(manualRecovery)
+  } finally {
+    await manualRecovery.close()
+  }
 }
 
 /** Removes the account's data in legacy local stores. Run after the sync worker has shut down. */

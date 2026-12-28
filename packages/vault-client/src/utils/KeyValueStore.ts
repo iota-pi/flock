@@ -35,32 +35,43 @@ export class KeyValueStore {
     return this.transact<T>('readonly', store => store.get(key))
   }
 
-  async getAll(): Promise<unknown[]> {
-    return await this.transact<unknown[]>('readonly', store => store.getAll()) ?? []
+  /** The values at several keys, in their order, read in one transaction. A missing one is undefined. */
+  async getMany(keys: string[]): Promise<unknown[]> {
+    const requests: IDBRequest<unknown>[] = []
+    await this.transact('readonly', store => {
+      for (const key of keys) {
+        requests.push(store.get(key))
+      }
+    })
+    return requests.map(({ result }) => result)
+  }
+
+  /** Every key and its value, in key order */
+  async entries(): Promise<[key: string, value: unknown][]> {
+    let keys: IDBValidKey[] = []
+    const values = await this.transact<unknown[]>('readonly', store => {
+      const request = store.getAllKeys()
+      request.onsuccess = () => {
+        keys = request.result
+      }
+      return store.getAll()
+    })
+    return (values ?? []).map((value, i) => [String(keys[i]), value])
   }
 
   async count(): Promise<number> {
     return await this.transact('readonly', store => store.count()) ?? 0
   }
 
-  /** Stores every entry in one transaction, so all of them or none */
-  async put(...entries: [key: string, value: unknown][]): Promise<void> {
+  /** Removes the keys in `delete`, then stores the values in `put` under theirs, all in one transaction */
+  async write(changes: { put?: Record<string, unknown>, delete?: string[] }): Promise<void> {
     await this.transact('readwrite', store => {
-      for (const [key, value] of entries) {
+      for (const key of changes.delete ?? []) {
+        store.delete(key)
+      }
+      for (const [key, value] of Object.entries(changes.put ?? {})) {
         store.put(value, key)
       }
-    })
-  }
-
-  async delete(key: string): Promise<void> {
-    await this.transact('readwrite', store => {
-      store.delete(key)
-    })
-  }
-
-  async clear(): Promise<void> {
-    await this.transact('readwrite', store => {
-      store.clear()
     })
   }
 
@@ -81,6 +92,21 @@ export class KeyValueStore {
       }
     })
     return result as R
+  }
+
+  /**
+   * Clears the store, then closes the connection even if that failed. It's for the page, which outlives
+   * the sessions, so it clears with a store of its own that works whether or not the database exists. It
+   * doesn't delete the database, because a tab that still has it open, such as a frozen one, would block that.
+   */
+  async clearAndClose(): Promise<void> {
+    try {
+      await this.transact('readwrite', store => {
+        store.clear()
+      })
+    } finally {
+      await this.close()
+    }
   }
 
   /** Closes the connection for good, once the requests in progress have finished: later ones reject */

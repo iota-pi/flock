@@ -10,8 +10,9 @@ export type { MigrationRequiredReason } from '../shared/types'
 
 // Storage primitives for `LegacyHooks.migrateLocalData`, which runs before the engine reads
 // its stores
-export { createAccountStore, getAccountDatabaseName } from '../shared/createAccountStore'
+export { createManualRecoveryStore } from '../shared/manualRecoveryStore'
+export { createSyncMetadataStore, SYNC_METADATA_KEYS, type PersistedSyncCursors } from '../shared/syncMetadataStorage'
+export type { KeyValueStore } from '../utils/KeyValueStore'
 export { runStorageOperation } from '../utils/storageManager'
 export { databaseExists } from '../utils/databaseExists'
-export { getSyncMetadataStorage, SYNC_METADATA_KEYS, type PersistedSyncCursors } from './stores/syncMetadataStorage'
 export { importItemSyncRecords, importPendingMarks, type ItemSyncRecord } from './stores/itemSyncRecords'

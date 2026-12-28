@@ -1,19 +1,16 @@
+import { IDBFactory } from 'fake-indexeddb'
+import { createSyncMetadataStore, SYNC_METADATA_KEYS } from '../../shared/syncMetadataStorage'
+import type { KeyValueStore } from '../../utils/KeyValueStore'
 import { LastSyncedStore } from './LastSyncedStore'
-import { SYNC_METADATA_KEYS } from './syncMetadataStorage'
-import { createMockLocalForagePool, mockLocalForage } from '../__test__/testUtils'
-import { clearAccountStoreInstancesCacheForTesting } from '../../shared/createAccountStore'
-
-const pool = createMockLocalForagePool()
 
 describe('LastSyncedStore', () => {
-  const accountId = 'account-1'
+  let syncMetadata: KeyValueStore
   let store: LastSyncedStore
 
   beforeEach(() => {
-    mockLocalForage(pool.createInstance)
-    pool.instances.clear()
-    clearAccountStoreInstancesCacheForTesting()
-    store = new LastSyncedStore(accountId)
+    vi.stubGlobal('indexedDB', new IDBFactory())
+    syncMetadata = createSyncMetadataStore('account-1')
+    store = new LastSyncedStore(syncMetadata)
   })
 
   it('loads null before anything is saved', async () => {
@@ -26,8 +23,7 @@ describe('LastSyncedStore', () => {
   })
 
   it('treats a stored value that is not a number as missing', async () => {
-    const consolidated = pool.instances.get(`test-vault-sync-metadata-${accountId}#sync-metadata`)!
-    await consolidated.setItem(SYNC_METADATA_KEYS.LAST_SYNCED_AT, 'yesterday')
+    await syncMetadata.write({ put: { [SYNC_METADATA_KEYS.LAST_SYNCED_AT]: 'yesterday' } })
     expect(await store.load()).toBeNull()
   })
 })

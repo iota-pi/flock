@@ -1,6 +1,6 @@
-import { runStorageOperation } from '../utils/storageManager'
-import { getSyncMetadataStorage, SYNC_METADATA_KEYS } from './stores/syncMetadataStorage'
+import { SYNC_METADATA_KEYS } from '../shared/syncMetadataStorage'
 import type { DataVersionStatus, MigrationRequiredReason } from '../shared/types'
+import type { KeyValueStore } from '../utils/KeyValueStore'
 
 /** Thrown when sync can't start until the app's migration app has run */
 export class MigrationRequiredError extends Error {
@@ -12,14 +12,19 @@ export class MigrationRequiredError extends Error {
   }
 }
 
-/** The data version this device's local data has been migrated to (0 when it was never recorded) */
-export async function readDeviceDataVersion(accountId: string): Promise<number> {
-  const stored = await getSyncMetadataStorage(accountId).getItem<number>(SYNC_METADATA_KEYS.DEVICE_DATA_VERSION)
+const { DEVICE_DATA_VERSION } = SYNC_METADATA_KEYS
+
+function toDataVersion(stored: unknown): number {
   return typeof stored === 'number' ? stored : 0
 }
 
+/** The data version this device's local data has been migrated to (0 when it was never recorded) */
+export async function readDeviceDataVersion(syncMetadata: KeyValueStore): Promise<number> {
+  return toDataVersion(await syncMetadata.get(DEVICE_DATA_VERSION))
+}
+
 export interface DataVersionTrackerDeps {
-  accountId: string
+  syncMetadata: KeyValueStore
   /** The app's current data version (`SyncDomain.dataVersion`). 0 disables tracking. */
   dataVersion: number
   /** Asks the server to raise the account's data version (`accounts.raiseDataVersion`) */
@@ -64,17 +69,17 @@ export class DataVersionTracker {
   /** Reads the device level and asks the server to raise the account level, reporting both */
   async checkStatus(): Promise<DataVersionStatus> {
     if (this.hasSyncedWithoutFailures) await this.recordDeviceVersion()
-    const device = await readDeviceDataVersion(this.deps.accountId)
+    const device = await readDeviceDataVersion(this.deps.syncMetadata)
     const { dataVersion, blockers, blockedItems } = await this.deps.raiseAccountDataVersion()
     return { device, account: dataVersion, blockers, ...(blockedItems ? { blockedItems } : {}) }
   }
 
   private async recordDeviceVersion(): Promise<void> {
-    const { accountId, dataVersion } = this.deps
+    const { syncMetadata, dataVersion } = this.deps
     if (dataVersion === 0) return
     const reached = Math.min(dataVersion, await this.deps.maxDeviceVersion?.() ?? dataVersion)
-    if (await readDeviceDataVersion(accountId) >= reached) return
-    const storage = getSyncMetadataStorage(accountId)
-    await runStorageOperation(() => storage.setItem(SYNC_METADATA_KEYS.DEVICE_DATA_VERSION, reached))
+    await syncMetadata.update(DEVICE_DATA_VERSION, (current, writer) => {
+      if (toDataVersion(current) < reached) writer.put(reached)
+    })
   }
 }

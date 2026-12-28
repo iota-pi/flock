@@ -5,14 +5,17 @@ import type { ChangeOutbox } from './ChangeOutbox'
 import type { AutomergeDocStore } from './docStore'
 import type { ItemSyncState } from './ItemSyncState'
 import type { SnapshotPusher } from './SnapshotPusher'
-import type { ScopedMetadataStore } from './stores/syncMetadataStorage'
 import type { RetrySaveResult } from './syncProtocol'
 import { fireAndForget } from '../utils/fireAndForget'
 import { createLogger } from '../utils/logger'
 import { errorMessage } from '../utils/errorMessage'
+import type { KeyValueStore } from '../utils/KeyValueStore'
 import type { SyncSessionState } from './SyncSessionState'
 
 const log = createLogger('StorageRecoveryService')
+
+/** Written to find out whether storage has room again, then removed */
+const QUOTA_PROBE_KEY = '__quota_probe__'
 
 class QuotaExceededRetryError extends Error {
   constructor(message: string) {
@@ -28,8 +31,7 @@ export interface StorageRecoveryServiceDeps {
   docStore: Pick<AutomergeDocStore, 'flushToStorage'>
   itemSyncState: Pick<ItemSyncState, 'save' | 'listPending' | 'listDirty'>
   snapshotPusher: Pick<SnapshotPusher, 'flushPendingSnapshots'>
-  /** Any store in the sync metadata database, written to probe whether storage has room again */
-  metadataStore: Pick<ScopedMetadataStore<unknown>, 'testStorageAvailable'>
+  syncMetadata: Pick<KeyValueStore, 'write'>
 }
 
 export class StorageRecoveryService {
@@ -50,6 +52,12 @@ export class StorageRecoveryService {
     this.unregisterQuotaReporter?.()
   }
 
+  /** Rejects if storage has no room. Two transactions, as one that also removed the key might store nothing. */
+  private async probeStorage(): Promise<void> {
+    await this.deps.syncMetadata.write({ put: { [QUOTA_PROBE_KEY]: Date.now() } })
+    await this.deps.syncMetadata.write({ delete: [QUOTA_PROBE_KEY] })
+  }
+
   /**
    * Saves what failed to save while storage was full, once it has room again: the documents that are
    * pending or queued for a snapshot, then the items' sync records. That covers every edit that may be
@@ -59,7 +67,7 @@ export class StorageRecoveryService {
   async retrySave(): Promise<RetrySaveResult> {
     try {
       await rethrowQuota(
-        this.deps.metadataStore.testStorageAvailable(),
+        this.probeStorage(),
         'Storage quota is still exceeded. Please free up more space on your device.',
       )
       const { itemSyncState } = this.deps

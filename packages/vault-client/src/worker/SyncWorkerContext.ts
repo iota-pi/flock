@@ -36,6 +36,8 @@ import type { KeyProvider, LocalKeyWrapper } from '../keys/Keyring'
 import { createLogger } from '../utils/logger'
 import { isQuotaError } from '../utils/storageQuota'
 import type { RetrySaveResult } from './syncProtocol'
+import { createSyncMetadataStore } from '../shared/syncMetadataStorage'
+import type { KeyValueStore } from '../utils/KeyValueStore'
 import type { SyncDiagnostics, UnpushedChanges, UnsyncedChanges } from '../shared/types'
 
 const log = createLogger('SyncWorkerContext')
@@ -122,6 +124,11 @@ export class SyncWorkerContext {
   /** How this session stores local data, once `initialize` has opened it */
   public localStorageState: Pick<LocalStorage, 'mode' | 'retired'> | null = null
 
+  /**
+   * The session's one connection to the account's sync metadata, opened by the first read. Closed as the
+   * session stops, or by `initialize` if it fails before there is anything to stop.
+   */
+  private readonly syncMetadata: KeyValueStore
   private _services: SyncWorkerServices | null = null
   private isStopped = false
   private hasLocalDataAtStart = false
@@ -138,6 +145,7 @@ export class SyncWorkerContext {
     const domain = config.domain ?? DEFAULT_SYNC_DOMAIN
     this.domain = { ...domain, codec: withSettingsDocPassthrough(domain.codec, config.accountId) }
     this.apiClient = config.apiClient
+    this.syncMetadata = createSyncMetadataStore(config.accountId)
     this.statusManager = new SyncStatusManager(config.clientEventHub, this.session)
   }
 
@@ -168,6 +176,7 @@ export class SyncWorkerContext {
     const signals = new SyncSignals()
     const context: LayerContext = {
       accountId,
+      syncMetadata: this.syncMetadata,
       session: this.session,
       clientEventHub,
       apiClient: this.apiClient,
@@ -186,7 +195,7 @@ export class SyncWorkerContext {
     })
     const syncProgress = new SyncProgressTracker({
       eventHub: clientEventHub,
-      store: new LastSyncedStore(accountId),
+      store: new LastSyncedStore(this.syncMetadata),
       countUnpushedChanges: () => this.countUnpushedChanges(),
     })
 
@@ -275,7 +284,7 @@ export class SyncWorkerContext {
       if (sealedDataVersion !== undefined && !(state?.mode === 'sealed' && state.retired)) {
         return sealedDataVersion - 1
       }
-      if (resetDataVersion !== undefined && !await hasFinishedSyncReset(this.accountId)) {
+      if (resetDataVersion !== undefined && !await hasFinishedSyncReset(this.accountId, this.syncMetadata)) {
         return resetDataVersion - 1
       }
       // Called only once the components exist
@@ -321,6 +330,15 @@ export class SyncWorkerContext {
       // Any component may quarantine an item as it stops, and so may a doc that fails to load meanwhile.
       { name: 'SyncLogDatabase', onStop: () => syncLogDatabase.close() },
       { name: 'ManualRecoveryStore', onStop: () => manualRecoveryStore.close() },
+      // An item's doc is stored before the index lists or tombstones it, so an index change made for a doc
+      // that got stored has to finish too. The puller's last cursor is saved by now.
+      {
+        name: 'SyncMetadata',
+        onStop: async () => {
+          await indexManager.waitForIdle()
+          await this.syncMetadata.close()
+        },
+      },
       // Closed even if the docs couldn't be stored. It's never cleared here (see the note above): through an
       // open connection, that would block the main thread deleting the database.
       { name: 'DocStorage', onStop: () => docStorage.close() },
@@ -407,6 +425,7 @@ export class SyncWorkerContext {
     try {
       await this.initializeLocalData()
     } catch (error) {
+      await this.syncMetadata.close()
       if (error instanceof LocalKeyUnavailableError || error instanceof LocalDataUnreadableError) {
         await this.reportLocalDataUnavailable(error)
       }
@@ -429,13 +448,14 @@ export class SyncWorkerContext {
     // initialization: starting would create an empty index, and a later migration would then keep it
     // over the old one. Local storage is opened under the same lock, before any doc is read from it.
     const local = await this.withLocalDataLock(async () => {
-      await this.legacy.migrateLocalData?.(this.accountId)
+      await this.legacy.migrateLocalData?.(this.accountId, this.syncMetadata)
       const { upgradeLocalEncryption } = this.legacy
       const opened = await openLocalStorage({
         accountId: this.accountId,
         keys: this.config.localKeys,
         upgrade: upgradeLocalEncryption && (storage => upgradeLocalEncryption({
           ...storage,
+          syncMetadata: this.syncMetadata,
           onRetiring: () => this.clientEventHub.emit({ type: 'retiringLegacyStores', accountId: this.accountId }),
         })),
         onOpenFailure: (key, error) => this.handleOpenFailure(key, error),
@@ -446,7 +466,7 @@ export class SyncWorkerContext {
       })
       try {
         if (this.needsSyncReset) {
-          await resetSyncState(this.accountId, () => this.listIndexedItems(opened))
+          await resetSyncState(this.accountId, this.syncMetadata, () => this.listIndexedItems(opened))
         }
       } catch (error) {
         await opened.storage.close()
@@ -465,7 +485,7 @@ export class SyncWorkerContext {
   }
 
   private async listIndexedItems(local: LocalStorage): Promise<ItemId[]> {
-    const index = await new IndexStore(this.accountId, local.cipher ? { cipher: local.cipher } : undefined).getIndex()
+    const index = await new IndexStore(this.syncMetadata, { cipher: local.cipher }).getIndex()
     return index?.itemIds ?? []
   }
 
@@ -495,9 +515,9 @@ export class SyncWorkerContext {
   private async checkDeviceDataVersion(): Promise<void> {
     const minDataVersion = this.config.minDataVersion ?? 0
     if (minDataVersion === 0) return
-    if (await readDeviceDataVersion(this.accountId) >= minDataVersion) return
+    if (await readDeviceDataVersion(this.syncMetadata) >= minDataVersion) return
     // Local storage isn't open yet, but finding an index doesn't need its key
-    const hasLocalData = await new IndexStore(this.accountId).hasIndex()
+    const hasLocalData = await new IndexStore(this.syncMetadata).hasIndex()
     if (!hasLocalData && !(await this.config.hasLegacyLocalData?.(this.accountId))) return
     this.clientEventHub.emit({ type: 'migrationRequired', reason: 'device' })
     throw new MigrationRequiredError('device')

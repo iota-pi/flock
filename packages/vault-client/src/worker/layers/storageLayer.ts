@@ -46,10 +46,10 @@ export interface StorageLayer {
 }
 
 export function buildStorageLayer(context: LayerContext, deps: StorageLayerDeps): StorageLayer {
-  const { accountId, session, clientEventHub, apiClient, domain, legacy, signals } = context
+  const { accountId, syncMetadata, session, clientEventHub, apiClient, domain, legacy, signals } = context
   const { local } = deps
 
-  const indexStore = new IndexStore(accountId, local.cipher ? { cipher: local.cipher } : undefined)
+  const indexStore = new IndexStore(syncMetadata, { cipher: local.cipher })
   const syncLogDatabase = new SyncLogDatabase(accountId)
   const itemSyncState = new ItemSyncState({ db: syncLogDatabase, session })
 

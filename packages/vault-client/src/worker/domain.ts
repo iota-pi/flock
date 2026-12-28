@@ -3,6 +3,7 @@ import type { VaultDoc, VaultMetadata } from '../shared/types'
 import type { CryptoResult } from '../keys/crypto'
 import type { VaultIndexedDBStorageAdapter } from './VaultIndexedDBStorageAdapter'
 import type { LocalCipher } from './localEncryption/LocalCipher'
+import type { KeyValueStore } from '../utils/KeyValueStore'
 
 /** A plain snapshot of an Automerge document, or a draft inside `handle.change` */
 export type RawDoc = Record<string, unknown>
@@ -103,6 +104,8 @@ export interface SealedStorage {
 
 /** What `LegacyHooks.upgradeLocalEncryption` is given */
 export interface LocalEncryptionUpgradeContext extends SealedStorage {
+  /** Holds the index, in either layout. The session closes it. */
+  syncMetadata: KeyValueStore
   /**
    * Asks the app's other tabs to stop syncing the account before the plaintext stores are deleted
    * (the `retiringLegacyStores` event)
@@ -133,8 +136,9 @@ export interface LegacyHooks {
   /**
    * Brings the account's local data from older layouts into the current one. Runs once per
    * session before any store is read, one tab at a time. Stores only read the current layout.
+   * `syncMetadata` is the session's store for `SYNC_METADATA_KEYS`, which the session closes.
    */
-  migrateLocalData?: (accountId: string) => Promise<void>
+  migrateLocalData?: (accountId: string, syncMetadata: KeyValueStore) => Promise<void>
   /**
    * Fetches the manifest as every session starts, even if a sync ran within `manifestSyncInterval`, so
    * every row on the server is seen and none in a legacy format is missed

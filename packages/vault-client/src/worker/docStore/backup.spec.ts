@@ -1,3 +1,5 @@
+import { IDBFactory } from 'fake-indexeddb'
+import { createSyncMetadataStore } from '../../shared/syncMetadataStorage'
 import type { AutomergeDocStore } from './AutomergeDocStore'
 import { createTestDocStore } from '../__test__/testUtils'
 import { exportAllBinaries, restoreFromBinaries } from './backup'
@@ -14,17 +16,22 @@ describe('backup operations', () => {
   let indexStore: IndexStore
   const markPending = vi.fn<(itemId: ItemId) => Promise<void>>()
 
+  /** An index store on a device with nothing on it */
+  function createIndexStore(): IndexStore {
+    vi.stubGlobal('indexedDB', new IDBFactory())
+    return new IndexStore(createSyncMetadataStore(accountId))
+  }
+
   function createIndexManager(): AutomergeIndexManager {
     return new AutomergeIndexManager({ accountId, indexStore, onIndexUpdated: vi.fn(), onMetadataUpdated: vi.fn() })
   }
 
   beforeEach(async () => {
     markPending.mockReset()
-    indexStore = new IndexStore(accountId)
+    indexStore = createIndexStore()
     docStore = createTestDocStore()
     indexManager = createIndexManager()
 
-    await indexStore.clear()
     await indexManager.ensureIndexDocument()
   })
 
@@ -64,7 +71,8 @@ describe('backup operations', () => {
 
     // Restore on a device without the item
     docStore = createTestDocStore()
-    await indexStore.clear()
+    indexStore = createIndexStore()
+    indexManager = createIndexManager()
     await indexManager.ensureIndexDocument()
 
     const retrievedBefore = await docStore.getAutomergeItem(item.id)
@@ -138,7 +146,7 @@ describe('backup operations', () => {
     /** Moves to a device with nothing on it */
     async function useNewDevice(): Promise<void> {
       docStore = createTestDocStore()
-      await indexStore.clear()
+      indexStore = createIndexStore()
       indexManager = createIndexManager()
       await indexManager.ensureIndexDocument()
     }

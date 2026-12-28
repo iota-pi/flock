@@ -30,30 +30,50 @@ describe('KeyValueStore', () => {
     expect(await listDatabaseNames()).toEqual([NAME])
   })
 
-  it('reads, counts, deletes and clears what it stored', async () => {
-    await store.put(['a', { n: 1 }], ['b', 2])
-    await store.put(['c', 3])
+  it('reads, counts and deletes what it stored', async () => {
+    await store.write({ put: { b: 2, a: { n: 1 } } })
+    await store.write({ put: { c: 3 } })
 
     expect(await store.get('a')).toEqual({ n: 1 })
     expect(await store.get('missing')).toBeUndefined()
-    expect(await store.getAll()).toEqual([{ n: 1 }, 2, 3])
+    expect(await store.getMany(['c', 'missing', 'a'])).toEqual([3, undefined, { n: 1 }])
+    expect(await store.entries()).toEqual([['a', { n: 1 }], ['b', 2], ['c', 3]])
     expect(await store.count()).toBe(3)
 
-    await store.delete('b')
-    expect(await store.getAll()).toEqual([{ n: 1 }, 3])
-    await store.clear()
-    expect(await store.count()).toBe(0)
+    await store.write({ delete: ['b', 'missing'] })
+    expect(await store.entries()).toEqual([['a', { n: 1 }], ['c', 3]])
   })
 
-  it('stores several values in one transaction, or none of them', async () => {
-    await store.put(['a', 'old'])
+  it('writes and reads several keys in one transaction', async () => {
+    await store.write({ put: { a: 'old', b: 'old' } })
     const commits = watchCommits()
-    await store.put(['a', 1], ['b', 2])
+
+    await store.write({ put: { a: 1, c: 2 }, delete: ['b'] })
     expect(commits.count).toBe(1)
+    expect(await store.getMany(['a', 'b', 'c'])).toEqual([1, undefined, 2])
+    expect(commits.count).toBe(2)
+  })
+
+  it('changes nothing if any of a write\'s changes fails', async () => {
+    await store.write({ put: { a: 'old', b: 'old' } })
 
     // A function can't be stored
-    await expect(store.put(['a', 'new'], ['b', () => {}])).rejects.toThrow()
-    expect(await store.getAll()).toEqual([1, 2])
+    await expect(store.write({ put: { a: 'new', c: () => {} }, delete: ['b'] })).rejects.toThrow()
+    expect(await store.entries()).toEqual([['a', 'old'], ['b', 'old']])
+  })
+
+  it('stores a key that a write also deletes', async () => {
+    await store.write({ put: { a: 'old' } })
+    await store.write({ put: { a: 'new' }, delete: ['a'] })
+    expect(await store.get('a')).toBe('new')
+  })
+
+  it('clears over a connection it then closes', async () => {
+    await store.write({ put: { a: 1 } })
+    const clearing = create()
+    await clearing.clearAndClose()
+    expect(await store.count()).toBe(0)
+    await expect(clearing.count()).rejects.toThrow('The test database is closed')
   })
 
   describe('update', () => {
@@ -81,7 +101,7 @@ describe('KeyValueStore', () => {
   })
 
   it('finishes the requests in progress before closing, then rejects', async () => {
-    const writing = store.put(['a', 1])
+    const writing = store.write({ put: { a: 1 } })
     await store.close()
     await writing
     await expect(store.get('a')).rejects.toThrow('The test database is closed')

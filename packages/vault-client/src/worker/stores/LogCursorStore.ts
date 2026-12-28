@@ -1,5 +1,5 @@
-import { runStorageOperation } from '../../utils/storageManager'
-import { getSyncMetadataStorage, SYNC_METADATA_KEYS } from './syncMetadataStorage'
+import { SYNC_METADATA_KEYS } from '../../shared/syncMetadataStorage'
+import type { KeyValueStore } from '../../utils/KeyValueStore'
 
 /** Where this device has reached in the account's log */
 export interface LogPosition {
@@ -9,31 +9,20 @@ export interface LogPosition {
   lastPullAt: number | null
 }
 
-export class LogCursorStore {
-  private readonly storage: LocalForage
+const { LOG_CURSOR, LOG_LAST_PULL_AT } = SYNC_METADATA_KEYS
 
-  constructor(accountId: string) {
-    this.storage = getSyncMetadataStorage(accountId)
-  }
+/** Keeps both values in step: a rewound cursor with the old pull time would count as caught up */
+export class LogCursorStore {
+  constructor(private readonly store: KeyValueStore) {}
 
   async load(): Promise<LogPosition> {
-    const [cursor, lastPullAt] = await Promise.all([
-      this.storage.getItem<number>(SYNC_METADATA_KEYS.LOG_CURSOR),
-      this.storage.getItem<number>(SYNC_METADATA_KEYS.LOG_LAST_PULL_AT),
-    ])
+    const [cursor, lastPullAt] = await this.store.getMany([LOG_CURSOR, LOG_LAST_PULL_AT]) as (number | undefined)[]
     return { cursor: cursor ?? 0, lastPullAt: lastPullAt ?? null }
   }
 
   async save({ cursor, lastPullAt }: LogPosition): Promise<void> {
-    await runStorageOperation(async () => {
-      // Cleared first, so that a crash in between never leaves a rewound cursor that counts as caught up
-      if (lastPullAt === null) {
-        await this.storage.removeItem(SYNC_METADATA_KEYS.LOG_LAST_PULL_AT)
-      }
-      await this.storage.setItem(SYNC_METADATA_KEYS.LOG_CURSOR, cursor)
-      if (lastPullAt !== null) {
-        await this.storage.setItem(SYNC_METADATA_KEYS.LOG_LAST_PULL_AT, lastPullAt)
-      }
-    })
+    await this.store.write(lastPullAt === null
+      ? { put: { [LOG_CURSOR]: cursor }, delete: [LOG_LAST_PULL_AT] }
+      : { put: { [LOG_CURSOR]: cursor, [LOG_LAST_PULL_AT]: lastPullAt } })
   }
 }

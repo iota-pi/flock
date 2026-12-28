@@ -2,7 +2,7 @@ import * as Automerge from '@automerge/automerge/slim'
 import { TRPCClientError } from '@trpc/client'
 import type { ItemId } from '@vault/shared'
 import type { Keyring } from '../keys/Keyring'
-import { getSyncMetadataStorage, SYNC_METADATA_KEYS } from './stores/syncMetadataStorage'
+import { SYNC_METADATA_KEYS } from '../shared/syncMetadataStorage'
 import { FakeVaultServer } from './__test__/FakeVaultServer'
 import { createAccountKeys, Device, installLocalStorage } from './__test__/syncLogHarness'
 
@@ -106,7 +106,9 @@ describe('changes that reach a snapshot before the log', () => {
     await b.edit(itemId, { theirs: 'from B' })
     await b.sync()
 
-    await getSyncMetadataStorage(a.name).setItem(SYNC_METADATA_KEYS.LOG_LAST_PULL_AT, Date.now() - 26 * DAY_MS)
+    await a.withSyncMetadata(store => store.write({
+      put: { [SYNC_METADATA_KEYS.LOG_LAST_PULL_AT]: Date.now() - 26 * DAY_MS },
+    }))
     await a.start()
     expect(await a.poll()).toBe('success')
 

@@ -3,7 +3,6 @@ import * as Automerge from '@automerge/automerge/slim'
 import type { ItemId } from '@vault/shared'
 import { importKeyring, Keyring } from '../../keys/Keyring'
 import { generateVaultKey } from '../../keys/crypto'
-import { clearAccountStoreInstancesCacheForTesting } from '../../shared/createAccountStore'
 import { ItemSubscriptions } from '../ItemSubscriptions'
 import { ClientEventHub } from '../SyncEventHub'
 import { SyncOrchestrator } from '../SyncOrchestrator'
@@ -12,10 +11,10 @@ import type { ParkedEntry } from '../ItemReconciler'
 import type { ManualRecoveryEntry } from '../../shared/manualRecoveryStore'
 import { SYNC_LOG_STORES } from '../../shared/syncLogStorage'
 import type { VaultDoc } from '../../shared/types'
-import { getSyncMetadataStorage, SYNC_METADATA_KEYS } from '../stores/syncMetadataStorage'
+import { createSyncMetadataStore, SYNC_METADATA_KEYS } from '../../shared/syncMetadataStorage'
+import type { KeyValueStore } from '../../utils/KeyValueStore'
 import { importItemSyncRecords } from '../stores/itemSyncRecords'
 import { toDocumentIdFromItemId } from '../utils/automerge'
-import { createMockLocalForagePool, mockLocalForage, type MockLocalForagePool } from './testUtils'
 import { fence, installCrashFence, unfence } from './crashFence'
 import { createSyncApiClient, type VaultServerBackend } from './vaultServers'
 
@@ -67,19 +66,15 @@ export function damagePayload<T extends { cipher: string }>(payload: T): T {
  * Gives a test its own local storage, in which devices are kept apart by their names. Device names
  * must not contain one another, since a crash fences storage by name.
  */
-export function installLocalStorage(): MockLocalForagePool {
+export function installLocalStorage(): void {
   vi.stubGlobal('indexedDB', new IDBFactory())
   vi.stubGlobal('IDBKeyRange', IDBKeyRange)
-  clearAccountStoreInstancesCacheForTesting()
-  const pool = createMockLocalForagePool()
-  mockLocalForage(pool.createInstance)
-  installCrashFence(pool)
+  installCrashFence()
   // Polls run when a test says so, so that it can decide what each device has seen. Coming back
   // online would otherwise start one alongside the test's own, and both would push the same change.
   vi.spyOn(SyncOrchestrator.prototype, 'start').mockResolvedValue(undefined)
   vi.spyOn(SyncOrchestrator.prototype, 'flush').mockImplementation(() => {})
   vi.spyOn(SyncOrchestrator.prototype, 'onOnlineStateChange').mockImplementation(() => {})
-  return pool
 }
 
 /** The level the harness's migrating devices reset at. With no `minDataVersion`, any level runs it. */
@@ -283,12 +278,10 @@ export class Device {
   async rewindToOldBuild(oldHeads: [ItemId, string[]][] = []): Promise<void> {
     await this.stop()
     this.isMigrating = true
-    const storage = getSyncMetadataStorage(this.name)
-    await storage.removeItem(SYNC_METADATA_KEYS.FIRST_START_RESET)
-    await storage.removeItem(SYNC_METADATA_KEYS.FIRST_START_SYNCED)
-    await storage.removeItem(SYNC_METADATA_KEYS.WAL_CLEARED)
-    await storage.removeItem(SYNC_METADATA_KEYS.LOG_CURSOR)
-    await storage.removeItem(SYNC_METADATA_KEYS.LOG_LAST_PULL_AT)
+    const { FIRST_START_RESET, FIRST_START_SYNCED, WAL_CLEARED, LOG_CURSOR, LOG_LAST_PULL_AT } = SYNC_METADATA_KEYS
+    await this.withSyncMetadata(store => store.write({
+      delete: [FIRST_START_RESET, FIRST_START_SYNCED, WAL_CLEARED, LOG_CURSOR, LOG_LAST_PULL_AT],
+    }))
     await importItemSyncRecords(this.name, oldHeads.map(([itemId, serverHeads]) => ({ itemId, serverHeads })))
   }
 
@@ -356,8 +349,18 @@ export class Device {
   }
 
   /** Where a new session would start reading the log */
-  async storedLogCursor(): Promise<number | null> {
-    return getSyncMetadataStorage(this.name).getItem<number>(SYNC_METADATA_KEYS.LOG_CURSOR)
+  async storedLogCursor(): Promise<number | undefined> {
+    return this.withSyncMetadata(store => store.get<number>(SYNC_METADATA_KEYS.LOG_CURSOR))
+  }
+
+  /** Reads or changes the device's stored sync metadata directly, over a connection of its own */
+  async withSyncMetadata<T>(task: (store: KeyValueStore) => Promise<T>): Promise<T> {
+    const store = createSyncMetadataStore(this.name)
+    try {
+      return await task(store)
+    } finally {
+      await store.close()
+    }
   }
 
   async pending(): Promise<ItemId[]> {

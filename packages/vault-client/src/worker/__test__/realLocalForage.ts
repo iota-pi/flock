@@ -1,4 +1,5 @@
 import { createRequire } from 'node:module'
+import type {} from 'localforage'
 
 const nodeRequire = createRequire(import.meta.url)
 

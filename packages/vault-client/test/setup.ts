@@ -1,7 +1,6 @@
 import crypto from 'node:crypto'
 import { configureVaultStorageNames, createVaultStorageNames } from '../src/shared/storageNames'
 import { enableTestKeyDerivation } from '@vault/shared'
-import { clearAccountStoreInstancesCacheForTesting } from '../src/shared/createAccountStore'
 import { resetQuotaExceededStatus } from '../src/utils/storageManager'
 
 // Packages that specs spy on (see moduleMocks.ts). Test files share module state, so these
@@ -29,9 +28,6 @@ await import('@automerge/automerge')
 localStorage.clear()
 sessionStorage.clear()
 
-// Specs mock localforage per test with
-// `vi.spyOn(localforage, 'createInstance')`, so cached instances must not outlive a test.
 beforeEach(() => {
-  clearAccountStoreInstancesCacheForTesting()
   resetQuotaExceededStatus()
 })

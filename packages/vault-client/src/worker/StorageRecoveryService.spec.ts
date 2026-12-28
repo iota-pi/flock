@@ -33,7 +33,7 @@ describe('StorageRecoveryService', () => {
       flushPendingSnapshots: vi.fn().mockResolvedValue(undefined),
     }
     mockMetadataStore = {
-      testStorageAvailable: vi.fn().mockResolvedValue(undefined),
+      write: vi.fn().mockResolvedValue(undefined),
     }
     session = new SyncSessionState()
 
@@ -44,7 +44,7 @@ describe('StorageRecoveryService', () => {
       docStore: mockDocStore,
       itemSyncState: mockItemSyncState,
       snapshotPusher: mockSnapshotPusher,
-      metadataStore: mockMetadataStore,
+      syncMetadata: mockMetadataStore,
     })
   })
 
@@ -88,7 +88,11 @@ describe('StorageRecoveryService', () => {
       const result = await service.retrySave()
 
       expect(result.success).toBe(true)
-      expect(mockMetadataStore.testStorageAvailable).toHaveBeenCalled()
+      // Stored and removed again, in a transaction each
+      expect(mockMetadataStore.write.mock.calls).toEqual([
+        [{ put: { __quota_probe__: expect.any(Number) } }],
+        [{ delete: ['__quota_probe__'] }],
+      ])
       expect(mockDocStore.flushToStorage).toHaveBeenCalledWith(['item-1'])
       expect(mockDocStore.flushToStorage).toHaveBeenCalledWith(['item-2'])
 
@@ -123,7 +127,7 @@ describe('StorageRecoveryService', () => {
         docStore: mockDocStore,
         itemSyncState,
         snapshotPusher: mockSnapshotPusher,
-        metadataStore: mockMetadataStore,
+        syncMetadata: mockMetadataStore,
       })
       records.db.update.mockRejectedValueOnce(quotaErr)
       await expect(itemSyncState.markPending([edited])).rejects.toBe(quotaErr)
@@ -140,7 +144,7 @@ describe('StorageRecoveryService', () => {
 
     it('returns failure when storage probe fails with QuotaExceededError', async () => {
       const quotaErr = new DOMException('Quota exceeded', 'QuotaExceededError')
-      mockMetadataStore.testStorageAvailable.mockRejectedValueOnce(quotaErr)
+      mockMetadataStore.write.mockRejectedValueOnce(quotaErr)
 
       const result = await service.retrySave()
 
@@ -150,7 +154,7 @@ describe('StorageRecoveryService', () => {
     })
 
     it('rethrows a probe failure that is not a quota error', async () => {
-      mockMetadataStore.testStorageAvailable.mockRejectedValueOnce(new Error('Disk read error'))
+      mockMetadataStore.write.mockRejectedValueOnce(new Error('Disk read error'))
 
       const result = await service.retrySave()
 
