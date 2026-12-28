@@ -8,6 +8,7 @@ import {
 import { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb'
 import type {
   AppendLogInput,
+  AddSessionParams,
   AuthData,
   BaseData,
   DeleteBatchResult,
@@ -160,7 +161,7 @@ export default class DynamoDriver implements VaultDriver {
     return accountRecords.updateAccountData<TExtra>(this.context, params)
   }
 
-  async addSession(data: AuthData & { expiry: number, device?: string }): Promise<void> {
+  async addSession(data: AddSessionParams): Promise<void> {
     return accountRecords.addSession(this.context, data)
   }
 

@@ -370,13 +370,13 @@ describe('DynamoDriver conditional account writes', () => {
         if (!intercepted && command instanceof GetCommand && command.input.TableName === driver.tables.accounts) {
           intercepted = true
           // Another login adds its session right after this one reads the sessions list
-          await driver.addSession({ account, session: 'session-B', expiry })
+          await driver.addSession({ account, session: 'session-B', expectedAuthToken: 'token', expiry })
         }
         return res
       }) as typeof driver.client.send)
 
       try {
-        await driver.addSession({ account, session: 'session-A', expiry })
+        await driver.addSession({ account, session: 'session-A', expectedAuthToken: 'token', expiry })
       } finally {
         sendSpy.mockRestore()
       }
@@ -498,10 +498,10 @@ describe('DynamoDriver conditional account writes', () => {
       const account = uniqueAccountId()
       await driver.createAccount({ account, authToken: 'token', salt: 'salt', iterations: 1000 })
 
-      await driver.addSession({ account, session: 'session-A', expiry: Date.now() + 60_000, device: 'device-A' })
-      await driver.addSession({ account, session: 'session-B', expiry: Date.now() + 60_000, device: 'device-B' })
-      await driver.addSession({ account, session: 'session-C', expiry: Date.now() + 60_000, device: 'device-A' })
-      await driver.addSession({ account, session: 'session-D', expiry: Date.now() + 60_000 })
+      await driver.addSession({ account, session: 'session-A', expectedAuthToken: 'token', expiry: Date.now() + 60_000, device: 'device-A' })
+      await driver.addSession({ account, session: 'session-B', expectedAuthToken: 'token', expiry: Date.now() + 60_000, device: 'device-B' })
+      await driver.addSession({ account, session: 'session-C', expectedAuthToken: 'token', expiry: Date.now() + 60_000, device: 'device-A' })
+      await driver.addSession({ account, session: 'session-D', expectedAuthToken: 'token', expiry: Date.now() + 60_000 })
 
       expect(await readDevices(account)).toEqual(['device-A', 'device-B'])
       await expect(getWithSession(account, 'session-D')).resolves.toMatchObject({ account })
@@ -512,7 +512,7 @@ describe('DynamoDriver conditional account writes', () => {
       await driver.createAccount({ account, authToken: 'token', salt: 'salt', iterations: 1000 })
 
       for (let i = 0; i <= MAX_LOGIN_DEVICES; i += 1) {
-        await driver.addSession({ account, session: `session-${i}`, expiry: Date.now() + 60_000, device: `device-${i}` })
+        await driver.addSession({ account, session: `session-${i}`, expectedAuthToken: 'token', expiry: Date.now() + 60_000, device: `device-${i}` })
       }
 
       const devices = await readDevices(account)
@@ -526,7 +526,7 @@ describe('DynamoDriver conditional account writes', () => {
       await driver.createAccount({ account, authToken: 'token', salt: 'salt', iterations: 1000 })
 
       await Promise.all(['A', 'B', 'C'].map(name => (
-        driver.addSession({ account, session: `session-${name}`, expiry: Date.now() + 60_000, device: `device-${name}` })
+        driver.addSession({ account, session: `session-${name}`, expectedAuthToken: 'token', expiry: Date.now() + 60_000, device: `device-${name}` })
       )))
 
       expect([...(await readDevices(account) ?? [])].sort()).toEqual(['device-A', 'device-B', 'device-C'])
@@ -535,7 +535,7 @@ describe('DynamoDriver conditional account writes', () => {
     it('lets a login device through a lock and removes one it is told to forget', async () => {
       const account = uniqueAccountId()
       await driver.createAccount({ account, authToken: 'token', salt: 'salt', iterations: 1000 })
-      await driver.addSession({ account, session: 'session-A', expiry: Date.now() + 60_000, device: 'device-A' })
+      await driver.addSession({ account, session: 'session-A', expectedAuthToken: 'token', expiry: Date.now() + 60_000, device: 'device-A' })
       await lockOut(account)
 
       await expect(login(account, 'token', 'device-A')).resolves.toMatchObject({ account })
@@ -548,12 +548,37 @@ describe('DynamoDriver conditional account writes', () => {
     })
   })
 
+  it("adds no session when the password changes between the read and the write, though the sessions didn't", async () => {
+    const account = uniqueAccountId()
+    await driver.createAccount({ account, authToken: 'token', salt: 'salt', iterations: 1000 })
+
+    const originalSend = driver.client.send.bind(driver.client)
+    let changed = false
+    const sendSpy = vi.spyOn(driver.client, 'send').mockImplementation((async (command: unknown) => {
+      const result = await originalSend(command as never)
+      if (!changed && command instanceof GetCommand) {
+        changed = true
+        await driver.updateAccountData({ account, authToken: 'new-token' })
+      }
+      return result
+    }) as typeof driver.client.send)
+
+    try {
+      await expect(driver.addSession({
+        account, session: 'session-A', expectedAuthToken: 'token', expiry: Date.now() + 60_000,
+      })).rejects.toBeInstanceOf(AuthenticationError)
+    } finally {
+      sendSpy.mockRestore()
+    }
+    await expect(getWithSession(account, 'session-A')).rejects.toBeInstanceOf(AuthenticationError)
+  })
+
   describe('Stored session tokens', () => {
     it('stores new sessions as hashes and still finds them by token', async () => {
       const account = uniqueAccountId()
       await driver.createAccount({ account, authToken: 'token', salt: 'salt', iterations: 1000 })
 
-      await driver.addSession({ account, session: 'session-A', expiry: Date.now() + 60_000 })
+      await driver.addSession({ account, session: 'session-A', expectedAuthToken: 'token', expiry: Date.now() + 60_000 })
 
       const raw = await driver.client.send(new GetCommand({ TableName: driver.tables.accounts, Key: { account } }))
       expect(raw.Item?.sessions).toEqual([{ token: hashSessionToken('session-A'), expiry: expect.any(Number) }])
@@ -569,6 +594,19 @@ describe('DynamoDriver conditional account writes', () => {
         .rejects.toBeInstanceOf(AuthenticationError)
       const raw = await driver.client.send(new GetCommand({ TableName: driver.tables.accounts, Key: { account } }))
       expect(raw.Item).toBeUndefined()
+    })
+
+    it('accepts a password change that is sent again after its reply was lost', async () => {
+      const account = uniqueAccountId()
+      await driver.createAccount({ account, authToken: 'token', salt: 'salt', iterations: 1000 })
+      const change = { account, authToken: 'new-token', salt: 'new-salt', expectedAuthToken: 'token' }
+
+      await driver.updateAccountData(change)
+      await driver.updateAccountData(change)
+
+      expect(await driver.getAccountRecord({ account })).toMatchObject({ authToken: 'new-token', salt: 'new-salt' })
+      await expect(driver.updateAccountData({ ...change, authToken: 'other-token' }))
+        .rejects.toBeInstanceOf(AuthenticationError)
     })
 
     it('writes app fields named after reserved words', async () => {
