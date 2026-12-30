@@ -1,5 +1,5 @@
 import type { ItemId } from '@vault/shared'
-import type { RepoDoc } from './docStore'
+import type { StoredDoc } from './docStore'
 import { ItemSubscriptions } from './ItemSubscriptions'
 import type { LocalDocHandle, LocalDocs } from './LocalDocs'
 import { toDocumentIdFromItemId } from './utils/automerge'
@@ -7,13 +7,13 @@ import { toDocumentIdFromItemId } from './utils/automerge'
 const id = (value: string) => value as ItemId
 
 describe('ItemSubscriptions', () => {
-  const doc: RepoDoc = { title: 'stored' }
+  const doc: StoredDoc = { title: 'stored' }
 
   function setup() {
     const handle = { doc: () => doc } as LocalDocHandle
     const find = vi.fn<LocalDocs['find']>().mockResolvedValue(handle)
     const get = vi.fn<LocalDocs['get']>()
-    const onChange = vi.fn<(itemId: ItemId, doc: RepoDoc) => void>()
+    const onChange = vi.fn<(itemId: ItemId, doc: StoredDoc) => void>()
     const subscriptions = new ItemSubscriptions(() => ({ find, get }), onChange)
     return { subscriptions, find, get, onChange, handle }
   }

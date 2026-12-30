@@ -58,8 +58,9 @@ interface HealingItem {
   /**
    * When the item next fetches the server's snapshot, which may hold what it needs. It's 0 for a fetch
    * that was asked for and hasn't been started, rather than one on the backoff. `runDue` moves it on as
-   * it starts one, so a 0 found when a fetch ends was asked for since. Undefined while a snapshot can't help (rows parked only for their keys or decryption), until one of its rows
-   * decrypts and turns out to lack earlier changes, or won't apply.
+   * it starts one, so a 0 found when a fetch ends was asked for since. Undefined while a snapshot can't
+   * help (rows parked only for their keys or decryption), until one of its rows decrypts and turns out to
+   * lack earlier changes, or won't apply.
    *
    * Kept apart from `nextAttemptAt`: a later row makes the item due at once, but the server's snapshot
    * rarely changes between rows, since the author uploads one only every 15 min to 1 h. So the parked

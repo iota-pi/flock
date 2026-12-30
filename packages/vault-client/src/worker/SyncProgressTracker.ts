@@ -29,8 +29,9 @@ export interface SyncProgressTrackerDeps {
 
 /**
  * Tells the app how many items have changes the server doesn't have yet, how many of those are stuck,
- * and when this device last synced, emitting `syncProgress` whenever either changes. It recounts shortly after anything that may
- * have changed the counts, and every so often anyway, so items that have waited too long are reported.
+ * and when this device last synced, emitting `syncProgress` whenever either changes. It recounts
+ * shortly after anything that may have changed the counts, and every so often anyway, so items that
+ * have waited too long are reported.
  */
 export class SyncProgressTracker {
   private lastSyncedAt: number | null = null

@@ -1,6 +1,6 @@
 import * as Automerge from '@automerge/automerge/slim'
 import { AccountSettings, withSettingsDocPassthrough } from './AccountSettings'
-import type { AutomergeDocStore, RepoDoc } from './docStore'
+import type { AutomergeDocStore, StoredDoc } from './docStore'
 import { createTestDocStore } from './__test__/testUtils'
 import { passthroughCodec, type DocCodec, type LegacySettingsSource } from './domain'
 import type { VaultMetadata } from '../shared/types'
@@ -64,7 +64,7 @@ describe('AccountSettings', () => {
     return events.at(-1)?.metadata
   }
 
-  async function readDoc(): Promise<RepoDoc | null> {
+  async function readDoc(): Promise<StoredDoc | null> {
     return docStore.readItemSnapshot(settingsDocId(accountId))
   }
 
@@ -112,12 +112,12 @@ describe('AccountSettings', () => {
     await settings.load()
     await settings.mutate({ prayerGoal: 5, defaultPrayerFrequency: { person: 'daily' } })
     markDocumentDirty.mockClear()
-    const headsBefore = Automerge.getHeads((await readDoc()) as Automerge.Doc<RepoDoc>)
+    const headsBefore = Automerge.getHeads((await readDoc()) as Automerge.Doc<StoredDoc>)
 
     await settings.mutate({ prayerGoal: 5, defaultPrayerFrequency: { person: 'daily' } })
 
     expect(markDocumentDirty).not.toHaveBeenCalled()
-    expect(Automerge.getHeads((await readDoc()) as Automerge.Doc<RepoDoc>)).toEqual(headsBefore)
+    expect(Automerge.getHeads((await readDoc()) as Automerge.Doc<StoredDoc>)).toEqual(headsBefore)
   })
 
   it('edits nested settings in place so concurrent edits to different fields merge', async () => {

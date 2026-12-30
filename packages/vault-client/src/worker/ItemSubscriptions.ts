@@ -1,5 +1,5 @@
 import type { ItemId } from '@vault/shared'
-import type { RepoDoc } from './docStore'
+import type { StoredDoc } from './docStore'
 import type { LocalDocs } from './LocalDocs'
 import { toDocumentIdFromItemId } from './utils/automerge'
 import { fireAndForget } from '../utils/fireAndForget'
@@ -17,7 +17,7 @@ export class ItemSubscriptions {
    */
   constructor(
     private readonly getDocs: () => Pick<LocalDocs, 'find' | 'get'>,
-    private readonly onChange: (itemId: ItemId, doc: RepoDoc) => void,
+    private readonly onChange: (itemId: ItemId, doc: StoredDoc) => void,
   ) {}
 
   has(itemId: ItemId): boolean {
@@ -58,7 +58,7 @@ export class ItemSubscriptions {
   }
 
   /** Takes every change to any item's doc, and passes on those to subscribed items */
-  handleChange(itemId: ItemId, doc: RepoDoc): void {
+  handleChange(itemId: ItemId, doc: StoredDoc): void {
     if (!this.subscribedIds.has(itemId)) return
     try {
       this.onChange(itemId, doc)

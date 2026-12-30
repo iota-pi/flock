@@ -13,7 +13,7 @@ import type { ItemId } from '@vault/shared'
 import { SyncWorkerContext, type SyncSessionConfig } from './SyncWorkerContext'
 import { SyncApiClient } from './SyncApiClient'
 import { ItemSubscriptions } from './ItemSubscriptions'
-import { exportAllBinaries, restoreFromBinaries, type RepoDoc } from './docStore'
+import { exportAllBinaries, restoreFromBinaries, type StoredDoc } from './docStore'
 import { configureVaultEndpoint, initVaultTrpcClient } from '../keys/vaultTrpcClient'
 import { configureVaultStorageNames, type VaultStorageNames } from '../shared/storageNames'
 import { getTrackedFetch } from '../keys/trackedFetch'
@@ -273,7 +273,7 @@ export class SyncWorker implements SyncApi {
    * Sends a subscribed item's state to the app. The engine keeps the index: local edits through
    * `ItemOperations`, and other devices' changes through the puller and `SnapshotFetcher`.
    */
-  private handleItemChange(id: ItemId, doc: RepoDoc): void {
+  private handleItemChange(id: ItemId, doc: StoredDoc): void {
     const { accountSettings, docStore } = this.context.services
     if (accountSettings.isSettingsDoc(id)) {
       accountSettings.handleSettingsDoc(doc)

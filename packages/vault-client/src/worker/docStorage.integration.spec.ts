@@ -1,6 +1,6 @@
 import * as Automerge from '@automerge/automerge/slim'
 import type { DocumentId } from './utils/automerge'
-import type { RepoDoc } from './docStore/AutomergeDocStore'
+import type { StoredDoc } from './docStore/AutomergeDocStore'
 import {
   crashAtWrite,
   docIdOf,
@@ -47,12 +47,12 @@ describe('doc storage', () => {
     handle.change(draft => { draft[`edit-${n}`] = randomText(length, n + 100) })
   }
 
-  function editsIn(doc: Automerge.Doc<RepoDoc> | null | undefined): string[] {
+  function editsIn(doc: Automerge.Doc<StoredDoc> | null | undefined): string[] {
     return Object.keys(doc ?? {}).filter(key => key.startsWith('edit-')).sort()
   }
 
   const edits = (...ns: number[]) => ns.map(n => `edit-${n}`)
-  const docOf = (handle: Handle) => handle.doc() as Automerge.Doc<RepoDoc>
+  const docOf = (handle: Handle) => handle.doc() as Automerge.Doc<StoredDoc>
   const headsOf = (handle: Handle) => Automerge.getHeads(docOf(handle))
 
   const kindsOnDisk = async () => (await disk.keys(id)).map(key => key.split('/')[1])

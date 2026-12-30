@@ -11,7 +11,8 @@ import { checkAlive, withTimeout } from '../../utils/abort'
 
 const log = createLogger('AutomergeDocStore')
 
-export type RepoDoc = Record<string, unknown>
+/** The contents of an item's Automerge doc as stored, before the codec decodes them */
+export type StoredDoc = Record<string, unknown>
 
 export interface HydrateDocumentResult {
   hasLocalChanges: boolean
@@ -49,7 +50,7 @@ export type AutomergeIndexDocument = {
  */
 export function normalizeItemSnapshot(
   itemId: ItemId,
-  snapshot: RepoDoc | null,
+  snapshot: StoredDoc | null,
   codec: DocCodec,
 ): VaultDoc | null {
   if (!snapshot || Object.keys(snapshot).length === 0) {
@@ -159,14 +160,14 @@ export class AutomergeDocStore implements ItemLockCoordinator {
     }
   }
 
-  async readItemSnapshot(itemId: ItemId): Promise<RepoDoc | null> {
+  async readItemSnapshot(itemId: ItemId): Promise<StoredDoc | null> {
     return (await this.findHandle(itemId))?.doc() ?? null
   }
 
   /** Edits the item's doc, returning whether it could */
   async changeDocument(
     itemId: ItemId,
-    change: (draft: RepoDoc) => void,
+    change: (draft: StoredDoc) => void,
     options: ChangeDocumentOptions = {},
   ): Promise<boolean> {
     try {
@@ -185,7 +186,7 @@ export class AutomergeDocStore implements ItemLockCoordinator {
   /** Creates a doc only once storage confirms that the item has none (sync rule 2) */
   private async changeOrCreate(
     itemId: ItemId,
-    change: (draft: RepoDoc) => void,
+    change: (draft: StoredDoc) => void,
     options: ChangeDocumentOptions,
   ): Promise<boolean> {
     const handle = await this.findHandleInternal(itemId, options)
@@ -198,7 +199,7 @@ export class AutomergeDocStore implements ItemLockCoordinator {
       log.error(`Refusing to create ${itemId}, which exists but couldn't be loaded`)
       return false
     }
-    const created = Automerge.change(Automerge.init<RepoDoc>(), change)
+    const created = Automerge.change(Automerge.init<StoredDoc>(), change)
     // A doc with no history isn't stored, and mustn't be mistaken for one that is
     if (Automerge.getHeads(created).length > 0) {
       this.deps.docs.import(toDocumentIdFromItemId(itemId), created)
@@ -206,7 +207,7 @@ export class AutomergeDocStore implements ItemLockCoordinator {
     return true
   }
 
-  decodeSnapshot(itemId: ItemId, snapshot: RepoDoc | null): VaultDoc | null {
+  decodeSnapshot(itemId: ItemId, snapshot: StoredDoc | null): VaultDoc | null {
     return normalizeItemSnapshot(itemId, snapshot, this.codec)
   }
 
@@ -224,13 +225,13 @@ export class AutomergeDocStore implements ItemLockCoordinator {
       return { hasLocalChanges: false, incomingHeads: [] }
     }
 
-    return this.withItemLock(itemId, () => this.hydrateWithLock(itemId, Automerge.load<RepoDoc>(binary), options))
+    return this.withItemLock(itemId, () => this.hydrateWithLock(itemId, Automerge.load<StoredDoc>(binary), options))
   }
 
   /** Merges a doc into the item's, or adds it if the item has none. Throws if the item's can't be read. */
   private async hydrateWithLock(
     itemId: ItemId,
-    incoming: Automerge.Doc<RepoDoc>,
+    incoming: Automerge.Doc<StoredDoc>,
     options: Pick<ChangeDocumentOptions, 'knownToExist'>,
   ): Promise<HydrateDocumentResult> {
     const incomingHeads = Automerge.getHeads(incoming)
@@ -262,7 +263,7 @@ export class AutomergeDocStore implements ItemLockCoordinator {
       }
 
       // `Automerge.load` throws on a partial incremental, so the changes go through an empty doc
-      const incoming = Automerge.loadIncremental(Automerge.init<RepoDoc>(), bytes)
+      const incoming = Automerge.loadIncremental(Automerge.init<StoredDoc>(), bytes)
       if (Automerge.getMissingDeps(incoming, []).length > 0) {
         return { status: 'missingDeps' }
       }
@@ -312,7 +313,7 @@ export class AutomergeDocStore implements ItemLockCoordinator {
   }
 
   /** The item's doc if it's loaded, without loading it or waiting for its lock */
-  readLoadedDoc(itemId: ItemId): RepoDoc | undefined {
+  readLoadedDoc(itemId: ItemId): StoredDoc | undefined {
     return this.deps.docs.get(toDocumentIdFromItemId(itemId))?.doc()
   }
 

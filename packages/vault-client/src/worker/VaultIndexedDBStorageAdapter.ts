@@ -158,9 +158,7 @@ export class VaultIndexedDBStorageAdapter implements DocChunkStorage {
 
   async has(keyPrefix: string[]): Promise<boolean> {
     const range = keyPrefix.length > 0 ? prefixRange(keyPrefix) : undefined
-    const cursor = await this.transact(this.storeName, 'readonly', store => (
-      typeof store.openKeyCursor === 'function' ? store.openKeyCursor(range) : store.openCursor(range)
-    ) as IDBRequest<IDBCursor | null>)
+    const cursor = await this.transact(this.storeName, 'readonly', store => store.openKeyCursor(range))
     return cursor != null
   }
 }

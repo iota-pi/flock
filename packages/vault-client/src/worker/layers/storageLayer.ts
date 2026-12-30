@@ -2,7 +2,7 @@ import { settingsDocId, type ItemId } from '@vault/shared'
 import { createManualRecoveryStore } from '../../shared/manualRecoveryStore'
 import type { KeyValueStore } from '../../utils/KeyValueStore'
 import { AccountSettings } from '../AccountSettings'
-import { AutomergeDocStore, AutomergeIndexManager, type RepoDoc } from '../docStore'
+import { AutomergeDocStore, AutomergeIndexManager, type StoredDoc } from '../docStore'
 import { ItemOperations } from '../ItemOperations'
 import { ItemSyncState } from '../ItemSyncState'
 import { LocalDocs } from '../LocalDocs'
@@ -20,7 +20,7 @@ export interface StorageLayerDeps {
   local: LocalStorage
   /** Whether a document's sealed local records failed to decrypt this session */
   isLocallyUnreadable: (documentId: string) => boolean
-  onDocChanged?: (itemId: ItemId, doc: RepoDoc) => void
+  onDocChanged?: (itemId: ItemId, doc: StoredDoc) => void
   /** Called with every indexed document ID, including the settings document */
   onIndexUpdated?: (itemIds: ItemId[]) => void
 }

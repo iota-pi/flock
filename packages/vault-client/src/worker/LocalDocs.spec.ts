@@ -10,7 +10,7 @@ import {
 } from './__test__/docStorageHarness'
 import earlierBuildChunks from './__test__/earlierBuildChunks.json'
 import { LocalDocs, NoStoredChangesError, type LocalDocHandle, type LocalDocsOptions } from './LocalDocs'
-import type { RepoDoc } from './docStore/AutomergeDocStore'
+import type { StoredDoc } from './docStore/AutomergeDocStore'
 
 const id = docIdOf('item-1')
 
@@ -35,8 +35,8 @@ describe('LocalDocs', () => {
     const recorded: { steps: string[][]; chunks: Record<string, string> } = earlierBuildChunks
 
     /** The doc after each step. Its actor and times are fixed, so that its heads are always the same. */
-    function createVersions(): Automerge.Doc<RepoDoc>[] {
-      const empty = Automerge.init<RepoDoc>({ actor: 'aa' })
+    function createVersions(): Automerge.Doc<StoredDoc>[] {
+      const empty = Automerge.init<StoredDoc>({ actor: 'aa' })
       const versions = [Automerge.change(empty, { time: 0 }, draft => { draft.body = randomText(1500, 1) })]
       for (let n = 0; n < recorded.steps.length - 1; n += 1) {
         const edited = Automerge.clone(versions[n], { actor: 'aa' })
@@ -68,7 +68,7 @@ describe('LocalDocs', () => {
       for (const [step, keys] of recorded.steps.entries()) {
         disk = await TestDisk.create()
         await writeRecorded(keys)
-        const doc = await withDocs(async docs => (await docs.find(id)).doc() as Automerge.Doc<RepoDoc>)
+        const doc = await withDocs(async docs => (await docs.find(id)).doc() as Automerge.Doc<StoredDoc>)
         expect(doc).toEqual(versions[step])
         expect(Automerge.getHeads(doc)).toEqual(Automerge.getHeads(versions[step]))
       }
