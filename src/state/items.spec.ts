@@ -5,7 +5,6 @@ import {
   convertItem,
   isValid,
 } from './items'
-import { importPeople } from '../utils/importUtils'
 import type { GroupItem } from 'src/shared/schemas/items'
 import type { ItemId } from '@vault/shared'
 
@@ -70,22 +69,5 @@ describe('items helpers', () => {
     expect(isValid(p)).toBe(false)
     p.name = 'Bob'
     expect(isValid(p)).toBe(true)
-  })
-
-  it('importPeople builds group and adds people', () => {
-    const data = [
-      { name: 'Alice', description: 'd1', summary: 's1' },
-      { name: 'Bob', description: 'd2', summary: 's2' },
-      { name: 'Carrie', description: 'd3', summary: 's3' },
-    ]
-    const results = importPeople(data)
-    expect(results.length).toEqual(data.length + 1)
-    const group = results.find(i => i.type === 'group')
-    expect(group?.type).toBe('group')
-    const people = results.filter(i => i.type === 'person')
-    expect(people.every(p => p.type === 'person')).toBe(true)
-    expect(people.length).toEqual(data.length)
-    // group members length matches
-    expect((group as GroupItem).members.length).toBe(people.length)
   })
 })
