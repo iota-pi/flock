@@ -50,7 +50,6 @@ export interface ManifestSyncManagerDeps {
     | 'recordMerged'
     | 'listUnconfirmedPulls'
     | 'confirmPulledChanges'
-    | 'dirtyCount'
     | 'noteServerVersion'
     | 'listWithServerHeads'
     | 'getServerHeads'
@@ -184,17 +183,6 @@ export class ManifestSyncManager {
     return { tombstoneItemIds, quarantinedMap, baseVersions }
   }
 
-  /**
-   * Makes every dirty item due, for the poll's snapshot phase to upload once the server's snapshots
-   * have merged. Not past a quota deferral, or every manifest sync of an account at its quota would
-   * send a batch to be refused.
-   */
-  private makeDirtyItemsDue(): void {
-    // With nothing dirty, the request would make a later edit's snapshot due at once
-    if (this.deps.itemSyncState.dirtyCount === 0) return
-    this.deps.snapshotSchedule.requestNow()
-  }
-
   private async executeSync(force: boolean, signal: AbortSignal): Promise<ManifestPhaseResult> {
     const knownItemIds = await this.deps.indexManager.listItemIds()
 
@@ -240,8 +228,8 @@ export class ManifestSyncManager {
     await this.markStrandedEdits(manifest, localState, signal)
     checkAlive(signal, this.isAlive)
 
-    // Step 4: Leave the dirty items to the poll's snapshot phase
-    this.makeDirtyItemsDue()
+    // Step 4: Have the poll's snapshot phase upload every dirty item
+    this.deps.snapshotSchedule.requestNow()
 
     await this.migrateLegacySettings()
     checkAlive(signal, this.isAlive)
@@ -306,7 +294,7 @@ export class ManifestSyncManager {
     await this.deps.legacy?.level4?.reapplyLostDeletes(deltas)
 
     for (const id of deltas.upstreamIds) {
-      this.deps.snapshotSchedule.markItemDirty(id, 0)
+      this.deps.snapshotSchedule.markItemDirty(id)
     }
     return failedDeletes.size === 0
   }
@@ -353,7 +341,7 @@ export class ManifestSyncManager {
       if (areHeadsEqual(heads, docHeads)) {
         if (unconfirmedPulls.has(itemId)) confirmed.add(itemId)
       } else if (isNewer || isPastGrace(itemId)) {
-        this.deps.snapshotSchedule.markItemDirty(itemId, 0)
+        this.deps.snapshotSchedule.markItemDirty(itemId)
       }
     }
 

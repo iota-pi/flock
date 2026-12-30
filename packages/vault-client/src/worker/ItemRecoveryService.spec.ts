@@ -237,7 +237,7 @@ describe('ItemRecoveryService', () => {
       expect(mockRecoveryManager.unquarantine).toHaveBeenCalledWith('item-1')
       expect(mockOversizedItems.clear).toHaveBeenCalledWith('item-1')
       expect(mockOutbox.mark).toHaveBeenCalledWith('item-1')
-      expect(mockSnapshotSchedule.markItemDirty).toHaveBeenCalledWith('item-1', 0)
+      expect(mockSnapshotSchedule.markItemDirty).toHaveBeenCalledWith('item-1')
       expect(mockReconciler.reconcile).toHaveBeenCalledWith('item-1', { fetch: true })
     })
   })
@@ -249,7 +249,7 @@ describe('ItemRecoveryService', () => {
       expect(newItemId).toBe('item-new')
       expect(mockItemOperations.recreateOversizedItem).toHaveBeenCalledWith('item-big')
       expect(mockOversizedItems.clear).toHaveBeenCalledWith('item-big')
-      expect(mockSnapshotSchedule.markItemDirty).toHaveBeenCalledWith('item-big', 0)
+      expect(mockSnapshotSchedule.markItemDirty).toHaveBeenCalledWith('item-big')
     })
 
     it('needs a manifest, to know whether the server has anything the copy would lack', async () => {

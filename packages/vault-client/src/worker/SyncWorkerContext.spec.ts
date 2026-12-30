@@ -19,6 +19,7 @@ import { VaultIndexedDBStorageAdapter } from './VaultIndexedDBStorageAdapter'
 import { getAutomergeDBName, getSealedAutomergeDBName } from '../shared/localDatabaseNames'
 import type { ChangeOutboxDeps } from './ChangeOutbox'
 import type { ItemReconcilerDeps } from './ItemReconciler'
+import { ItemSyncState } from './ItemSyncState'
 import type { SyncLogPullerDeps } from './SyncLogPuller'
 import type { SyncOrchestratorDeps } from './SyncOrchestrator'
 import type { SyncPollerDeps } from './SyncPoller'
@@ -161,9 +162,8 @@ beforeEach(() => {
   spyOnExports(snapshotScheduleModule, {
     SnapshotSchedule: class MockSnapshotSchedule {
       constructor(readonly deps: unknown) {}
-      nextDueAt: number | undefined = undefined
       markItemDirty = vi.fn()
-      queueRestored = vi.fn().mockReturnValue(0)
+      requestNow = vi.fn()
     },
   })
   spyOnExports(snapshotPusherModule, {
@@ -183,7 +183,6 @@ beforeEach(() => {
       flush = vi.fn()
       onForeground = vi.fn()
       onActivity = vi.fn()
-      onSnapshotDue = vi.fn()
       pollNow = vi.fn().mockResolvedValue(undefined)
       syncManifest = vi.fn().mockResolvedValue({ success: true })
       isAuthPaused = false
@@ -277,12 +276,16 @@ describe('SyncWorkerContext', () => {
 
     it('queues every flagged item, quarantined ones too, before polling starts', async () => {
       mockRecoveryEntries.set('item-quarantined', { itemId: 'item-quarantined', kind: 'pullDecryption' })
+      const queueFlagged = vi.spyOn(ItemSyncState.prototype, 'queueFlagged')
       const ctx = createContext()
       await ctx.initialize()
+      const { itemSyncState, orchestrator, snapshotSchedule } = ctx.services
 
-      const { queueRestored } = ctx.services.snapshotSchedule
-      expect(queueRestored).toHaveBeenCalledExactlyOnceWith(['item-flagged', 'item-quarantined'])
-      expect(queueRestored).toHaveBeenCalledBefore(vi.mocked(ctx.services.orchestrator.start))
+      expect(itemSyncState.listDirty()).toEqual(['item-flagged', 'item-quarantined'])
+      expect(queueFlagged).toHaveBeenCalledBefore(vi.mocked(orchestrator.start))
+      // They wait for the next manifest sync
+      expect(snapshotSchedule.markItemDirty).not.toHaveBeenCalled()
+      expect(snapshotSchedule.requestNow).not.toHaveBeenCalled()
     })
 
     it.each([
@@ -293,8 +296,7 @@ describe('SyncWorkerContext', () => {
       const ctx = createContext()
       await ctx.initialize()
 
-      expect(ctx.services.snapshotSchedule.queueRestored)
-        .toHaveBeenCalledExactlyOnceWith(['item-flagged', 'item-quarantined'])
+      expect(ctx.services.itemSyncState.listDirty()).toEqual(['item-flagged', 'item-quarantined'])
     })
 
     it.each(['items', 'parked'])('fails the start without polling when the %s store cannot be read once', async failing => {
@@ -357,14 +359,16 @@ describe('SyncWorkerContext', () => {
 
     await context.markRestored(['restored-1' as ItemId])
 
-    expect(context.services.snapshotSchedule.markItemDirty).toHaveBeenCalledWith('restored-1', 0)
+    expect(context.services.snapshotSchedule.markItemDirty).toHaveBeenCalledWith('restored-1')
     expect(markAll).toHaveBeenCalledWith(['restored-1'])
   })
 
-  it('marks an item dirty when it records the acknowledgement of its push', () => {
+  it('only marks an item dirty when it records the acknowledgement of its push, requesting no upload', () => {
     depsOf<ChangeOutboxDeps>(context.services.changeOutbox).onAcknowledged('pushed-item' as ItemId)
 
-    expect(context.services.snapshotSchedule.markItemDirty).toHaveBeenCalledWith('pushed-item')
+    expect(context.services.itemSyncState.isDirty('pushed-item' as ItemId)).toBe(true)
+    expect(context.services.snapshotSchedule.markItemDirty).not.toHaveBeenCalled()
+    expect(context.services.snapshotSchedule.requestNow).not.toHaveBeenCalled()
   })
 
   it('marks the session shut down before stopping any component', async () => {
@@ -385,23 +389,15 @@ describe('SyncWorkerContext', () => {
     expect(context.services.orchestrator.onOnlineStateChange).toHaveBeenCalledTimes(1)
   })
 
-  it('uploads snapshots as a phase of the poll, scheduled by the orchestrator', async () => {
-    const scheduleDeps = depsOf<snapshotScheduleModule.SnapshotScheduleOptions>(context.services.snapshotSchedule)
+  it('uploads snapshots as a phase of the poll, which a flush runs through the orchestrator', async () => {
     const pusherDeps = depsOf<snapshotPusherModule.SnapshotPusherOptions>(context.services.snapshotPusher)
-    const orchestratorDeps = depsOf<SyncOrchestratorDeps>(context.services.orchestrator)
     const pollerDeps = depsOf<SyncPollerDeps>(context.services.poller)
 
     expect(pollerDeps.snapshots).toBe(context.services.snapshotPusher)
     expect(pusherDeps.schedule).toBe(context.services.snapshotSchedule)
 
-    scheduleDeps.onDueChanged!()
-    expect(context.services.orchestrator.onSnapshotDue).toHaveBeenCalledTimes(1)
-
     await pusherDeps.runPollNow()
     expect(context.services.orchestrator.pollNow).toHaveBeenCalledTimes(1)
-
-    Object.assign(context.services.snapshotSchedule, { nextDueAt: 1234 })
-    expect(orchestratorDeps.getSnapshotDueAt!()).toBe(1234)
   })
 
   it('polls at the hidden rate while hidden, and polls when the user comes back', () => {

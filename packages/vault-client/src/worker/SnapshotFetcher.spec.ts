@@ -251,7 +251,7 @@ describe('SnapshotFetcher', () => {
         hydratedId: 'item-binary-changes',
         merged: { itemId: 'item-binary-changes', version: 3, heads: ['head-1'] },
       })
-      expect(mockSnapshotSchedule.markItemDirty).toHaveBeenCalledWith('item-binary-changes', 0)
+      expect(mockSnapshotSchedule.markItemDirty).toHaveBeenCalledWith('item-binary-changes')
     })
 
     it('returns structured success for deleted metadata without decryption', async () => {
@@ -424,7 +424,7 @@ describe('SnapshotFetcher', () => {
 
       expect(result).toEqual({ status: 'success', itemId: 'item-legacy', merged: { itemId: 'item-legacy', version: 4 } })
       expect(mockIndexManager.removeItemIds).toHaveBeenCalledWith(['item-legacy'])
-      expect(mockSnapshotSchedule.markItemDirty).toHaveBeenCalledWith('item-legacy', expect.any(Number))
+      expect(mockSnapshotSchedule.markItemDirty).toHaveBeenCalledWith('item-legacy')
     })
   })
 

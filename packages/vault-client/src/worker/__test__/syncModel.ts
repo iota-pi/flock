@@ -1276,8 +1276,7 @@ export class Idle implements SyncCommand {
 /** The jumps the clock makes, each past a timeout the engine waits on */
 const CLOCK_JUMPS = [
   FRESH_LOG_GAP_MS,
-  SYNC_TIMEOUTS.snapshotDebounce,
-  SYNC_TIMEOUTS.snapshotMaxWait,
+  SYNC_TIMEOUTS.outboundQuotaRetry,
   SYNC_TIMEOUTS.manifestSyncInterval,
   SYNC_TIMEOUTS.pulledChangesGrace,
 ]

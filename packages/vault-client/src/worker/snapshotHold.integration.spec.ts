@@ -650,7 +650,6 @@ describe('holding a snapshot until the server\'s has merged', () => {
     expect(a.services.orchestrator['pollState'].phase).toMatchObject({ kind: 'waiting', reason: 'cadence' })
     expect(a.services.itemSyncState.isDirty(itemId)).toBe(true)
     expect(a.services.snapshotSchedule.isDue()).toBe(false)
-    expect(a.services.snapshotSchedule.nextDueAt).toBeUndefined()
     await a.services.orchestrator.shutdown()
   })
 
@@ -658,7 +657,7 @@ describe('holding a snapshot until the server\'s has merged', () => {
     const { a, itemId, blob, version, restoreFetches } = await heldItem()
     await a.services.recoveryManager.unquarantine(itemId)
     await a.poll()
-    expect(a.services.snapshotSchedule.nextDueAt).toBeUndefined()
+    expect(a.services.snapshotSchedule.isDue()).toBe(false)
     restoreFetches()
 
     await a.manifestSync()
@@ -703,9 +702,9 @@ describe('holding a snapshot until the server\'s has merged', () => {
       return { a, itemId, version: server.items.get(itemId)!.version }
     }
 
-    it('uploads nothing while catch-up\'s manifest can\'t be fetched, keeping what is due for the poll that merges it', async () => {
+    it('uploads nothing while catch-up\'s manifest can\'t be fetched, keeping the request for the poll that merges it', async () => {
       const { a, itemId, version } = await itemEditedWhileAway()
-      a.services.snapshotSchedule.markItemDirty(itemId, 0)
+      a.services.snapshotSchedule.markItemDirty(itemId)
       const fetchManifest = vi.spyOn(server, 'fetchManifest').mockImplementation(() => { throw new TypeError('Failed to fetch') })
 
       expect(await a.poll()).toBe('failure')
@@ -760,11 +759,16 @@ describe('holding a snapshot until the server\'s has merged', () => {
     it('replaces a snapshot that won\'t decrypt, which no device could read', async () => {
       const { a, itemId, version } = await itemEditedWhileAway()
       failFetches(a, 'undecryptable')
+      const quarantine = vi.spyOn(a.services.recoveryManager, 'quarantine')
+      const putSnapshots = vi.spyOn(server, 'putSnapshots')
 
-      await a.poll()
-      expect(await a.quarantined()).toEqual([itemId])
-      await a.uploadSnapshots()
+      // Catch-up's manifest sync finds that it won't decrypt, and the same poll uploads this device's edit
+      expect(await a.poll()).toBe('success')
 
+      expect(quarantine).toHaveBeenCalledExactlyOnceWith(
+        itemId, 'snapshotDecryption', expect.anything(), expect.objectContaining({ serverVersion: version }),
+      )
+      expect(quarantine).toHaveBeenCalledBefore(putSnapshots)
       expect(server.items.get(itemId)!.version).toBe(version + 1)
       expect(await a.quarantined()).toEqual([])
     })

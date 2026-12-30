@@ -75,7 +75,7 @@ function setUp({ items = ['item-1', 'item-2'], ...options }: {
 } = {}) {
   const state = new DirtyQueue()
   const session = new SyncSessionState()
-  const schedule = new SnapshotSchedule({ state: state as unknown as ItemSyncState, session, onDueChanged: vi.fn() })
+  const schedule = new SnapshotSchedule({ state: state as unknown as ItemSyncState, session })
   const catchUp = { isCaughtUp: !options.caughtUpAfter }
   const apiClient = new SyncApiClient()
   let activeKey = NEW_KEY
@@ -237,7 +237,7 @@ describe('SnapshotRewriter.request', () => {
       return store(input)
     })
     setActiveKey(OLD_KEY)
-    schedule.markItemsDirtyNow([id('item-1')])
+    schedule.markItemDirty(id('item-1'))
     void poll()
     await vi.waitFor(() => expect(putSnapshots).toHaveBeenCalled())
     setActiveKey(NEW_KEY)

@@ -1,122 +1,61 @@
 import type { ItemId } from '@vault/shared'
 import type { ItemSyncState } from './ItemSyncState'
 import type { SyncSessionState } from './SyncSessionState'
-import {
-  INITIAL_SNAPSHOT_DUE_STATE,
-  isSnapshotDue,
-  snapshotDueAt,
-  transitionSnapshotDue,
-  type SnapshotDueEvent,
-  type SnapshotDueState,
-} from './snapshotDue'
-import { createLogger } from '../utils/logger'
-import { SYNC_TIMEOUTS } from '../shared/syncConfig'
-
-const log = createLogger('SnapshotSchedule')
 
 export interface SnapshotScheduleOptions {
-  /** The queue of dirty items, which the schedule marks and clears for its callers */
-  state: Pick<ItemSyncState, 'markDirty' | 'clearDirty' | 'queueFlagged' | 'dirtyCount'>
+  /** The queue of dirty items, which this marks and clears for its callers */
+  state: Pick<ItemSyncState, 'markDirty' | 'clearDirty'>
   /** Uploads wait out the session's outbound quota deferral */
   session: Pick<SyncSessionState, 'isShutdown' | 'outboundQuota'>
-  /** Called when snapshots may be due sooner than before, so the next poll can be brought forward */
-  onDueChanged: () => void
-  now?: () => number
 }
 
 /**
- * When the dirty items' snapshots are due. `ItemSyncState` holds which items are dirty; this holds
- * the session's due state (`snapshotDue.ts`) and applies its transitions, marking and clearing items
- * in the state as it goes. It dies with the session, so it has nothing to load or stop.
+ * Whether the poll's next snapshot phase uploads the dirty items' snapshots. `ItemSyncState` holds
+ * which items are dirty. An edit only makes its item dirty (`ItemSyncState.markDirty`), and each
+ * manifest sync requests the upload. So does whatever shouldn't wait for one, such as a flush, a
+ * rewrite, a recovery action or a failed upload.
  */
 export class SnapshotSchedule {
-  private due: SnapshotDueState = INITIAL_SNAPSHOT_DUE_STATE
+  private requested = false
 
   constructor(private readonly deps: SnapshotScheduleOptions) {}
 
-  private context() {
-    const now = this.deps.now?.() ?? Date.now()
-    return {
-      now,
-      dirtyCount: this.deps.state.dirtyCount,
-      notBefore: this.deps.session.outboundQuota.deferredUntil(now),
-    }
-  }
-
-  private apply(event: SnapshotDueEvent): void {
-    this.due = transitionSnapshotDue(this.due, event, this.context())
-  }
-
-  /** Queues the item and makes it due, after `delayMs` if given however later edits come */
-  markItemDirty(itemId: ItemId, delayMs?: number): void {
-    if (this.deps.session.isShutdown || !itemId) return
-    this.deps.state.markDirty(itemId)
-    this.apply({ type: 'marked', delayMs })
-    this.deps.onDueChanged()
-  }
-
-  /** Queues every one of the items and makes them due now, as a rewrite does */
-  markItemsDirtyNow(itemIds: Iterable<ItemId>): void {
+  /** Queues the item and requests an upload, for one that shouldn't wait for the next manifest sync */
+  markItemDirty(itemId: ItemId): void {
     if (this.deps.session.isShutdown) return
-    for (const itemId of itemIds) {
-      if (itemId) this.deps.state.markDirty(itemId)
-    }
-    this.apply({ type: 'marked', delayMs: 0 })
-    this.deps.onDueChanged()
+    this.deps.state.markDirty(itemId)
+    this.requested = true
   }
 
   /**
-   * Queues the items an earlier session left flagged, once the records have loaded, due after
-   * `restoredSnapshotDelay` however later edits come: a fresh debounce could put them off session
-   * after session. Returns how many it queued.
-   */
-  queueRestored(itemIds: Iterable<ItemId>): number {
-    if (this.deps.session.isShutdown) return 0
-    const count = this.deps.state.queueFlagged(itemIds)
-    if (count > 0) {
-      log.debug(`Startup audit restored ${count} un-snapshotted items to dirty queue`)
-      this.apply({ type: 'marked', delayMs: SYNC_TIMEOUTS.restoredSnapshotDelay })
-      this.deps.onDueChanged()
-    }
-    return count
-  }
-
-  /**
-   * Makes every dirty item due now, or once an outbound quota deferral ends. Only the page closing or
-   * the user asking lifts the deferral (`OutboundQuota.lift`): a request from inside sync would send
-   * another batch to be refused.
+   * Requests an upload of every dirty item, by the next snapshot phase or the first one after a quota
+   * deferral. It never brings a poll forward, so a failing upload can't loop polls.
    */
   requestNow(): void {
-    this.apply({ type: 'requestNow' })
-  }
-
-  /** When the next upload is due, for scheduling a poll, or undefined if none is */
-  get nextDueAt(): number | undefined {
-    return snapshotDueAt(this.due, this.context())
-  }
-
-  /** Whether a poll now should upload the dirty items' snapshots */
-  isDue(): boolean {
-    return isSnapshotDue(this.due, this.context())
-  }
-
-  /** Called as an upload starts: it takes every dirty item, so nothing stays due */
-  clearDue(): void {
-    this.apply({ type: 'uploadStarted' })
+    this.requested = true
   }
 
   /**
-   * Called after an upload failed, so the items it left dirty go up at the next poll, or the first
-   * one after an outbound quota deferral
+   * Whether a snapshot phase now would upload. Not during a quota deferral, which only the page closing,
+   * the user asking or a new rewrite lifts (`OutboundQuota.lift`): the server would refuse another batch.
    */
-  retryNextPoll(): void {
-    this.apply({ type: 'uploadFailed' })
+  isDue(): boolean {
+    return this.requested && !this.deps.session.outboundQuota.isDeferred()
   }
 
-  /** Takes the item out of the queue, clearing its flag, and nothing stays due once none is left */
+  /**
+   * Called by each snapshot phase. Returns whether it should upload, and takes the request if so, even
+   * with nothing dirty, or a later edit's snapshot would go up at once.
+   */
+  takeRequest(): boolean {
+    if (!this.isDue()) return false
+    this.requested = false
+    return true
+  }
+
+  /** Takes the item out of the queue, clearing its flag */
   deleteDirtyItem(itemId: ItemId): void {
-    if (this.deps.session.isShutdown || !itemId) return
+    if (this.deps.session.isShutdown) return
     this.deps.state.clearDirty(itemId)
-    this.apply({ type: 'dequeued' })
   }
 }

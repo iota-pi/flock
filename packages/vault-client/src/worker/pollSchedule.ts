@@ -20,8 +20,6 @@ type WaitReason =
   | 'rerun'
   /** The pull queue has more pages */
   | 'morePages'
-  /** Snapshot uploads are due */
-  | 'snapshot'
   /** A manifest sync is due */
   | 'manifest'
   /** The user became active, which brought an idle poll forward */
@@ -65,8 +63,6 @@ export type PollEvent =
   | { type: 'foreground' }
   /** The user is active in one of the account's tabs */
   | { type: 'activity' }
-  /** When snapshots are due changed */
-  | { type: 'snapshotDue' }
   /** Local changes want pushing */
   | { type: 'flush' }
   /** The flush batch timer fired */
@@ -91,7 +87,6 @@ export interface PollContext {
   /** The session is running and online */
   isOperational: boolean
   cadence: PollCadence
-  snapshotDueAt: number | undefined
   /** When the poll next has a manifest sync to run */
   manifestDueAt: number | undefined
   /** Returns [0, 1), for jitter and for picking intervals from a range */
@@ -163,13 +158,6 @@ function liftAuthPause(state: PollState): PollState {
   return state.phase.kind === 'authPaused' ? { ...state, phase: { kind: 'idle' } } : state
 }
 
-type Waiting = Extract<PollPhase, { kind: 'waiting' }>
-
-/** The scheduled poll, if a nudge (activity, snapshots due) may move it: never failure backoff */
-function movableWait(state: PollState, ctx: PollContext): Waiting | undefined {
-  return ctx.isOperational && state.attempt === 0 && state.phase.kind === 'waiting' ? state.phase : undefined
-}
-
 function onPollFinished(
   state: PollState,
   event: Extract<PollEvent, { type: 'pollFinished' }>,
@@ -203,15 +191,10 @@ function onPollFinished(
     if (result === 'success' && event.hasImmediatePendingPulls) return wait(0, 'morePages')
   }
 
-  // Snapshot uploads and manifest syncs wait out failure backoff with everything else
-  const snapshotDelay = result === 'failure' ? undefined : dueDelay(ctx.snapshotDueAt, ctx)
+  // Manifest syncs wait out failure backoff with everything else
   const manifestDelay = result === 'failure' ? undefined : dueDelay(ctx.manifestDueAt, ctx)
   const regular = regularDelay(attempt, ctx)
-  const isSooner = (delay: number | undefined): delay is number => delay !== undefined && delay < regular.delayMs
-  if (isSooner(snapshotDelay) && snapshotDelay <= (manifestDelay ?? Infinity)) {
-    return wait(snapshotDelay, 'snapshot')
-  }
-  if (isSooner(manifestDelay)) {
+  if (manifestDelay !== undefined && manifestDelay < regular.delayMs) {
     return wait(manifestDelay, 'manifest')
   }
   return wait(regular.isSpread ? regular.delayMs : jitter(regular.delayMs, ctx), attempt > 0 ? 'backoff' : 'cadence')
@@ -260,17 +243,10 @@ export function transitionPoll(state: PollState, event: PollEvent, ctx: PollCont
 
     case 'activity': {
       // Never polls at once, and leaves failure backoff alone
-      const wait = movableWait(state, ctx)
-      if (!wait || ctx.cadence !== 'active') return unchanged(state)
-      if (wait.until - ctx.now <= SYNC_TIMEOUTS.activePollMax) return unchanged(state)
+      const { phase, attempt } = state
+      if (!ctx.isOperational || ctx.cadence !== 'active' || attempt > 0 || phase.kind !== 'waiting') return unchanged(state)
+      if (phase.until - ctx.now <= SYNC_TIMEOUTS.activePollMax) return unchanged(state)
       return waitFor(state, ctx, randomBetween(SYNC_TIMEOUTS.activePollMin, SYNC_TIMEOUTS.activePollMax, ctx.random), 'activity')
-    }
-
-    case 'snapshotDue': {
-      const wait = movableWait(state, ctx)
-      const delay = dueDelay(ctx.snapshotDueAt, ctx)
-      if (!wait || delay === undefined || ctx.now + delay >= wait.until) return unchanged(state)
-      return waitFor(state, ctx, delay, 'snapshot')
     }
 
     case 'flush': {

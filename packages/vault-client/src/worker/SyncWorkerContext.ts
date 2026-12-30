@@ -386,7 +386,7 @@ export class SyncWorkerContext {
    * upload what they owe. Server snapshots an earlier session found not to decrypt may still be replaced.
    */
   private async loadItemRecords(services: SyncWorkerServices): Promise<void> {
-    const { itemSyncState, itemReconciler, recoveryManager, snapshotSchedule } = services
+    const { itemSyncState, itemReconciler, recoveryManager } = services
     const [flagged] = await Promise.all([itemSyncState.load(), itemReconciler.load()])
     try {
       for (const { itemId, kind, serverVersion } of await recoveryManager.listRecoveryItems()) {
@@ -397,13 +397,13 @@ export class SyncWorkerContext {
     } catch (error) {
       log.error('Failed to read manual recovery entries during startup audit', error)
     }
-    snapshotSchedule.queueRestored(flagged)
+    itemSyncState.queueFlagged(flagged)
   }
 
-  /** Marks items for a snapshot without debouncing, so their full state is delivered */
+  /** Has the next poll upload the items' snapshots, so their full state is delivered */
   private requestSnapshot(itemIds: ItemId[]): void {
     for (const itemId of itemIds) {
-      this.services.snapshotSchedule.markItemDirty(itemId, 0)
+      this.services.snapshotSchedule.markItemDirty(itemId)
     }
   }
 
@@ -744,7 +744,6 @@ function bindSignals(signals: SyncSignals, services: SyncWorkerServices): void {
 
   signals.bind({
     workDue: () => orchestrator.flush(),
-    snapshotDue: () => orchestrator.onSnapshotDue(),
     pollNow: () => orchestrator.pollNow(),
     activity: () => orchestrator.onActivity(),
     unsentChanges: markPending,

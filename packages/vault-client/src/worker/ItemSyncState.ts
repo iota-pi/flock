@@ -53,7 +53,7 @@ export interface MergedSnapshot {
  * first pulled changes no snapshot has confirmed (`pulledAt`), and whether it may have changes the
  * server lacks (its pending mark, which `ChangeOutbox` pushes). It also holds the session's queue of
  * items owing a snapshot, with a tick for each, which the stored `dirty` flag follows (`markDirty`,
- * `clearDirty`). `SnapshotSchedule` decides only when their uploads are due.
+ * `clearDirty`). `SnapshotSchedule` holds only whether they go up at the next poll.
  *
  * Only the account's active tab runs an engine, but a tab that was frozen when another took over can
  * still save after the new session loaded, before it learns it was displaced (see "One active tab" in
@@ -385,17 +385,17 @@ export class ItemSyncState {
 
   /**
    * The startup audit, once the records have loaded: queues each of the items that its record flags
-   * and isn't queued already. Returns how many it queued.
+   * and isn't queued already. They wait for the next upload (`SnapshotSchedule`).
    */
-  queueFlagged(itemIds: Iterable<ItemId>): number {
-    if (this.stopped) return 0
+  queueFlagged(itemIds: Iterable<ItemId>): void {
+    if (this.stopped) return
     let count = 0
     for (const itemId of itemIds) {
       if (!this.items.get(itemId)?.dirty || this.dirtyTicks.has(itemId)) continue
       this.queue(itemId)
       count += 1
     }
-    return count
+    if (count > 0) log.debug(`Startup audit restored ${count} un-snapshotted items to dirty queue`)
   }
 
   /** The tick of the item's latest marking, or undefined if it isn't queued */

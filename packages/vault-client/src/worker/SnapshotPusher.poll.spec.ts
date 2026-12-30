@@ -8,7 +8,6 @@ import { RecoveryManager } from './RecoveryManager'
 import { passthroughCodec, type DocCodec } from './domain'
 import { SnapshotBuilder } from './SnapshotBuilder'
 import { SyncApiClient } from './SyncApiClient'
-import { SYNC_TIMEOUTS } from '../shared/syncConfig'
 import { setApiAuthToken } from '../keys/runtime'
 import { createMockKeyProvider, createMockVault, noLogCoverage, spyOnVaultTrpc, createMemoryItemRecords } from './__test__/testUtils'
 import { spyOnExports } from '../../test/moduleMocks'
@@ -70,7 +69,6 @@ type PusherContext = Omit<SnapshotPusherOptions, 'session' | 'schedule' | 'state
   docStore: Pick<AutomergeDocStore, 'findHandle'>
   keys: KeyProvider
   codec?: DocCodec
-  onDueChanged?: () => void
 }
 
 /** A schedule and pusher with their own session state */
@@ -79,10 +77,10 @@ function createSnapshots(
   db: ItemRecordsDb,
   options: { runPollNow?: (target: Snapshots) => Promise<void> } = {},
 ): Snapshots {
-  const { docStore, keys, codec = passthroughCodec, onDueChanged = vi.fn(), ...deps } = context
+  const { docStore, keys, codec = passthroughCodec, ...deps } = context
   const session = new SyncSessionState()
   const state = new ItemSyncState({ db, session })
-  const schedule = new SnapshotSchedule({ state, session, onDueChanged })
+  const schedule = new SnapshotSchedule({ state, session })
   const runPollNow = options.runPollNow ?? poll
   const created: Snapshots = {
     session,
@@ -99,7 +97,7 @@ function createSnapshots(
       runPollNow: () => runPollNow(created),
     }),
     load: async () => {
-      schedule.queueRestored(await state.load())
+      state.queueFlagged(await state.load())
     },
   }
   return created
@@ -149,7 +147,6 @@ describe('SnapshotPusher in a poll', () => {
   let mockDocStore: any
   let mockHandle: any
   let mockEventHub: { emit: ReturnType<typeof vi.fn> }
-  let onDueChanged: ReturnType<typeof vi.fn<() => void>>
   let context: {
     accountId: string | null
     docStore: any
@@ -161,7 +158,6 @@ describe('SnapshotPusher in a poll', () => {
     recoveryManager: RecoveryManager
     apiClient: SyncApiClient
     keys: KeyProvider
-    onDueChanged: () => void
     hasPendingMarks: () => boolean
   }
   let pendingMarks: boolean
@@ -184,7 +180,6 @@ describe('SnapshotPusher in a poll', () => {
     mockEventHub = {
       emit: vi.fn(),
     }
-    onDueChanged = vi.fn()
     pendingMarks = false
 
     context = {
@@ -198,7 +193,6 @@ describe('SnapshotPusher in a poll', () => {
       recoveryManager: new RecoveryManager({ store: recoveryStore, eventHub: mockEventHub as any }),
       apiClient: new SyncApiClient(),
       keys,
-      onDueChanged: () => onDueChanged(),
       hasPendingMarks: () => pendingMarks,
     }
 
@@ -210,32 +204,21 @@ describe('SnapshotPusher in a poll', () => {
     vi.useRealTimers()
   })
 
-  /** Moves the clock on, past the snapshot debounce by default */
-  function elapse(ms: number = SYNC_TIMEOUTS.snapshotDebounce): void {
-    vi.setSystemTime(Date.now() + ms)
-  }
-
-  it('tells the orchestrator when an edit makes snapshots due', () => {
-    snapshots.schedule.markItemDirty('item-1' as ItemId)
-
-    expect(onDueChanged).toHaveBeenCalledTimes(1)
-  })
-
-  it('uploads at a poll once the debounce has passed, and not before', async () => {
+  it('uploads an edited item at a poll once that is requested, and not before', async () => {
     mockPutSnapshots.mockResolvedValue({ success: true, persisted: 1 })
-    snapshots.schedule.markItemDirty('item-1' as ItemId)
+    snapshots.state.markDirty('item-1' as ItemId)
 
     await poll(snapshots)
     expect(mockPutSnapshots).not.toHaveBeenCalled()
 
-    elapse()
+    snapshots.schedule.requestNow()
     await poll(snapshots)
     expect(mockPutSnapshots).toHaveBeenCalledTimes(1)
   })
 
-  it('flushes by running a poll with every snapshot due now', async () => {
+  it('flushes by running a poll that uploads every dirty item', async () => {
     mockPutSnapshots.mockResolvedValue({ success: true, persisted: 1 })
-    snapshots.schedule.markItemDirty('item-1' as ItemId)
+    snapshots.state.markDirty('item-1' as ItemId)
 
     await snapshots.pusher.flushPendingSnapshots()
 
@@ -245,7 +228,7 @@ describe('SnapshotPusher in a poll', () => {
 
   it('leaves items dirty when the flush poll failed', async () => {
     mockPutSnapshots.mockRejectedValue(new TypeError('Failed to fetch'))
-    snapshots.schedule.markItemDirty('item-1' as ItemId)
+    snapshots.state.markDirty('item-1' as ItemId)
 
     await snapshots.pusher.flushPendingSnapshots()
 
@@ -257,12 +240,12 @@ describe('SnapshotPusher in a poll', () => {
     const failure = new DOMException('The disk is full', 'QuotaExceededError')
     vi.spyOn(context.recoveryManager, 'resolveQuarantines').mockRejectedValueOnce(failure)
     snapshots.schedule.markItemDirty('item-1' as ItemId)
-    elapse()
 
     await expect(snapshots.pusher.pushDue(new AbortController().signal)).rejects.toBe(failure)
     expect(snapshots.state.dirtyCount).toBe(0)
 
-    elapse()
+    // The failure requested another upload, which finds nothing left to send
+    expect(snapshots.schedule.isDue()).toBe(true)
     await poll(snapshots)
     expect(mockPutSnapshots).toHaveBeenCalledTimes(1)
   })
@@ -280,7 +263,7 @@ describe('SnapshotPusher in a poll', () => {
     let dueInPoll = false
     const runPollNow = vi.fn(async (target: Snapshots) => {
       // The poll's log push is acknowledged, which marks the item dirty
-      target.schedule.markItemDirty('item-1' as ItemId)
+      target.state.markDirty('item-1' as ItemId)
       dueInPoll = target.schedule.isDue()
     })
     const target = createSnapshots(context as any, records.db, { runPollNow })
@@ -296,11 +279,11 @@ describe('SnapshotPusher in a poll', () => {
 
   it("doesn't leave a flush's request due when the poll made nothing dirty", async () => {
     pendingMarks = true
-    const runPollNow = vi.fn().mockResolvedValue(undefined)
+    const runPollNow = vi.fn(poll)
     const target = createSnapshots(context as any, records.db, { runPollNow })
 
     await target.pusher.flushPendingSnapshots()
-    target.schedule.markItemDirty('item-1' as ItemId)
+    target.state.markDirty('item-1' as ItemId)
 
     expect(runPollNow).toHaveBeenCalledTimes(1)
     expect(target.schedule.isDue()).toBe(false)
@@ -308,7 +291,7 @@ describe('SnapshotPusher in a poll', () => {
 
   it('saves pending dirty flags at once when flushed, even offline', async () => {
     snapshots.session.setOnline(false)
-    snapshots.schedule.markItemDirty('item-1' as ItemId)
+    snapshots.state.markDirty('item-1' as ItemId)
     expect(records.db.update).not.toHaveBeenCalled()
 
     // As the page being hidden does
@@ -345,20 +328,22 @@ describe('SnapshotPusher in a poll', () => {
       records.records.set('item-from-earlier' as ItemId, { itemId: 'item-from-earlier' as ItemId, dirty: true })
 
       await fresh.load()
-      elapse()
+      // They wait for a manifest sync to request it
       await poll(fresh)
+      expect(mockPutSnapshots).not.toHaveBeenCalled()
 
+      fresh.schedule.requestNow()
+      await poll(fresh)
       expect(mockPutSnapshots).toHaveBeenCalledTimes(1)
       expect(mockPutSnapshots.mock.calls[0][0].snapshots[0].itemId).toBe('item-from-earlier')
     })
 
-    it('has nothing due if all stored items are clean', async () => {
+    it('queues nothing if all stored items are clean', async () => {
       records.records.set('item-clean' as ItemId, { itemId: 'item-clean' as ItemId, baseVersion: 4 })
 
       await fresh.load()
 
       expect(fresh.state.listDirty()).toHaveLength(0)
-      expect(fresh.schedule.nextDueAt).toBeUndefined()
     })
 
     it('does not upload once the session stopped while the audit was in flight', async () => {
@@ -373,7 +358,8 @@ describe('SnapshotPusher in a poll', () => {
       resolveRecords!([{ itemId: 'item-unpushed', dirty: true }])
       await load
 
-      elapse()
+      expect(fresh.state.listDirty()).toHaveLength(0)
+      fresh.schedule.requestNow()
       await poll(fresh)
       expect(mockPutSnapshots).not.toHaveBeenCalled()
     })
@@ -393,7 +379,7 @@ describe('SnapshotPusher in a poll', () => {
         })
       })
 
-      snapshots.schedule.markItemDirty('item-1' as ItemId)
+      snapshots.state.markDirty('item-1' as ItemId)
       const flush = snapshots.pusher.flushPendingSnapshots()
 
       await vi.advanceTimersByTimeAsync(0)
@@ -408,7 +394,7 @@ describe('SnapshotPusher in a poll', () => {
     })
 
     it('stops cleanly once polling has stopped', async () => {
-      snapshots.schedule.markItemDirty('item-1' as ItemId)
+      snapshots.state.markDirty('item-1' as ItemId)
 
       await shutDown(snapshots)
 

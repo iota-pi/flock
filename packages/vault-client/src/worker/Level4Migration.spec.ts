@@ -4,7 +4,7 @@ import { Level4Migration, type Level4MigrationDeps } from './Level4Migration'
 
 describe('Level4Migration', () => {
   const isDirty = vi.fn<Level4MigrationDeps['itemSyncState']['isDirty']>()
-  const markItemsDirtyNow = vi.fn<Level4MigrationDeps['snapshotSchedule']['markItemsDirtyNow']>()
+  const markItemDirty = vi.fn<Level4MigrationDeps['snapshotSchedule']['markItemDirty']>()
   const getAutomergeItem = vi.fn<Level4MigrationDeps['docStore']['getAutomergeItem']>()
   const storeItems = vi.fn<Level4MigrationDeps['storeItems']>()
 
@@ -18,7 +18,7 @@ describe('Level4Migration', () => {
       hooks,
       docStore: { getAutomergeItem },
       itemSyncState: { isDirty },
-      snapshotSchedule: { markItemsDirtyNow },
+      snapshotSchedule: { markItemDirty },
       storeItems,
     })
   }
@@ -47,7 +47,7 @@ describe('Level4Migration', () => {
     it('uploads only the known, live, unquarantined items whose snapshot has no heads', () => {
       createMigration({ uploadHeadlessSnapshots: true }).queueHeadlessSnapshots(HEADLESS)
 
-      expect(markItemsDirtyNow).toHaveBeenCalledExactlyOnceWith(['live'])
+      expect(markItemDirty).toHaveBeenCalledExactlyOnceWith('live')
     })
 
     it('reports the uploads finished once none of those items is dirty', () => {
@@ -68,7 +68,7 @@ describe('Level4Migration', () => {
 
       migration.queueHeadlessSnapshots(localState([{ itemId: 'live' as ItemId, version: 1, heads }]))
 
-      expect(markItemsDirtyNow).not.toHaveBeenCalled()
+      expect(markItemDirty).not.toHaveBeenCalled()
       expect(migration.hasUploadedHeadlessSnapshots()).toBe(true)
     })
 
@@ -76,7 +76,7 @@ describe('Level4Migration', () => {
       const migration = createMigration({ reapplyLostDeletes: true })
       migration.queueHeadlessSnapshots(HEADLESS)
 
-      expect(markItemsDirtyNow).not.toHaveBeenCalled()
+      expect(markItemDirty).not.toHaveBeenCalled()
       expect(migration.hasUploadedHeadlessSnapshots()).toBe(true)
     })
   })

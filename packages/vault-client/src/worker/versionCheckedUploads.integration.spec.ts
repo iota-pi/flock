@@ -219,7 +219,8 @@ describe('version-checked uploads', () => {
 
       expect(versionOf(itemId)).toBe(version)
       expect(pollNow).not.toHaveBeenCalled()
-      expect(b.services.snapshotSchedule.nextDueAt).toBeUndefined()
+      // Asked for again at the next poll, which it doesn't bring forward
+      expect(b.services.snapshotSchedule.isDue()).toBe(true)
       expect(b.services.itemSyncState.isDirty(itemId)).toBe(true)
       expect(await b.quarantined()).toEqual([])
 

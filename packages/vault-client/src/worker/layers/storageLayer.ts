@@ -83,7 +83,6 @@ export function buildStorageLayer(context: LayerContext, deps: StorageLayerDeps)
   const snapshotSchedule = new SnapshotSchedule({
     state: itemSyncState,
     session,
-    onDueChanged: () => signals.raise.snapshotDue(),
   })
 
   // Only the mark: the push's acknowledgement marks the item dirty for its snapshot
@@ -104,7 +103,7 @@ export function buildStorageLayer(context: LayerContext, deps: StorageLayerDeps)
       const entry = (await recoveryManager.listRecoveryItems()).find(({ itemId: id }) => id === itemId)
       await itemSyncState.replaceServerSnapshot(itemId, entry?.serverVersion)
       // Only now, or a poll could find the item still held, and leave it until something else is due
-      snapshotSchedule.markItemDirty(itemId, 0)
+      snapshotSchedule.markItemDirty(itemId)
     },
     isHeld: itemId => itemSyncState.isHeld(itemId),
     recoveryManager,

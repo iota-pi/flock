@@ -32,8 +32,8 @@ export interface RewriteRequestOptions extends ReencryptScope {
 
 export interface SnapshotRewriterOptions {
   accountId: string
-  /** A rewrite marks its items dirty, due now, so the snapshot phase uploads them */
-  schedule: Pick<SnapshotSchedule, 'markItemsDirtyNow'>
+  /** A rewrite marks its items dirty and requests their upload, so the snapshot phase uploads them */
+  schedule: Pick<SnapshotSchedule, 'markItemDirty'>
   /** Which items are still dirty. Saved at once, so a reload keeps the rewrite. */
   state: Pick<ItemSyncState, 'isDirty' | 'flushPendingSave'>
   indexManager: Pick<AutomergeIndexManager, 'listItemIds'>
@@ -60,10 +60,10 @@ interface Run {
 
 /**
  * Rewrites the snapshots the server may still hold under an older data key, re-encrypting them under
- * the active one. It marks the items dirty, due now, and polls until the snapshot phase has uploaded
- * them as it does any dirty item. So a rewrite shares the poll's abort, auth pause, quota deferral and
- * per-item pipeline, and since dirty flags are saved, a reload mid-run still uploads what's left. Every
- * build uses the key active then, so marking after a rotation is enough.
+ * the active one. It marks the items dirty, requests their upload and polls until the snapshot phase
+ * has uploaded them as it does any dirty item. So a rewrite shares the poll's abort, auth pause, quota
+ * deferral and per-item pipeline, and since dirty flags are saved, a reload mid-run still uploads
+ * what's left. Every build uses the key active then, so marking after a rotation is enough.
  *
  * An item is rewritten once the server stores a snapshot of it under the new key, whichever poll
  * uploads it. The manifest settles any other: it may have been deleted, or rewritten by another device.
@@ -129,7 +129,7 @@ export class SnapshotRewriter {
 
     this.run = { minVersion, unconfirmed, reportProgress }
     try {
-      this.deps.schedule.markItemsDirtyNow(itemIds)
+      for (const itemId of itemIds) this.deps.schedule.markItemDirty(itemId)
       this.deps.state.flushPendingSave()
       // A new request tries once, even while waiting out the quota delay: storage may have freed up
       this.deps.session.outboundQuota.lift()

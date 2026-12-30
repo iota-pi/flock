@@ -20,11 +20,6 @@ export class OutboundQuota {
     return now < this.until
   }
 
-  /** When outbound writes may go again, or 0 if they aren't deferred */
-  deferredUntil(now = Date.now()): number {
-    return this.isDeferred(now) ? this.until : 0
-  }
-
   /** Ends the deferral, so the next poll tries every outbound write again */
   lift(): void {
     this.until = 0

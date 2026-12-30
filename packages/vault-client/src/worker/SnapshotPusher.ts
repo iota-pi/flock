@@ -39,7 +39,7 @@ export interface SnapshotPusherOptions {
   accountId: string
   /** Snapshots upload only while the session runs and is online */
   session: SyncSessionState
-  schedule: Pick<SnapshotSchedule, 'requestNow' | 'isDue' | 'clearDue' | 'retryNextPoll'>
+  schedule: Pick<SnapshotSchedule, 'requestNow' | 'takeRequest'>
   /**
    * Which items are dirty, which a stored snapshot clears and whose base version it raises. Saved at
    * once when flushing, in case the page is closing.
@@ -109,11 +109,11 @@ class SnapshotsRefusedError extends Error {
 }
 
 /**
- * Uploads the dirty items' snapshots (`ItemSyncState`) when `SnapshotSchedule` says they're due. Uploads run as the last phase of each
- * poll (`pushDue`), so they share the poll's online state, abort, auth handling and
- * backoff. `uploadItems` is the one per-item pipeline (build after push, size limit, batching,
- * failure counting and quarantine). `SnapshotRewriter` rewrites by marking items dirty, so its
- * snapshots go through it too.
+ * Uploads the dirty items' snapshots (`ItemSyncState`) when an upload has been requested
+ * (`SnapshotSchedule`). Uploads run as the last phase of each poll (`pushDue`), so they share the poll's
+ * online state, abort, auth handling and backoff. `uploadItems` is the one per-item pipeline (build
+ * after push, size limit, batching, failure counting and quarantine). `SnapshotRewriter` rewrites by
+ * marking items dirty, so its snapshots go through it too.
  */
 export class SnapshotPusher {
   private readonly maxPayloadBytes: number
@@ -126,7 +126,7 @@ export class SnapshotPusher {
 
   /**
    * The poll's snapshot phase, the only place that uploads snapshots. Uploads every dirty item's if
-   * they're due.
+   * that was requested, and nothing defers it.
    *
    * Throws if a request fails, so the poll fails (sync rule 4), except when the server turns snapshots
    * away for the account's quota (429): that defers them and leaves the poll's result alone, since
@@ -138,19 +138,18 @@ export class SnapshotPusher {
    */
   async pushDue(signal: AbortSignal): Promise<void> {
     const { schedule, session, state } = this.deps
-    if (!session.isOperational || !schedule.isDue()) return
-    schedule.clearDue()
+    if (!session.isOperational || !schedule.takeRequest()) return
     try {
       const { isComplete, settled } = await this.uploadItems(state.listDirty(), signal)
       // Only once more in this poll, in case another device keeps uploading
       const again = settled.length > 0 ? await this.uploadItems(settled, signal) : undefined
-      if (!isComplete || again?.isComplete === false || again?.settled.length) schedule.retryNextPoll()
+      if (!isComplete || again?.isComplete === false || again?.settled.length) schedule.requestNow()
     } catch (error) {
       if (error instanceof SnapshotsRefusedError) {
         log.warn('The server turned snapshots away; uploading them later', error.cause)
         return
       }
-      schedule.retryNextPoll()
+      schedule.requestNow()
       throw error
     }
   }
@@ -158,7 +157,7 @@ export class SnapshotPusher {
   /**
    * Uploads every dirty item's snapshot now, with a poll, such as when the page may be closing. Items
    * with pending marks go too: the poll pushes them to the log first, and their acknowledgement makes
-   * them dirty, due in the same poll's snapshot phase. Never call it from inside a poll, which it
+   * them dirty before the same poll's snapshot phase. Never call it from inside a poll, which it
    * would wait for.
    */
   async flushPendingSnapshots(): Promise<void> {
@@ -171,8 +170,6 @@ export class SnapshotPusher {
     session.outboundQuota.lift()
     schedule.requestNow()
     await this.deps.runPollNow()
-    // Nothing became dirty, so the request mustn't make a later edit's snapshot due at once
-    if (state.dirtyCount === 0) schedule.clearDue()
   }
 
   /**
@@ -286,7 +283,7 @@ export class SnapshotPusher {
     // The build bounds its document lookup, so an unreadable document fails here rather than wedging the push
     const buildResult = await buildAfterPush(this.deps.builder, this.deps.pushToLog, itemId, signal)
 
-    // Not a failure, which would make every dirty item due at each poll while this one waits. It stays
+    // Not a failure, which would have every poll upload whatever is dirty while this one waits. It stays
     // dirty, so it goes up once the server's snapshot has merged (`ItemSyncState.isHeld`).
     if (buildResult.type === 'held') {
       return { type: 'skip' }
@@ -402,7 +399,7 @@ export class SnapshotPusher {
       if (classifySyncError(error).status === 429) {
         // One deferral for every outbound write: pushes and uploads wait it out
         this.deps.session.outboundQuota.defer()
-        this.deps.schedule.retryNextPoll()
+        this.deps.schedule.requestNow()
         throw new SnapshotsRefusedError(error)
       }
       // `SyncApiClient` has already turned auth errors it couldn't recover from into `AuthExpiredError`

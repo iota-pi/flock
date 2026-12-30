@@ -127,8 +127,8 @@ export class Device {
       ...this.options.config,
     })
     await this.context.initialize()
-    // Once a test's own poll has run through the orchestrator, it would schedule more by itself, such as
-    // when a snapshot falls due. One could then overlap a poll the test runs directly.
+    // Once a test's own poll has run through the orchestrator, it would schedule more by itself. One
+    // could then overlap a poll the test runs directly.
     vi.spyOn(this.services.orchestrator['pollTimer'], 'schedule').mockImplementation(() => {})
     this.failReads(options?.unreadable ?? [])
     // As the worker does, so every doc is still loading when a test's next step runs
@@ -311,7 +311,7 @@ export class Device {
   async editInSnapshotOnly(id: ItemId, changes: Record<string, unknown>): Promise<void> {
     await this.services.docStore.changeDocument(id, draft => { Object.assign(draft, changes) })
     this.services.itemSyncState.setServerHeads(id, (await this.heads(id))!)
-    this.services.snapshotSchedule.markItemDirty(id, 0)
+    this.services.snapshotSchedule.markItemDirty(id)
     await this.uploadSnapshots()
   }
 

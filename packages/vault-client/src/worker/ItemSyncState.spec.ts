@@ -381,8 +381,9 @@ describe('ItemSyncState', () => {
       const update = vi.spyOn(db, 'update')
 
       expect(flagged).toEqual([ITEM_1, ITEM_2, 'item-3'])
-      expect(state.queueFlagged([ITEM_1, ITEM_2, 'item-4' as ItemId])).toBe(2)
-      expect(state.queueFlagged(flagged)).toBe(1)
+      state.queueFlagged([ITEM_1, ITEM_2, 'item-4' as ItemId])
+      expect(state.listDirty()).toEqual([ITEM_1, ITEM_2])
+      state.queueFlagged(flagged)
       await state.save()
       expect(await state.load()).toEqual([])
 

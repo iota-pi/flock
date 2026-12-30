@@ -41,6 +41,14 @@ describe('sync log', () => {
     return device.start()
   }
 
+  /** What a device that starts once the log has expired reads, which has only snapshots to go on */
+  async function readFromSnapshots(itemId: ItemId) {
+    server.expireLog()
+    const later = await startDevice('device-later')
+    await later.poll()
+    return later.read(itemId)
+  }
+
   beforeEach(async () => {
     installLocalStorage()
     server = new FakeVaultServer()
@@ -791,6 +799,108 @@ describe('sync log', () => {
     })
   })
 
+  describe('uploading snapshots at the manifest sync', () => {
+    const HOUR = SYNC_TIMEOUTS.manifestSyncInterval
+
+    /** A has pushed an edit whose snapshot it still owes. `advance` moves the clock on from its last manifest sync. */
+    async function editOwingSnapshot() {
+      const a = await startDevice('device-a')
+      const itemId = await a.create('item-1', { title: 'first' })
+      await a.manifestSync()
+      expect(a.services.itemSyncState.isDirty(itemId)).toBe(false)
+      const syncedAt = Date.now()
+      const now = vi.spyOn(Date, 'now')
+      const advance = (ms: number) => { now.mockReturnValue(syncedAt + ms) }
+      await a.edit(itemId, { title: 'second' })
+      expect(await a.poll()).toBe('success')
+      expect(await a.pending()).toEqual([])
+      const { version } = server.items.get(itemId)!
+      const fetchManifest = vi.spyOn(server, 'fetchManifest')
+      const expectOwed = () => {
+        expect(server.items.get(itemId)!.version).toBe(version)
+        expect(a.services.itemSyncState.isDirty(itemId)).toBe(true)
+      }
+      const expectUploaded = async () => {
+        expect(server.items.get(itemId)!.version).toBe(version + 1)
+        expect(a.services.itemSyncState.isDirty(itemId)).toBe(false)
+        expect((await readFromSnapshots(itemId))?.title).toBe('second')
+      }
+      return { a, advance, fetchManifest, expectOwed, expectUploaded }
+    }
+
+    it.each([
+      ['in the same session', async () => {}],
+      ['after a restart', (a: Device) => a.restart()],
+      ['after a restart and a crash', async (a: Device) => {
+        await a.restart()
+        await a.crash()
+        await a.start()
+      }],
+    ])('leaves an edit\'s snapshot to the next manifest sync, %s', async (_, meanwhile) => {
+      const { a, advance, fetchManifest, expectOwed, expectUploaded } = await editOwingSnapshot()
+      expectOwed()
+
+      await meanwhile(a)
+      for (const elapsed of [0, HOUR / 2, HOUR - 60_000]) {
+        advance(elapsed)
+        expect(await a.poll()).toBe('success')
+        expectOwed()
+      }
+      expect(fetchManifest).not.toHaveBeenCalled()
+
+      advance(HOUR)
+      expect(await a.poll()).toBe('success')
+      expect(fetchManifest).toHaveBeenCalledTimes(1)
+      await expectUploaded()
+    })
+
+    it('uploads at the first poll after a quota deferral that began before the manifest sync', async () => {
+      const { a, advance, fetchManifest, expectOwed, expectUploaded } = await editOwingSnapshot()
+      advance(HOUR - 60_000)
+      a.context.session.outboundQuota.defer()
+
+      advance(HOUR)
+      expect(await a.poll()).toBe('success')
+      expect(fetchManifest).toHaveBeenCalledTimes(1)
+      expectOwed()
+
+      advance(HOUR - 60_000 + SYNC_TIMEOUTS.outboundQuotaRetry)
+      expect(await a.poll()).toBe('success')
+      expect(fetchManifest).toHaveBeenCalledTimes(1)
+      await expectUploaded()
+    })
+
+    it('uploads again after the deferral when the server refuses the upload for the storage quota', async () => {
+      const { a, advance, fetchManifest, expectOwed, expectUploaded } = await editOwingSnapshot()
+      server.isOverStorageQuota = true
+      advance(HOUR)
+      expect(await a.poll()).toBe('success')
+      expectOwed()
+
+      server.isOverStorageQuota = false
+      advance(HOUR + SYNC_TIMEOUTS.outboundQuotaRetry - 1)
+      expect(await a.poll()).toBe('success')
+      expectOwed()
+
+      advance(HOUR + SYNC_TIMEOUTS.outboundQuotaRetry)
+      expect(await a.poll()).toBe('success')
+      expect(fetchManifest).toHaveBeenCalledTimes(1)
+      await expectUploaded()
+    })
+
+    it('uploads at the next poll after an upload failed, without another manifest sync', async () => {
+      const { a, advance, fetchManifest, expectOwed, expectUploaded } = await editOwingSnapshot()
+      vi.spyOn(server, 'putSnapshots').mockImplementationOnce(() => { throw new TypeError('Failed to fetch') })
+      advance(HOUR)
+      expect(await a.poll()).toBe('failure')
+      expectOwed()
+
+      expect(await a.poll()).toBe('success')
+      expect(fetchManifest).toHaveBeenCalledTimes(1)
+      await expectUploaded()
+    })
+  })
+
   describe('both outbound loops', () => {
     /** Device A with an edit that the log and a snapshot both still have to carry, and device B */
     async function editToSend() {
@@ -1265,14 +1375,6 @@ describe('sync log', () => {
       return { a, itemId }
     }
 
-    /** What a device that starts once the log has expired reads, which has only snapshots to go on */
-    async function readFromSnapshots(itemId: ItemId) {
-      server.expireLog()
-      const later = await startDevice('device-later')
-      await later.poll()
-      return later.read(itemId)
-    }
-
     it('keeps an edit that is in the log but in no snapshot yet', async () => {
       const { a, itemId } = await editedSinceSnapshot()
 
@@ -1362,10 +1464,15 @@ describe('sync log', () => {
         expect(await a.poll()).toBe('success')
         expect(server.items.get(other)!.version).toBe(2)
       }
-      // Nothing is left to make every poll upload whatever is dirty
       expect(itemSyncState.isDirty(itemId)).toBe(false)
-      expect(snapshotSchedule.isDue()).toBe(false)
       expect(await entries()).toEqual(unreadable)
+      // The last failure asked for one more upload. After that nothing makes every poll upload whatever is dirty.
+      await a.poll()
+      expect(snapshotSchedule.isDue()).toBe(false)
+      await a.edit(other, { title: 'edited again' })
+      await a.poll()
+      expect(itemSyncState.isDirty(other)).toBe(true)
+      expect(server.items.get(other)!.version).toBe(2)
 
       // Leaving the queue loses nothing: replacing the copy finds the edit the server's snapshot lacks (S2)
       await a.replaceFromServer(itemId)
@@ -1891,7 +1998,7 @@ describe('sync log', () => {
         const rows = server.rows.length
         const { version } = server.items.get(itemId)!
         // As when an earlier edit still owes its snapshot
-        a.services.snapshotSchedule.markItemDirty(itemId, 0)
+        a.services.snapshotSchedule.markItemDirty(itemId)
 
         expect(await a.poll()).toBe('success')
         await a.poll()
@@ -2062,7 +2169,7 @@ describe('sync log', () => {
       expect(fetchManifest).toHaveBeenCalledTimes(1)
       expect(server.items.has(itemId)).toBe(true)
       expect(await a.pending()).toEqual([])
-      expect(a.services.snapshotSchedule.nextDueAt).toBeUndefined()
+      expect(a.services.snapshotSchedule.isDue()).toBe(false)
     })
 
     it('moves a new device past rows the TTL removed, with no second manifest sync', async () => {
@@ -2463,13 +2570,27 @@ describe('sync log', () => {
       const itemId = await a.create('item-1', { title: 'first' })
       await a.sync()
       await a.rewindToOldBuild()
+      // Meanwhile another device adds an item, which A can only rewrite once it has caught up
+      const b = await startDevice('device-b')
+      const theirs = await b.create('item-2', { title: 'from b' })
+      await b.sync()
       await a.start()
+      const { puller, snapshotRewriter } = a.services
+      expect(puller.isCaughtUp).toBe(false)
+      const putSnapshots = server.putSnapshots.bind(server)
+      const wasCaughtUp: boolean[] = []
+      vi.spyOn(server, 'putSnapshots').mockImplementation((...args) => {
+        wasCaughtUp.push(puller.isCaughtUp)
+        return putSnapshots(...args)
+      })
 
-      expect(a.services.puller.isCaughtUp).toBe(false)
+      const newKey = await rotateKey(keys)
+      const result = await snapshotRewriter.request({ belowKeyVersion: newKey })
 
-      expect(await a.services.snapshotRewriter.request({ belowKeyVersion: await rotateKey(keys) }))
-        .toEqual({ succeeded: [itemId], failed: [] })
-      expect(a.services.puller.isCaughtUp).toBe(true)
+      // The reset had A push its own item again, so the poll that caught up uploaded it, under the new key already
+      expect(result).toEqual({ succeeded: [theirs], failed: [] })
+      expect(wasCaughtUp).toEqual([true, true])
+      expect([itemId, theirs].map(id => server.items.get(id)?.snapshot?.kver)).toEqual([newKey, newKey])
     })
 
     it('stops before a rotation while catch-up cannot reach the server, and can be tried again', async () => {

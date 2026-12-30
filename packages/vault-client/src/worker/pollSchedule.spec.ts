@@ -19,7 +19,6 @@ const ctx: PollContext = {
   now: NOW,
   isOperational: true,
   cadence: 'idle',
-  snapshotDueAt: undefined,
   manifestDueAt: undefined,
   random: () => 0.5,
 }
@@ -94,11 +93,10 @@ describe('transitionPoll', () => {
       },
       {
         // The poll's push was deferred for a quota (OutboundQuota): it read the log and reports success,
-        // with marks left and snapshots due only once the deferral ends
+        // with marks and dirty items left
         name: 'rule 4: a deferred push succeeds without an immediate pull, and waits for the cadence',
         from: state(polling()),
         event: finished('success'),
-        ctx: { snapshotDueAt: NOW + SYNC_TIMEOUTS.outboundQuotaRetry },
         phase: waiting(30_000),
         effects: [reported('success')],
       },
@@ -177,23 +175,6 @@ describe('transitionPoll', () => {
         phase: idle,
       },
       {
-        name: 'snapshots due sooner than the cadence bring the poll forward, without jitter',
-        from: state(polling()),
-        event: finished('success'),
-        ctx: { snapshotDueAt: NOW + 7001 },
-        phase: waiting(7001, 'snapshot'),
-        effects: [reported('success')],
-      },
-      {
-        name: 'snapshots wait out failure backoff',
-        from: state(polling()),
-        event: finished('failure'),
-        ctx: { snapshotDueAt: NOW + 1000 },
-        phase: waiting(backoffDelay(1), 'backoff'),
-        attempt: 1,
-        effects: [reported('failure')],
-      },
-      {
         name: 'a manifest sync due sooner than the cadence brings the poll forward, without jitter',
         from: state(polling()),
         event: finished('success'),
@@ -209,14 +190,6 @@ describe('transitionPoll', () => {
         phase: waiting(backoffDelay(1), 'backoff'),
         attempt: 1,
         effects: [reported('failure')],
-      },
-      {
-        name: 'due snapshots no later than a manifest sync win',
-        from: state(polling()),
-        event: finished('success'),
-        ctx: { snapshotDueAt: NOW + 3000, manifestDueAt: NOW + 3000 },
-        phase: waiting(3000, 'snapshot'),
-        effects: [reported('success')],
       },
       {
         name: 'a manifest sync already due polls again at once',
@@ -429,7 +402,7 @@ describe('transitionPoll', () => {
     ])
   })
 
-  describe('foreground, activity and snapshots due', () => {
+  describe('foreground and activity', () => {
     const recentlyPolled = { lastPollFinishedAt: NOW - SYNC_TIMEOUTS.foregroundPollMinGap + 1 }
     const longAgo = { lastPollFinishedAt: NOW - SYNC_TIMEOUTS.foregroundPollMinGap }
 
@@ -501,41 +474,6 @@ describe('transitionPoll', () => {
         event: { type: 'activity' },
         ctx: { cadence: 'active', isOperational: false },
         phase: waiting(30_000),
-      },
-      {
-        name: 'due snapshots bring a later poll forward',
-        from: state(waiting(300_000)),
-        event: { type: 'snapshotDue' },
-        ctx: { snapshotDueAt: NOW + 5000 },
-        phase: waiting(5000, 'snapshot'),
-      },
-      {
-        name: 'snapshots already overdue poll at once',
-        from: state(waiting(300_000)),
-        event: { type: 'snapshotDue' },
-        ctx: { snapshotDueAt: NOW - 5000 },
-        phase: waiting(0, 'snapshot'),
-      },
-      {
-        name: 'due snapshots leave a sooner poll alone',
-        from: state(waiting(3000)),
-        event: { type: 'snapshotDue' },
-        ctx: { snapshotDueAt: NOW + 5000 },
-        phase: waiting(3000),
-      },
-      {
-        name: 'due snapshots leave failure backoff alone',
-        from: state(waiting(60_000, 'backoff'), { attempt: 1 }),
-        event: { type: 'snapshotDue' },
-        ctx: { snapshotDueAt: NOW + 5000 },
-        phase: waiting(60_000, 'backoff'),
-      },
-      {
-        name: 'due snapshots do not lift an auth pause',
-        from: state(authPaused),
-        event: { type: 'snapshotDue' },
-        ctx: { snapshotDueAt: NOW },
-        phase: authPaused,
       },
     ])
   })

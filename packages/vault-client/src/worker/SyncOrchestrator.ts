@@ -34,8 +34,6 @@ export interface SyncOrchestratorDeps {
    * (5–10 min) while it isn't.
    */
   getCadence: () => PollCadence
-  /** When the next snapshot upload is due, which brings a poll forward if it's sooner */
-  getSnapshotDueAt: () => number | undefined
 }
 
 /**
@@ -82,7 +80,6 @@ export class SyncOrchestrator {
       now: Date.now(),
       isOperational: this.isOperational,
       cadence: this.deps.getCadence(),
-      snapshotDueAt: this.deps.getSnapshotDueAt(),
       manifestDueAt: this.deps.manifestSyncManager.getDueAt(),
       random: Math.random,
     })
@@ -216,14 +213,6 @@ export class SyncOrchestrator {
    */
   onActivity(): void {
     this.dispatch({ type: 'activity' })
-  }
-
-  /**
-   * Brings the next poll forward to when snapshots are due, if that's sooner. Leaves failure backoff
-   * and an auth pause alone, and a poll in flight schedules the next one itself.
-   */
-  onSnapshotDue(): void {
-    this.dispatch({ type: 'snapshotDue' })
   }
 
   /**

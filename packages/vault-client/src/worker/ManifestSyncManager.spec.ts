@@ -173,7 +173,6 @@ describe('ManifestSyncManager', () => {
         recordMerged: vi.fn().mockResolvedValue(undefined),
         listUnconfirmedPulls: vi.fn().mockReturnValue(new Map()),
         confirmPulledChanges: vi.fn().mockResolvedValue(undefined),
-        dirtyCount: 0,
         noteServerVersion: vi.fn().mockReturnValue(true),
         listWithServerHeads: vi.fn().mockReturnValue([]),
       },
@@ -396,7 +395,6 @@ describe('ManifestSyncManager', () => {
       mockListItemIds.mockResolvedValue(['item-deleted', 'item-local'])
       mockGetLastManifestSyncTime.mockResolvedValue(Date.now() - 60 * MINUTE)
       // One item to delete, one to fetch and one to upload
-      depsObj.itemSyncState.dirtyCount = 1
       mockFetchManifest.mockResolvedValue({
         manifest: [{ itemId: 'item-deleted', version: 2, isDeleted: true }, { itemId: 'item-new', version: 1 }],
       })
@@ -417,7 +415,7 @@ describe('ManifestSyncManager', () => {
       await manifestSyncManager.runDue(signal())
       expect(applyServerDeletesSpy).toHaveBeenCalledWith(['item-deleted'])
       expect(mockFetchSnapshotsByIds).toHaveBeenCalled()
-      expect(depsObj.snapshotSchedule.markItemDirty).toHaveBeenCalledWith('item-local', 0)
+      expect(depsObj.snapshotSchedule.markItemDirty).toHaveBeenCalledWith('item-local')
       expect(depsObj.snapshotSchedule.requestNow).toHaveBeenCalled()
     })
 
@@ -435,13 +433,12 @@ describe('ManifestSyncManager', () => {
         legacy: { migrateSettings: note('settings') },
         onSyncedWithoutFailures: note('clean'),
       })
-      depsObj.itemSyncState.dirtyCount = 1
       depsObj.itemSyncState.noteServerVersion.mockImplementation(note('held'))
       depsObj.itemSyncState.listWithServerHeads.mockImplementation(() => {
         order.push('stranded')
         return []
       })
-      depsObj.snapshotSchedule.requestNow.mockImplementation(note('uploads due'))
+      depsObj.snapshotSchedule.requestNow.mockImplementation(note('uploads requested'))
       mockUpdateLastManifestSyncTime.mockImplementation(note('time'))
       mockFetchManifest.mockResolvedValue({ manifest: [{ itemId: 'item-1', version: 1 }] })
 
@@ -450,7 +447,7 @@ describe('ManifestSyncManager', () => {
       expect(order).toEqual([])
 
       await sync(manager)
-      expect(order).toEqual(['fetched', 'held', 'stranded', 'uploads due', 'settings', 'time', 'clean'])
+      expect(order).toEqual(['fetched', 'held', 'stranded', 'uploads requested', 'settings', 'time', 'clean'])
     })
 
     describe('requests', () => {
@@ -1087,8 +1084,7 @@ describe('ManifestSyncManager', () => {
 
   describe('manifest diffing', () => {
     // Otherwise the server would refuse uploads over newer snapshots this device is about to merge
-    it('makes dirty items due only once it has merged the server\'s snapshots and held what it could not', async () => {
-      depsObj.itemSyncState.dirtyCount = 1
+    it('requests uploads only once it has merged the server\'s snapshots and held what it could not', async () => {
       mockListItemIds.mockResolvedValue(['item-1'])
       mockFetchManifest.mockResolvedValue({ manifest: [{ itemId: 'item-2', version: 1 }] })
       mockFetchSnapshotsByIds.mockResolvedValue({ items: [], deferred: ['item-2'] })
@@ -1105,29 +1101,19 @@ describe('ManifestSyncManager', () => {
     })
 
     // Otherwise every manifest sync of an account at its quota sends one more batch to be refused
-    it('leaves a quota deferral in place, so nothing is due until it ends', async () => {
-      depsObj.itemSyncState.dirtyCount = 1
-      const schedule = new SnapshotSchedule({ state: depsObj.itemSyncState, session: depsObj.session, onDueChanged: vi.fn() })
+    it('leaves a quota deferral in place, so its request waits until that ends', async () => {
+      const schedule = new SnapshotSchedule({ state: depsObj.itemSyncState, session: depsObj.session })
       depsObj.session.outboundQuota.defer()
       mockFetchManifest.mockResolvedValue({ manifest: [] })
 
       await sync(createManager({ ...depsObj, snapshotSchedule: schedule } as any))
 
       expect(schedule.isDue()).toBe(false)
-      expect(schedule.nextDueAt).toBeGreaterThan(Date.now())
+      depsObj.session.outboundQuota.lift()
+      expect(schedule.isDue()).toBe(true)
     })
 
-    it('makes nothing due when no item is dirty, or a later edit\'s snapshot would go up at once', async () => {
-      mockListItemIds.mockResolvedValue(['item-1'])
-      mockFetchManifest.mockResolvedValue({ manifest: [] })
-
-      await sync(manifestSyncManager)
-
-      expect(depsObj.snapshotSchedule.requestNow).not.toHaveBeenCalled()
-    })
-
-    it('makes nothing due when the manifest can\'t be fetched', async () => {
-      depsObj.itemSyncState.dirtyCount = 1
+    it('requests no uploads when the manifest can\'t be fetched', async () => {
       mockFetchManifest.mockRejectedValue(new TypeError('Failed to fetch'))
 
       await expect(sync(manifestSyncManager)).rejects.toThrow('Failed to fetch')
@@ -1326,14 +1312,14 @@ describe('ManifestSyncManager', () => {
         tombstoneSet: new Set(['tombstoned']),
       }))
       const { markItemDirty } = depsObj.snapshotSchedule
-      expect(markItemDirty).toHaveBeenCalledExactlyOnceWith('tombstoned', 0)
+      expect(markItemDirty).toHaveBeenCalledExactlyOnceWith('tombstoned')
       expect(level4.queueHeadlessSnapshots).toHaveBeenCalledBefore(level4.reapplyLostDeletes)
       expect(level4.reapplyLostDeletes).toHaveBeenCalledBefore(markItemDirty)
     })
   })
 
   describe('Two-Way Manifest Reconciliation (Upstream)', () => {
-    it('marks an item dirty, due now, when it is missing entirely from the server manifest', async () => {
+    it('marks an item dirty, requesting its upload, when it is missing entirely from the server manifest', async () => {
       mockListItemIds.mockResolvedValue(['item-local-only' as ItemId])
       mockGetLastManifestSyncTime.mockResolvedValue(0)
       depsObj.itemSyncState.trackedItems.mockReturnValue([['item-local-only', 1000]])
@@ -1343,7 +1329,7 @@ describe('ManifestSyncManager', () => {
 
       const result = await sync(manifestSyncManager)
 
-      expect(depsObj.snapshotSchedule.markItemDirty).toHaveBeenCalledWith('item-local-only', 0)
+      expect(depsObj.snapshotSchedule.markItemDirty).toHaveBeenCalledWith('item-local-only')
       expect(result).toMatchObject({ success: true })
     })
 
@@ -1440,7 +1426,7 @@ describe('ManifestSyncManager', () => {
 
       const result = await sync(manifestSyncManager)
 
-      expect(depsObj.snapshotSchedule.markItemDirty).toHaveBeenCalledWith('item-merged', 0)
+      expect(depsObj.snapshotSchedule.markItemDirty).toHaveBeenCalledWith('item-merged')
       expect(result).toMatchObject({ success: true })
       expect(mockAddItemIds).toHaveBeenCalledWith(['item-merged'])
     })
@@ -1604,7 +1590,7 @@ describe('ManifestSyncManager', () => {
       expect(mockAddItemIds).not.toHaveBeenCalled()
       expect(mockAddItemIds).not.toHaveBeenCalled()
       // Local tombstone is newer than server active snapshot, so must push tombstone upstream
-      expect(depsObj.snapshotSchedule.markItemDirty).toHaveBeenCalledWith('item-deleted', 0)
+      expect(depsObj.snapshotSchedule.markItemDirty).toHaveBeenCalledWith('item-deleted')
     })
 
     it('fetches an item with a base version but no index entry, and a merge keeps a local deletion', async () => {
@@ -1673,7 +1659,7 @@ describe('ManifestSyncManager', () => {
 
       expect(mockAddItemIds).not.toHaveBeenCalled()
       expect(mockRemoveItemIds).toHaveBeenCalledWith(['item-merged-deleted'])
-      expect(depsObj.snapshotSchedule.markItemDirty).toHaveBeenCalledWith('item-merged-deleted', 0)
+      expect(depsObj.snapshotSchedule.markItemDirty).toHaveBeenCalledWith('item-merged-deleted')
       expect(mockAddItemIds).not.toHaveBeenCalled()
     })
 
@@ -1731,8 +1717,8 @@ describe('ManifestSyncManager', () => {
         expect(depsObj.itemSyncState.recordMerged).toHaveBeenCalledWith([
           { itemId: 'item-tomb-1', version: 3 },
         ])
-        expect(depsObj.snapshotSchedule.markItemDirty).toHaveBeenCalledWith('item-up-1', 0)
-        expect(depsObj.snapshotSchedule.markItemDirty).toHaveBeenCalledWith('item-up-2', 0)
+        expect(depsObj.snapshotSchedule.markItemDirty).toHaveBeenCalledWith('item-up-1')
+        expect(depsObj.snapshotSchedule.markItemDirty).toHaveBeenCalledWith('item-up-2')
       })
 
       it('calls deleteDirtyItem on server-deleted items even if applying the deletes throws', async () => {

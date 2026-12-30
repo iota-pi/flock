@@ -415,7 +415,7 @@ export class SnapshotFetcher {
 
     const isDeleted = Boolean(hydrationResult?.isDeleted || tombstoneSet.has(itemId))
     if (hydrationResult?.hasLocalChanges) {
-      this.deps.snapshotSchedule.markItemDirty(itemId, 0)
+      this.deps.snapshotSchedule.markItemDirty(itemId)
       await this.deps.onLocalChangesFound(itemId)
     }
 
@@ -454,7 +454,7 @@ export class SnapshotFetcher {
     const snapshotId = snapshot.id as ItemId
     if (tombstoneSet.has(snapshotId) && snapshot.deleted !== true) {
       await this.deps.indexManager.removeItemIds([snapshotId])
-      this.deps.snapshotSchedule.markItemDirty(snapshotId, 0)
+      this.deps.snapshotSchedule.markItemDirty(snapshotId)
       return {
         status: 'success',
         itemId,
