@@ -57,8 +57,8 @@ interface HealingItem {
   nextAttemptAt: number
   /**
    * When the item next fetches the server's snapshot, which may hold what it needs. It's 0 for a fetch
-   * that was asked for and hasn't been made, rather than one on the backoff. Undefined while
-   * a snapshot can't help (rows parked only for their keys or decryption), until one of its rows
+   * that was asked for and hasn't been started, rather than one on the backoff. `runDue` moves it on as
+   * it starts one, so a 0 found when a fetch ends was asked for since. Undefined while a snapshot can't help (rows parked only for their keys or decryption), until one of its rows
    * decrypts and turns out to lack earlier changes, or won't apply.
    *
    * Kept apart from `nextAttemptAt`: a later row makes the item due at once, but the server's snapshot
@@ -226,28 +226,25 @@ export class ItemReconciler {
     for (const [itemId, item] of this.items) {
       item.isUnmerged &&= missing.has(itemId)
     }
-    const hasMergedAll = await this.fetch(missingIds, { isForSync: true, signal })
+    const hasMergedAll = await this.fetch(missingIds, signal)
     this.markAllDue(false)
     return hasMergedAll
   }
 
   /** Fetches the items' snapshots, recording each batch as it's stored. Returns whether they all merged. */
-  private async fetch(
-    itemIds: ItemId[],
-    { isForSync, signal }: { isForSync: boolean; signal?: AbortSignal },
-  ): Promise<boolean> {
+  private async fetch(itemIds: ItemId[], signal?: AbortSignal): Promise<boolean> {
     if (itemIds.length === 0) return true
     let hasMergedAll = true
     for await (const outcomes of this.deps.fetchSnapshots(itemIds, signal)) {
       for (const [itemId, outcome] of outcomes) {
         hasMergedAll &&= outcome === 'merged'
-        this.recordFetch(itemId, outcome, isForSync)
+        this.recordFetch(itemId, outcome)
       }
     }
     return hasMergedAll
   }
 
-  private recordFetch(itemId: ItemId, outcome: FetchOutcome, isForSync: boolean): void {
+  private recordFetch(itemId: ItemId, outcome: FetchOutcome): void {
     // An item the last manifest lacks has no snapshot to wait for. One uploaded since is fetched by the
     // next manifest sync, as any new item is.
     const isUnmerged = outcome === 'unmerged' && (this.serverItemIds?.has(itemId) ?? true)
@@ -256,7 +253,7 @@ export class ItemReconciler {
     item.isUnmerged = isUnmerged
     item.nextAttemptAt = 0
     // The fetch that was asked for is still to come
-    if (isForSync && item.snapshotDueAt === 0) return
+    if (item.snapshotDueAt === 0) return
     if (isUnmerged || item.snapshotDueAt !== undefined) {
       item.fetches += 1
       item.snapshotDueAt = Date.now() + gapHealDelay(item.fetches)
@@ -300,8 +297,7 @@ export class ItemReconciler {
     const listDue = (key: 'nextAttemptAt' | 'snapshotDueAt') => (
       Array.from(this.items.entries()).filter(([, item]) => (item[key] ?? Infinity) <= Date.now())
     )
-    // A failed request throws, leaving the snapshots it didn't get to due for the next poll (rule 4)
-    await this.fetch(listDue('snapshotDueAt').map(([itemId]) => itemId), { isForSync: false, signal })
+    await this.fetchDue(listDue('snapshotDueAt'), signal)
     const due = listDue('nextAttemptAt')
     if (due.length === 0) return
 
@@ -324,6 +320,21 @@ export class ItemReconciler {
       await this.finishItem(itemId, item, outcome)
     }
     this.reportHealing()
+  }
+
+  /** Fetches the snapshots that are due. A failed request throws, so the poll fails (rule 4). */
+  private async fetchDue(due: Array<[ItemId, HealingItem]>, signal?: AbortSignal): Promise<void> {
+    const startedAt = Date.now()
+    for (const [, item] of due) item.snapshotDueAt = startedAt
+    try {
+      await this.fetch(due.map(([itemId]) => itemId), signal)
+    } catch (error) {
+      // Those it didn't get to are still asked for, so a manifest sync first doesn't stand in for them
+      for (const [, item] of due) {
+        if (item.snapshotDueAt === startedAt) item.snapshotDueAt = 0
+      }
+      throw error
+    }
   }
 
   /** Reads the parked rows once, grouped by item and in seq order */

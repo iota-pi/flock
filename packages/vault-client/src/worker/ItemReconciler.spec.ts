@@ -156,6 +156,42 @@ describe('ItemReconciler', () => {
     expect(fetchSnapshots).toHaveBeenCalledTimes(2)
   })
 
+  it.each([
+    ['the user retries it', () => reconciler.reconcile(ITEM, { fetch: true })],
+    ['a new key arrives', () => reconciler.onKeyringUpdated()],
+    ['the server refuses an upload over it', () => reconciler.fetchAtNextPoll(ITEM)],
+  ])('fetches an item again at the next run when %s during a fetch that doesn\'t merge it', async (_, ask) => {
+    const response = Promise.withResolvers<void>()
+    fetchSnapshots.mockImplementation(async function* fetch(itemIds: ItemId[]) {
+      await response.promise
+      yield* fetchWith('unmerged')(itemIds)
+    })
+    reconciler.reconcile(ITEM, { fetch: true })
+    const run = reconciler.runDue()
+    await vi.waitFor(() => expect(fetchSnapshots).toHaveBeenCalledTimes(1))
+
+    ask()
+    response.resolve()
+    await run
+    await reconciler.runDue()
+    expect(fetchSnapshots).toHaveBeenCalledTimes(2)
+
+    // Nothing asked during that one, so the next waits for the backoff
+    await reconciler.runDue()
+    expect(fetchSnapshots).toHaveBeenCalledTimes(2)
+  })
+
+  it('still makes a fetch that failed as a whole after a manifest sync fetched the item', async () => {
+    fetchSnapshots.mockImplementationOnce(failingFetch())
+    reconciler.reconcile(ITEM, { fetch: true })
+    await expect(reconciler.runDue()).rejects.toThrow('offline')
+
+    await reconciler.fetchMissing([ITEM], [ITEM])
+    await reconciler.runDue()
+
+    expect(fetchSnapshots).toHaveBeenCalledTimes(3)
+  })
+
   it('stores the healed docs before deleting their rows', async () => {
     const other = 'item-2' as ItemId
     await reconciler.park(entry(1), 'missingDeps')
