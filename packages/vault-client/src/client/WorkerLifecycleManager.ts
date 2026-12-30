@@ -15,7 +15,7 @@ import { AbortError, checkAlive, untilAborted, withTimeout } from '../utils/abor
 import { fireAndForget } from '../utils/fireAndForget'
 import { isActiveTabTakenError } from '../shared/activeTab'
 import { noopTelemetry, type SyncTelemetry } from './host'
-import { takeOverActiveTab } from './takeOverActiveTab'
+import { takeOverActiveTab, waitForActiveTab } from './takeOverActiveTab'
 import {
   INITIAL_LIFECYCLE_STATE,
   isCurrentRun,
@@ -236,7 +236,7 @@ export class WorkerLifecycleManager {
 
   /**
    * Makes this tab the account's active tab and starts a worker for it. A start that fails rejects,
-   * and is retried in the background. Joins a worker for the account that is already running or on
+   * and is retried in the background, unless another tab has the account by then. Joins a worker for the account that is already running or on
    * its way.
    */
   initialize(accountId: string): Promise<void> {
@@ -285,7 +285,7 @@ export class WorkerLifecycleManager {
   private runEffect(effect: LifecycleEffect): void {
     switch (effect.type) {
       case 'startRun':
-        this.startRun(effect.run, effect.accountId)
+        this.startRun(effect)
         break
       case 'abortRun':
         this.run?.abortController.abort(new AbortError('Initialization aborted'))
@@ -327,10 +327,10 @@ export class WorkerLifecycleManager {
     }
   }
 
-  private startRun(id: number, accountId: string): void {
+  private startRun({ run: id, accountId, takeOver }: Extract<LifecycleEffect, { type: 'startRun' }>): void {
     const run: InitRun = { id, promise: Promise.resolve(), abortController: new AbortController() }
     this.run = run
-    run.promise = this.runInitialization(id, accountId, run.abortController.signal)
+    run.promise = this.runInitialization(id, accountId, takeOver, run.abortController.signal)
     // A retry or restart has no caller to see its failure, which was logged
     run.promise.catch(() => {})
   }
@@ -339,7 +339,12 @@ export class WorkerLifecycleManager {
    * Starts a worker for run `id`. Once a newer run or a shutdown supersedes it, it returns quietly:
    * whatever superseded it takes over the worker and shuts it down cleanly.
    */
-  private async runInitialization(id: number, accountId: string, signal: AbortSignal): Promise<void> {
+  private async runInitialization(
+    id: number,
+    accountId: string,
+    takeOver: boolean,
+    signal: AbortSignal,
+  ): Promise<void> {
     const isCurrent = () => isCurrentRun(this.state, id)
     if (this.activeShutdown) {
       await this.activeShutdown
@@ -360,7 +365,7 @@ export class WorkerLifecycleManager {
     }
 
     // Another tab starting at the same moment can take the lock between the takeover and this tab's
-    // engine taking it. The takeover is retried once; after that, that tab keeps the account.
+    // engine taking it. A takeover is retried once; after that, that tab keeps the account.
     for (let attempt = 0; ; attempt += 1) {
       if (!isCurrent()) {
         return
@@ -368,7 +373,7 @@ export class WorkerLifecycleManager {
       let session: WorkerSession | null = null
       try {
         this.callbacks.onStatusChange('connecting')
-        await takeOverActiveTab(accountId)
+        await (takeOver ? takeOverActiveTab : waitForActiveTab)(accountId)
         throwIfSuperseded(isCurrent)
 
         session = this.startSession()
@@ -390,8 +395,8 @@ export class WorkerLifecycleManager {
           }
         }
         if (isActiveTabTakenError(error)) {
-          if (attempt === 0) continue
-          log.info('Another tab took over the account while this one was starting')
+          if (takeOver && attempt === 0) continue
+          log.info('Another tab has the account')
           this.dispatch({ type: 'displaced' })
           return
         }

@@ -1,5 +1,5 @@
-import { takeOverActiveTab } from './takeOverActiveTab'
-import { activeTabLockName } from '../shared/activeTab'
+import { takeOverActiveTab, waitForActiveTab } from './takeOverActiveTab'
+import { ActiveTabTakenError, activeTabLockName } from '../shared/activeTab'
 import { installFakeLocks, type FakeLockManager } from '../../test/fakeLocks'
 
 describe('takeOverActiveTab', () => {
@@ -59,5 +59,27 @@ describe('takeOverActiveTab', () => {
 
     expect(locks.isHeld(lockName)).toBe(true)
     queued.release()
+  })
+
+  describe('waitForActiveTab', () => {
+    it('waits for a worker that is letting go of the lock', async () => {
+      const holder = holdLock()
+      setTimeout(holder.release, 20)
+
+      await waitForActiveTab(accountId, { pollMs: 1 })
+
+      expect(locks.isHeld(lockName)).toBe(false)
+      await holder.request
+    })
+
+    it('throws if a tab still holds the lock after the timeout, and leaves it there', async () => {
+      const holder = holdLock()
+
+      await expect(waitForActiveTab(accountId, { timeoutMs: 20, pollMs: 1 })).rejects.toThrow(ActiveTabTakenError)
+
+      expect(locks.isHeld(lockName)).toBe(true)
+      holder.release()
+      await holder.request
+    })
   })
 })

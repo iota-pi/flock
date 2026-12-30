@@ -9,6 +9,7 @@ import * as storedMetadataModule from '../keys/storedMetadata'
 import { spyOnExports } from '../../test/moduleMocks'
 import * as comlinkModule from 'comlink'
 import { ActiveTabTakenError, activeTabLockName } from '../shared/activeTab'
+import { ActiveTabLock } from '../worker/ActiveTabLock'
 import { installFakeLocks, type FakeLockManager } from '../../test/fakeLocks'
 
 const mockSyncApi = {
@@ -1143,6 +1144,65 @@ describe('WorkerLifecycleManager', () => {
       expect(manager.isDisplaced()).toBe(false)
       expect(workers).toHaveLength(2)
       expect(manager.getSyncApi()).not.toBeNull()
+    })
+
+    describe('starting again by itself', () => {
+      const LOCK = activeTabLockName('acc-1')
+      let displacedOther: Mock
+
+      /** Another tab's engine takes the account, as when the user opens one */
+      async function openOtherTab() {
+        displacedOther = vi.fn()
+        const lock = new ActiveTabLock('acc-1', { onDisplaced: displacedOther })
+        await lock.acquire()
+        return lock
+      }
+
+      beforeEach(() => {
+        vi.useFakeTimers()
+      })
+
+      afterEach(() => {
+        vi.useRealTimers()
+      })
+
+      it.each([
+        ['a failed start', async () => {
+          mockSyncApi.initRepo.mockRejectedValueOnce(new Error('transient'))
+          await expect(manager.initialize('acc-1')).rejects.toThrow('transient')
+        }],
+        ['a crash', async () => {
+          await manager.initialize('acc-1')
+          workers[0].dispatchEvent(new ErrorEvent('error', { message: 'crash' }))
+        }],
+      ])('leaves the account to a tab opened after %s', async (_, fail) => {
+        await fail()
+        const other = await openOtherTab()
+
+        await vi.advanceTimersByTimeAsync(INIT_RETRY_DELAYS[0] + 6000)
+
+        expect(displacedOther).not.toHaveBeenCalled()
+        expect(locks.isHeld(LOCK)).toBe(true)
+        expect(workers).toHaveLength(1)
+        expect(manager.isDisplaced()).toBe(true)
+        expect(callbacks.onDisplaced).toHaveBeenCalledTimes(1)
+        other.release()
+      })
+
+      it('waits for the last worker to let go of the account', async () => {
+        await manager.initialize('acc-1')
+        const lock = await openOtherTab()
+        workers[0].dispatchEvent(new ErrorEvent('error', { message: 'crash' }))
+
+        await vi.advanceTimersByTimeAsync(3000)
+        expect(workers).toHaveLength(1)
+        lock.release()
+        await vi.advanceTimersByTimeAsync(1000)
+
+        expect(workers).toHaveLength(2)
+        expect(manager.isDisplaced()).toBe(false)
+        expect(displacedOther).not.toHaveBeenCalled()
+      })
     })
 
     it('retries the takeover once when another tab takes the lock first', async () => {
