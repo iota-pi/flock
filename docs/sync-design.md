@@ -460,7 +460,7 @@ Inside the worker, components call each other through plain callbacks that `Sync
 - **Fetch.** `fetchSnapshotsByIds` takes `maxResponseChars`, because 50 items of up to 350 KB can pass Lambda's 6 MB response limit. The server always returns at least one item and lists the rest in `deferred`, which `SnapshotFetcher` asks for next.
 - **Per-account quotas** (`AccountQuotas` in `packages/vault-server/src/quotas.ts`) bound what one account can cost. A request past one gets `TOO_MANY_REQUESTS` with `QUOTA_EXCEEDED_MESSAGE` (see "Poll result contract"). Neither rejects single items, which would quarantine items that are fine.
   - **Log bytes per UTC day.** The head row keeps `usageDay` and `usageBytes`, updated in each append's transaction, so the count is exact.
-  - **Stored item bytes.** The account record keeps `storageBytes`, added to after each batch rather than in a transaction with it. So a failure can leave it low (`recountStorageUsage` recounts), and an account can pass its quota by about one batch. Payload-less tombstones are always accepted.
+  - **Stored item bytes.** The account record keeps `storageBytes`, added to after each batch rather than in a transaction with it. So a failure can leave it low, and the SDK resending an addition whose reply it lost can count it twice (`recountStorageUsage` recounts), and an account can pass its quota by about one batch. Payload-less tombstones are always accepted.
 
 ## Worker health
 
