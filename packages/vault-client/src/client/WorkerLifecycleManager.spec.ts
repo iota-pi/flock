@@ -1088,6 +1088,29 @@ describe('WorkerLifecycleManager', () => {
       vi.useRealTimers()
     })
 
+    it('starts a worker after waiting for a clear that failed', async () => {
+      await manager.initialize('test-account')
+      const clear = Promise.withResolvers<void>()
+      clearAccountLocalDataSpy.mockReturnValueOnce(clear.promise)
+
+      const shutdown = manager.shutdown({ clearLocalData: true, accountId: 'test-account' })
+      await vi.waitFor(() => expect(clearAccountLocalDataSpy).toHaveBeenCalled())
+      const start = manager.initialize('test-account')
+      const ready = manager.ensureReady()
+      const outcomes = Promise.allSettled([shutdown, start])
+      await flushPromises()
+      expect(workers).toHaveLength(1)
+
+      clear.reject(new Error('database blocked'))
+
+      expect(await outcomes).toEqual([
+        { status: 'rejected', reason: new Error('database blocked') },
+        { status: 'fulfilled', value: undefined },
+      ])
+      expect(workers).toHaveLength(2)
+      await expect(ready).resolves.toBeDefined()
+    })
+
     it('rule 5: closes the worker before clearing local data', async () => {
       await manager.initialize('test-account')
       const order: string[] = []

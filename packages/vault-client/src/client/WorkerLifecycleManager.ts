@@ -347,7 +347,8 @@ export class WorkerLifecycleManager {
   ): Promise<void> {
     const isCurrent = () => isCurrentRun(this.state, id)
     if (this.activeShutdown) {
-      await this.activeShutdown
+      // The shutdown's own caller reports a failure to clear local data
+      await this.activeShutdown.catch(() => {})
     }
     if (!isCurrent()) {
       return
