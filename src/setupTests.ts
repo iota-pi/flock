@@ -67,9 +67,12 @@ process.env.LOGIN_THROTTLE_TABLE ??= 'FlockLoginThrottle'
 // Test files share each worker (`isolate: false`) and this file runs before each one, so reset
 // what one file could leave behind for the next.
 if (typeof window !== 'undefined') {
-  const { cleanup } = await import('@testing-library/react')
+  const { cleanup, configure } = await import('@testing-library/react')
   const { useAppStore } = await import('./state/store')
   const { settleLazyLoads } = await import('./utils/lazy')
+
+  // As the app renders (src/index.tsx), so specs catch effects that can't be run twice
+  configure({ reactStrictMode: true })
 
   // RTL registers its own cleanup only in the first file that loads it in a worker
   afterEach(() => {

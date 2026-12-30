@@ -104,7 +104,6 @@ const TopRightActionsHolder = styled('div')(({ theme }) => ({
 interface BaseProps {
   onBack?: () => void,
   onClose: () => void,
-  onUnmount?: () => void,
   open: boolean,
   alwaysTemporary?: boolean,
 }
@@ -137,7 +136,6 @@ function BaseDrawer({
   label,
   onBack,
   onClose,
-  onUnmount,
   open,
   typeIcon: Icon,
 }: PropsWithChildren<Props>) {
@@ -204,14 +202,6 @@ function BaseDrawer({
     { enableOnFormTags: true },
     [ActionProps],
   )
-
-  const unmountRef = useRef(onUnmount)
-  useEffect(() => {
-    unmountRef.current = onUnmount
-  }, [onUnmount])
-  useEffect(() => () => {
-    if (unmountRef.current) unmountRef.current()
-  }, [])
 
   return (
     <StyledDrawer

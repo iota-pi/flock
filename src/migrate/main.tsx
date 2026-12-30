@@ -5,7 +5,7 @@ import '../app/zodConfig'
 // Configures the vault before any other module can use it
 import './setup'
 import '../fonts'
-import { useMemo } from 'react'
+import { StrictMode, useMemo } from 'react'
 import { createRoot } from 'react-dom/client'
 import { initAppSentry } from '../app/sentry'
 import { StyledEngineProvider, ThemeProvider } from '@mui/material/styles'
@@ -27,4 +27,8 @@ function MigrateRoot() {
   )
 }
 
-createRoot(document.getElementById('root')!).render(<MigrateRoot />)
+createRoot(document.getElementById('root')!).render(
+  <StrictMode>
+    <MigrateRoot />
+  </StrictMode>,
+)

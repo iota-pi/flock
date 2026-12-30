@@ -61,7 +61,9 @@ describe('usePasswordStrength', () => {
       expect(result.current.score).toBe(3)
     })
 
-    expect(check).toHaveBeenCalledTimes(2) // Once for mainScore, once for harshScore
+    // Once for mainScore, once for harshScore (and StrictMode scores the first password twice)
+    const scored = new Set(check.mock.calls.map(([password]) => password))
+    expect(scored).toEqual(new Set(['correct-horse-battery-staple', 'rect-horse-battery-staple']))
   })
 
   it('returns error for short password', async () => {
@@ -120,7 +122,8 @@ describe('usePasswordStrength', () => {
       () => expect(result.current.scoredPassword).toBe('passwordTwo'),
     )
     // Both passwords were scored by the same estimator
-    expect(check).toHaveBeenCalledTimes(4)
+    const scored = new Set(check.mock.calls.map(([password]) => password))
+    expect(scored).toEqual(new Set(['passwordOne', 'swordOne', 'passwordTwo', 'swordTwo']))
     expect(new Set(check.mock.contexts).size).toBe(1)
   })
 
@@ -164,9 +167,10 @@ describe('usePasswordStrength', () => {
       const { result, rerender } = await renderFailed()
       expect(result.current).toMatchObject({ accepted: false, pending: false, failure: 'failed' })
 
+      const loadsBefore = load.mock.calls.length
       rerender({ pw: 'passwordTwo' })
       expect(result.current).toMatchObject({ accepted: false, failure: 'failed' })
-      expect(load).toHaveBeenCalledTimes(1)
+      expect(load).toHaveBeenCalledTimes(loadsBefore)
       expect(recover).not.toHaveBeenCalled()
     })
 
