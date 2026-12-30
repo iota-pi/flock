@@ -69,7 +69,7 @@ Accounts used to derive the master key with PBKDF2, and **data key v1 was the pa
 
 ### Routing
 
-Level 2 has no device or hydrator gate, so the main app routes accounts to `/migrate/` from the login page and after every unlock (see "Backwards compatibility" in [vault-extraction.md](vault-extraction.md)).
+Level 2 has no device or snapshot fetcher gate, so the main app routes accounts to `/migrate/` from the login page and after every unlock (see "Backwards compatibility" in [vault-extraction.md](vault-extraction.md)).
 
 - **The main app never derives a key from PBKDF2 parameters the server sent.** It routes any account the server describes without `kdf`, whatever its level. Otherwise a server could describe an Argon2id account as PBKDF2 and get an auth token far cheaper to guess from.
 - **Pinned on the device.** If this device has ever used Argon2id for the account (`usedArgon2id` in its local metadata), the migration app refuses PBKDF2 parameters from the server (`KeyDerivationDowngradeError`). Local metadata keeps an entry per account, so logging in to another account doesn't drop the pin, and an account counts as PBKDF2 only when its entry says so (`keyDerivation`), never because `kdf` is missing. A device that has never logged in can't pin; the PBKDF2 floor bounds what a server can gain there.

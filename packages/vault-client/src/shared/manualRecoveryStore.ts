@@ -35,8 +35,7 @@ export type ManualRecoveryDetail =
   | { code: 'unspecified' }
 
 export type ManualRecoveryEntry = {
-  /** The item's ID, which the entry is stored under */
-  id: string
+  /** The entry is stored under this */
   itemId: ItemId
   /** Display text built from `detail` when the entry is read; it isn't stored */
   reason: string
@@ -50,13 +49,16 @@ export type ManualRecoveryEntry = {
   serverVersion?: number
 }
 
-type PersistedManualRecoveryEntry = Omit<ManualRecoveryEntry, 'reason'>
+type PersistedManualRecoveryEntry = Omit<ManualRecoveryEntry, 'reason'> & {
+  /** Always the `itemId`. Nothing reads it now, but older builds ignore an entry without it. */
+  id: string
+}
 
 /**
  * Entries persisted before `kind`, `detail` or `serverVersion` existed may lack them (or hold garbage).
  * Those from before 2026-11-15 held a free-text `reason` instead, which the migration app rewrites.
  */
-type StoredManualRecoveryEntry = Pick<ManualRecoveryEntry, 'id' | 'itemId' | 'createdAt'> & {
+type StoredManualRecoveryEntry = Pick<ManualRecoveryEntry, 'itemId' | 'createdAt'> & {
   detail?: unknown
   kind?: unknown
   serverVersion?: unknown
@@ -134,17 +136,10 @@ function describeManualRecoveryDetail(detail: ManualRecoveryDetail): string {
 function normalizeManualRecoveryEntry(value: unknown): ManualRecoveryEntry | null {
   if (!value || typeof value !== 'object') return null
   const stored = value as StoredManualRecoveryEntry
-  if (
-    typeof stored.id !== 'string'
-    || typeof stored.itemId !== 'string'
-    || typeof stored.createdAt !== 'number'
-  ) {
-    return null
-  }
+  if (typeof stored.itemId !== 'string' || typeof stored.createdAt !== 'number') return null
   const kind = isManualRecoveryKind(stored.kind) ? stored.kind : 'unknown'
   const detail = sanitizeManualRecoveryDetail(stored.detail)
   return {
-    id: stored.id,
     itemId: stored.itemId as ItemId,
     reason: describeManualRecoveryDetail(detail),
     detail,
@@ -156,7 +151,7 @@ function normalizeManualRecoveryEntry(value: unknown): ManualRecoveryEntry | nul
 
 function toPersisted(entry: ManualRecoveryEntry): PersistedManualRecoveryEntry {
   const { reason: _reason, ...persisted } = entry
-  return persisted
+  return { ...persisted, id: entry.itemId }
 }
 
 function maxDefined(left: number | undefined, right: number | undefined): number | undefined {
@@ -184,7 +179,7 @@ function compareEntries(left: ManualRecoveryEntry, right: ManualRecoveryEntry): 
     return right.createdAt - left.createdAt
   }
 
-  return left.id.localeCompare(right.id)
+  return left.itemId.localeCompare(right.itemId)
 }
 
 /** Every entry, newest first. Callers rely on seeing them all to tell which items are quarantined. */
@@ -253,7 +248,6 @@ export async function upsertManualRecoveryEntry(
     }
 
     const entry: ManualRecoveryEntry = {
-      id: input.itemId,
       itemId: input.itemId,
       reason: describeManualRecoveryDetail(detail),
       detail,

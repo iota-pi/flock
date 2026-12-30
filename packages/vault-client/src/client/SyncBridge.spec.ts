@@ -1242,7 +1242,6 @@ describe('SyncBridge', () => {
 
       const entries: ManualRecoveryEntry[] = [
         {
-          id: 'rec-1',
           itemId: 'item-1' as ItemId,
           reason: 'invalid document',
           detail: { code: 'unspecified' },

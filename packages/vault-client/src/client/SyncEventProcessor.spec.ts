@@ -1,7 +1,19 @@
-import { SyncEventProcessor } from './SyncEventProcessor'
+import { SyncEventProcessor, type SyncEventProcessorCallbacks } from './SyncEventProcessor'
 import { createFakeSink, createFakeTelemetry } from './__test__/fakeHost'
 import type { ManualRecoveryEntry } from '../shared/manualRecoveryStore'
 import type { ItemId } from '@vault/shared'
+
+/** Callbacks that do nothing, apart from those given */
+function createCallbacks(overrides: Partial<SyncEventProcessorCallbacks> = {}): SyncEventProcessorCallbacks {
+  return {
+    onKeyVersionMissing: vi.fn(),
+    onLocalDataUnavailable: vi.fn(),
+    onActivity: vi.fn(),
+    onTokenRefreshNeeded: vi.fn(),
+    onDisplaced: vi.fn(),
+    ...overrides,
+  }
+}
 
 describe('SyncEventProcessor', () => {
   let processor: SyncEventProcessor
@@ -14,7 +26,7 @@ describe('SyncEventProcessor', () => {
     sink = createFakeSink()
     telemetry = createFakeTelemetry()
     onKeyVersionMissing = vi.fn<(kver?: string) => void>()
-    processor = new SyncEventProcessor(sink, { onKeyVersionMissing }, telemetry)
+    processor = new SyncEventProcessor(sink, createCallbacks({ onKeyVersionMissing }), telemetry)
     updateItemsSpy = sink.updateItems
   })
 
@@ -25,7 +37,7 @@ describe('SyncEventProcessor', () => {
 
   it('passes migrationRequired to the sink', () => {
     const onMigrationRequired = vi.fn()
-    const migratingProcessor = new SyncEventProcessor({ ...sink, onMigrationRequired }, {}, telemetry)
+    const migratingProcessor = new SyncEventProcessor({ ...sink, onMigrationRequired }, createCallbacks(), telemetry)
 
     migratingProcessor.handleSyncEvent({ type: 'migrationRequired', reason: 'account' })
 
@@ -145,7 +157,7 @@ describe('SyncEventProcessor', () => {
     expect(listener).toHaveBeenCalledWith([])
 
     const mockEntries: ManualRecoveryEntry[] = [
-      { id: 'r1', itemId: 'item-1' as ItemId, reason: 'error', detail: { code: 'unspecified' }, kind: 'pullDecryption', createdAt: 123 },
+      { itemId: 'item-1' as ItemId, reason: 'error', detail: { code: 'unspecified' }, kind: 'pullDecryption', createdAt: 123 },
     ]
     processor.handleSyncEvent({ type: 'recoveryItemsChanged', entries: mockEntries })
 
@@ -160,7 +172,7 @@ describe('SyncEventProcessor', () => {
     vi.useFakeTimers()
     processor.handleSyncEvent({
       type: 'recoveryItemsChanged',
-      entries: [{ id: 'r1', itemId: 'item-1' as ItemId, reason: 'error', detail: { code: 'unspecified' }, kind: 'pullDecryption', createdAt: 123 }],
+      entries: [{ itemId: 'item-1' as ItemId, reason: 'error', detail: { code: 'unspecified' }, kind: 'pullDecryption', createdAt: 123 }],
     })
     const listener = vi.fn()
     processor.subscribeRecoveryItems(listener)
@@ -183,7 +195,7 @@ describe('SyncEventProcessor', () => {
 
   it('delegates tokenRefreshNeeded event to callback', () => {
     const onTokenRefreshNeeded = vi.fn()
-    processor = new SyncEventProcessor(sink, { onTokenRefreshNeeded }, telemetry)
+    processor = new SyncEventProcessor(sink, createCallbacks({ onTokenRefreshNeeded }), telemetry)
 
     processor.handleSyncEvent({ type: 'tokenRefreshNeeded' })
     expect(onTokenRefreshNeeded).toHaveBeenCalledTimes(1)

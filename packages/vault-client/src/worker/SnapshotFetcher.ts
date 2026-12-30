@@ -18,7 +18,7 @@ import type { LegacyHooks } from './domain'
 import type { SyncSessionState } from './SyncSessionState'
 import { createLogger } from '../utils/logger'
 
-const log = createLogger('ManifestHydrator')
+const log = createLogger('SnapshotFetcher')
 
 const KEY_WAIT_TIMEOUT_MS = SYNC_TIMEOUTS.hydrationKeyWait
 
@@ -72,7 +72,7 @@ export type HydrateItemResult =
  */
 export type FetchOutcome = 'merged' | 'quarantined' | 'unmerged'
 
-export interface ManifestHydratorDeps {
+export interface SnapshotFetcherDeps {
   accountId: string
   /** Nothing starts once the session is shutting down */
   session: Pick<SyncSessionState, 'isShutdown'>
@@ -121,11 +121,11 @@ export interface ManifestHydratorDeps {
 /** Fetches in a row an item may fail to hydrate with an error before it's quarantined */
 export const REPEATED_ERROR_LIMIT = 3
 
-export class ManifestHydrator {
+export class SnapshotFetcher {
   /** Each item's hydration errors in a row this session. Any other outcome clears its count. */
   private readonly consecutiveErrors = new Map<ItemId, number>()
 
-  constructor(private readonly deps: ManifestHydratorDeps) {}
+  constructor(private readonly deps: SnapshotFetcherDeps) {}
 
   private isAlive(): boolean {
     return !this.deps.session.isShutdown

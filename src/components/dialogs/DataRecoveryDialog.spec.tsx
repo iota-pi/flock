@@ -99,7 +99,6 @@ describe('DataRecoveryDialog', () => {
     vi.spyOn(dataRecoveryHook, 'useDataRecovery').mockReturnValue({
       recoveryItems: [
         {
-          id: 'rec-1',
           itemId: 'item-oversized' as ItemId,
           reason: `Snapshot size (360 KB) exceeds ${MAX_ITEM_SIZE_KB} KB limit. Recreating the item with fresh history is required to resume sync.`,
           detail: { code: 'oversized', sizeKb: 360 },
@@ -131,7 +130,6 @@ describe('DataRecoveryDialog', () => {
     vi.spyOn(dataRecoveryHook, 'useDataRecovery').mockReturnValue({
       recoveryItems: [
         {
-          id: 'rec-2',
           itemId: 'item-push' as ItemId,
           reason: 'Push failed after 5 consecutive attempts: Rate limit exceeded',
           detail: { code: 'unspecified' },
@@ -161,7 +159,6 @@ describe('DataRecoveryDialog', () => {
     vi.spyOn(dataRecoveryHook, 'useDataRecovery').mockReturnValue({
       recoveryItems: [
         {
-          id: 'rec-3',
           itemId: 'item-unreadable' as ItemId,
           reason: 'A automerge record in local storage could not be decrypted',
           detail: { code: 'decryptionFailed' },
@@ -196,7 +193,6 @@ describe('DataRecoveryDialog', () => {
     vi.spyOn(dataRecoveryHook, 'useDataRecovery').mockReturnValue({
       recoveryItems: [
         {
-          id: 'item-restored',
           itemId: 'item-restored' as ItemId,
           reason: 'The server copy could not be downloaded',
           detail: { code: 'serverCopyUnavailable' },

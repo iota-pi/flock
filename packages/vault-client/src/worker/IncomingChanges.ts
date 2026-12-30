@@ -49,7 +49,7 @@ export class IncomingChanges {
 
   /**
    * Stores the docs changes were applied to, then lists their items in the index, or moves the deleted
-   * ones to its tombstones (rule 2), as the manifest hydrator does: an indexed item whose doc a crash
+   * ones to its tombstones (rule 2), as `SnapshotFetcher` does: an indexed item whose doc a crash
    * lost would never be fetched again (rule 1). Throws if storage fails, keeping the items for the next
    * call. The puller calls this before it moves past a page, and the `ItemReconciler` after each run, so
    * the index doesn't depend on the app subscribing to the items.

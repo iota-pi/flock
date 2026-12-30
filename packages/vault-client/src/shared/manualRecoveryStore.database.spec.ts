@@ -67,7 +67,7 @@ describe('the manual recovery database', () => {
       await removeManualRecoveryEntryIfMatches(store, 'item-2' as ItemId, () => true)
 
       expect(await old.keys()).toEqual(['item-1'])
-      expect(await old.getItem('item-1')).toMatchObject({ kind: 'oversized', detail: { sizeKb: 500 } })
+      expect(await old.getItem('item-1')).toMatchObject({ id: 'item-1', kind: 'oversized', detail: { sizeKb: 500 } })
       expect(await readVersion()).toBe(version)
     })
 
@@ -90,7 +90,7 @@ describe('the manual recovery database', () => {
       expect(await readVersion()).toBe(1)
 
       const old = openOldBuild()
-      expect(await old.getItem('item-1')).toMatchObject({ itemId, kind: 'oversized' })
+      expect(await old.getItem('item-1')).toMatchObject({ id: 'item-1', itemId, kind: 'oversized' })
       await old.setItem('item-2', { id: 'item-2', itemId: 'item-2', kind: 'unknown', createdAt: 1 })
 
       expect(await readManualRecoveryCount(store)).toBe(2)

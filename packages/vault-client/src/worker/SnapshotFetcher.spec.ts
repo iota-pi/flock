@@ -1,4 +1,4 @@
-import { ManifestHydrator, REPEATED_ERROR_LIMIT, type FetchOutcome, type ManifestHydratorDeps } from './ManifestHydrator'
+import { SnapshotFetcher, REPEATED_ERROR_LIMIT, type FetchOutcome, type SnapshotFetcherDeps } from './SnapshotFetcher'
 import type { ItemId } from '@vault/shared'
 
 import { createMockKeyProvider, createMockVault } from './__test__/testUtils'
@@ -25,19 +25,19 @@ beforeEach(() => {
 
 /** Fetches the items' snapshots, returning what came of each */
 async function fetchAll(
-  hydrator: ManifestHydrator,
+  fetcher: SnapshotFetcher,
   itemIds: string[],
   signal?: AbortSignal,
 ): Promise<Record<string, FetchOutcome>> {
   const all: Record<string, FetchOutcome> = {}
-  for await (const outcomes of hydrator.fetchSnapshots(itemIds as ItemId[], signal)) {
+  for await (const outcomes of fetcher.fetchSnapshots(itemIds as ItemId[], signal)) {
     Object.assign(all, Object.fromEntries(outcomes))
   }
   return all
 }
 
-describe('ManifestHydrator', () => {
-  let hydrator: ManifestHydrator
+describe('SnapshotFetcher', () => {
+  let fetcher: SnapshotFetcher
   let mockApiClient: any
   let mockDocStore: any
   let mockIndexManager: any
@@ -48,9 +48,9 @@ describe('ManifestHydrator', () => {
   let onDecryptionFailureSpy: any
   let onItemsSettledSpy: any
 
-  /** A hydrator over the mocks. Its callbacks do nothing unless they're given or have a spy here. */
-  function buildHydrator(overrides: Partial<ManifestHydratorDeps> = {}): ManifestHydrator {
-    return new ManifestHydrator({
+  /** A fetcher over the mocks. Its callbacks do nothing unless they're given or have a spy here. */
+  function buildFetcher(overrides: Partial<SnapshotFetcherDeps> = {}): SnapshotFetcher {
+    return new SnapshotFetcher({
       accountId: 'acc-test',
       apiClient: mockApiClient,
       docStore: mockDocStore,
@@ -100,7 +100,7 @@ describe('ManifestHydrator', () => {
     onDecryptionFailureSpy = vi.fn()
     onItemsSettledSpy = vi.fn()
 
-    hydrator = buildHydrator()
+    fetcher = buildFetcher()
   })
 
   describe('fetchSnapshots', () => {
@@ -113,7 +113,7 @@ describe('ManifestHydrator', () => {
     it('fetches the items\' snapshots', async () => {
       const signal = new AbortController().signal
 
-      await fetchAll(hydrator, ['item-known'], signal)
+      await fetchAll(fetcher, ['item-known'], signal)
 
       expect(mockApiClient.fetchSnapshotsByIds).toHaveBeenCalledWith(
         { account: 'acc-test', itemIds: ['item-known'] },
@@ -132,7 +132,7 @@ describe('ManifestHydrator', () => {
       mockDecryptBytes.mockResolvedValueOnce(new Uint8Array([1])).mockResolvedValueOnce(null)
       mockDocStore.hydrateAutomergeDocumentBinary.mockResolvedValue({ hasLocalChanges: false })
 
-      await fetchAll(hydrator, ['item-known', 'item-bad'])
+      await fetchAll(fetcher, ['item-known', 'item-bad'])
 
       expect(onItemsSettledSpy.mock.calls).toEqual([[['item-known']]])
     })
@@ -143,7 +143,7 @@ describe('ManifestHydrator', () => {
       })
       mockDecryptBytes.mockResolvedValue(null)
 
-      await fetchAll(hydrator, ['item-bad'])
+      await fetchAll(fetcher, ['item-bad'])
 
       expect(onDecryptionFailureSpy).toHaveBeenCalledWith('item-bad', expect.any(Error), 6)
     })
@@ -160,15 +160,15 @@ describe('ManifestHydrator', () => {
       const itemIds = ['item-known', 'item-bad', 'item-broken', 'item-left-out']
 
       for (let errors = 1; errors < REPEATED_ERROR_LIMIT; errors += 1) {
-        expect(await fetchAll(hydrator, itemIds)).toEqual({
+        expect(await fetchAll(fetcher, itemIds)).toEqual({
           'item-known': 'merged', 'item-bad': 'quarantined', 'item-broken': 'unmerged', 'item-left-out': 'unmerged',
         })
       }
-      expect(await fetchAll(hydrator, itemIds)).toMatchObject({ 'item-broken': 'quarantined', 'item-left-out': 'unmerged' })
+      expect(await fetchAll(fetcher, itemIds)).toMatchObject({ 'item-broken': 'quarantined', 'item-left-out': 'unmerged' })
     })
 
     it('never talks to the server once the session is shutting down', async () => {
-      await expect(fetchAll(buildHydrator({ session: { isShutdown: true } }), ['item-known'])).rejects.toThrow(AbortError)
+      await expect(fetchAll(buildFetcher({ session: { isShutdown: true } }), ['item-known'])).rejects.toThrow(AbortError)
 
       expect(mockApiClient.fetchSnapshotsByIds).not.toHaveBeenCalled()
     })
@@ -187,7 +187,7 @@ describe('ManifestHydrator', () => {
         snapshot: { iv: 'iv-1', cipher: 'c-1' },
       }
 
-      const result = await hydrator.hydrateRemoteItem(
+      const result = await fetcher.hydrateRemoteItem(
         item as any,
         new Set(['item-binary' as ItemId]),
       )
@@ -213,7 +213,7 @@ describe('ManifestHydrator', () => {
         snapshot: { iv: 'iv-1', cipher: 'c-1' },
       }
 
-      const result = await hydrator.hydrateRemoteItem(
+      const result = await fetcher.hydrateRemoteItem(
         item as any,
         new Set(['item-no-heads' as ItemId]),
       )
@@ -240,7 +240,7 @@ describe('ManifestHydrator', () => {
         snapshot: { iv: 'iv-1', cipher: 'c-1' },
       }
 
-      const result = await hydrator.hydrateRemoteItem(
+      const result = await fetcher.hydrateRemoteItem(
         item as any,
         new Set(['item-binary-changes' as ItemId]),
       )
@@ -261,7 +261,7 @@ describe('ManifestHydrator', () => {
         metadata: { deleted: true },
       }
 
-      const result = await hydrator.hydrateRemoteItem(
+      const result = await fetcher.hydrateRemoteItem(
         item as any,
         new Set(),
       )
@@ -284,7 +284,7 @@ describe('ManifestHydrator', () => {
         snapshot: { iv: 'iv-bad', cipher: 'c-bad' },
       }
 
-      const result = await hydrator.hydrateRemoteItem(
+      const result = await fetcher.hydrateRemoteItem(
         item as any,
         new Set(),
       )
@@ -303,7 +303,7 @@ describe('ManifestHydrator', () => {
         snapshot: { iv: 'iv-1', cipher: 'c-1' },
       }
 
-      const result = await hydrator.hydrateRemoteItem(
+      const result = await fetcher.hydrateRemoteItem(
         item as any,
         new Set(),
       )
@@ -318,8 +318,8 @@ describe('ManifestHydrator', () => {
     const legacyRow = { item: 'item-legacy', cipher: 'legacy-cipher', metadata: { iv: 'legacy-iv', kver: '2' } }
     let decodeLegacyItem: any
 
-    function createHydrator() {
-      return buildHydrator({ decodeLegacyItem })
+    function createFetcher() {
+      return buildFetcher({ decodeLegacyItem })
     }
 
     beforeEach(() => {
@@ -327,7 +327,7 @@ describe('ManifestHydrator', () => {
     })
 
     it('decodes rows without a snapshot through the hook', async () => {
-      const result = await createHydrator().hydrateRemoteItem(
+      const result = await createFetcher().hydrateRemoteItem(
         { ...legacyRow, version: 4 } as any,
         new Set(),
       )
@@ -344,7 +344,7 @@ describe('ManifestHydrator', () => {
     it('stores decoded items as dirty, so they upload a snapshot', async () => {
       mockApiClient.fetchSnapshotsByIds.mockResolvedValue({ items: [legacyRow] })
 
-      const result = await fetchAll(createHydrator(), ['item-legacy'])
+      const result = await fetchAll(createFetcher(), ['item-legacy'])
 
       expect(new Set(Object.values(result))).toEqual(new Set(['merged']))
       expect(storeItemsSpy).toHaveBeenCalledTimes(1)
@@ -362,7 +362,7 @@ describe('ManifestHydrator', () => {
         expect(await context.ensureKey('2')).toBe(true)
         return { type: 'person' }
       })
-      const withKeyHandler = buildHydrator({ onKeyVersionMissing, decodeLegacyItem })
+      const withKeyHandler = buildFetcher({ onKeyVersionMissing, decodeLegacyItem })
 
       const result = await withKeyHandler.hydrateRemoteItem(legacyRow as any, new Set())
 
@@ -373,24 +373,24 @@ describe('ManifestHydrator', () => {
 
     it('reports a decryption failure when the hook cannot decode the row', async () => {
       decodeLegacyItem.mockResolvedValue(null)
-      const result = await createHydrator().hydrateRemoteItem(legacyRow as any, new Set())
+      const result = await createFetcher().hydrateRemoteItem(legacyRow as any, new Set())
       expect(result.status).toBe('decryption_failure')
     })
 
     it('reports a decryption failure when the hook throws', async () => {
       decodeLegacyItem.mockRejectedValue(new Error('bad cipher'))
-      const result = await createHydrator().hydrateRemoteItem(legacyRow as any, new Set())
+      const result = await createFetcher().hydrateRemoteItem(legacyRow as any, new Set())
       expect(result.status).toBe('decryption_failure')
     })
 
     it('reports that migration is required without a hook', async () => {
-      const result = await hydrator.hydrateRemoteItem(legacyRow as any, new Set())
+      const result = await fetcher.hydrateRemoteItem(legacyRow as any, new Set())
       expect(result).toEqual({ status: 'migration_required', itemId: 'item-legacy' })
     })
 
     it('skips legacy rows without a hook rather than quarantining them, and reports it once', async () => {
       const onMigrationRequired = vi.fn()
-      const withoutHook = buildHydrator({ onMigrationRequired })
+      const withoutHook = buildFetcher({ onMigrationRequired })
       mockApiClient.fetchSnapshotsByIds.mockResolvedValue({
         items: [legacyRow, { ...legacyRow, item: 'item-legacy-2' }],
       })
@@ -406,7 +406,7 @@ describe('ManifestHydrator', () => {
     it('never falls back to the legacy payload when the snapshot fails to decrypt', async () => {
       mockDecryptBytes.mockResolvedValue(null)
 
-      const result = await createHydrator().hydrateRemoteItem(
+      const result = await createFetcher().hydrateRemoteItem(
         { ...legacyRow, snapshot: { iv: 'iv-bad', cipher: 'c-bad' } } as any,
         new Set(),
       )
@@ -416,7 +416,7 @@ describe('ManifestHydrator', () => {
     })
 
     it('does not resurrect a locally deleted item, and marks it dirty', async () => {
-      const result = await createHydrator().hydrateRemoteItem(
+      const result = await createFetcher().hydrateRemoteItem(
         { ...legacyRow, version: 4 } as any,
         new Set(),
         new Set(['item-legacy' as ItemId]),
@@ -439,7 +439,7 @@ describe('ManifestHydrator', () => {
         ],
       })
 
-      const result = await fetchAll(hydrator, ['item-1'])
+      const result = await fetchAll(fetcher, ['item-1'])
 
       expect(new Set(Object.values(result))).toEqual(new Set(['merged']))
       expect(applyServerDeletesSpy).toHaveBeenCalledWith(['item-1'])
@@ -455,7 +455,7 @@ describe('ManifestHydrator', () => {
         mockApiClient.fetchSnapshotsByIds.mockResolvedValue({ items: [row('item-ok'), row('item-stuck')] })
         ;(isDelete ? applyServerDeletesSpy : storeItemsSpy).mockResolvedValue(['item-stuck'])
         const onRepeatedHydrationError = vi.fn()
-        const storing = buildHydrator({
+        const storing = buildFetcher({
           decodeLegacyItem: async () => ({ type: 'person' }),
           onRepeatedHydrationError,
         })
@@ -496,7 +496,7 @@ describe('ManifestHydrator', () => {
         mockIndexManager.addItemIds.mockImplementation(async () => { order.push('index') })
         mockItemSyncState.recordMerged.mockImplementation(async () => { order.push('versions') })
 
-        const result = await fetchAll(hydrator, itemIds)
+        const result = await fetchAll(fetcher, itemIds)
 
         expect(result).toEqual({ 'item-new': 'merged', 'item-known': 'merged' })
         expect(onItemsSettledSpy).toHaveBeenCalledWith(['item-new', 'item-known'])
@@ -508,7 +508,7 @@ describe('ManifestHydrator', () => {
       it('stores a doc that a snapshot deletes before the index tombstones it', async () => {
         mockDocStore.hydrateAutomergeDocumentBinary.mockResolvedValue({ hasLocalChanges: false, isDeleted: true })
 
-        await fetchAll(hydrator, itemIds)
+        await fetchAll(fetcher, itemIds)
 
         expect(mockIndexManager.removeItemIds).toHaveBeenCalledExactlyOnceWith(['item-new', 'item-known'])
         expect(mockIndexManager.addItemIds).not.toHaveBeenCalled()
@@ -520,7 +520,7 @@ describe('ManifestHydrator', () => {
         mockDocStore.flushToStorage.mockRejectedValue(new Error('QuotaExceededError'))
         mockDocStore.hydrateAutomergeDocumentBinary.mockResolvedValue({ hasLocalChanges: false, isDeleted: true })
 
-        await fetchAll(hydrator, itemIds)
+        await fetchAll(fetcher, itemIds)
 
         expect(mockIndexManager.removeItemIds).not.toHaveBeenCalled()
       })
@@ -528,7 +528,7 @@ describe('ManifestHydrator', () => {
       it('fails without recording versions when the items\' quarantines can\'t be cleared, so they are fetched again', async () => {
         onItemsSettledSpy.mockRejectedValueOnce(new Error('store failed'))
 
-        await expect(fetchAll(hydrator, itemIds)).rejects.toThrow('store failed')
+        await expect(fetchAll(fetcher, itemIds)).rejects.toThrow('store failed')
 
         expect(mockIndexManager.addItemIds).toHaveBeenCalledWith(['item-new', 'item-known'])
         expect(mockItemSyncState.recordMerged).not.toHaveBeenCalled()
@@ -538,7 +538,7 @@ describe('ManifestHydrator', () => {
         mockDecryptBytes.mockRejectedValueOnce(new Error('bad tag'))
         onDecryptionFailureSpy.mockRejectedValueOnce(new Error('store failed'))
 
-        await expect(fetchAll(hydrator, itemIds)).rejects.toThrow('store failed')
+        await expect(fetchAll(fetcher, itemIds)).rejects.toThrow('store failed')
 
         expect(onDecryptionFailureSpy).toHaveBeenCalledTimes(1)
         expect(mockIndexManager.addItemIds).toHaveBeenCalledTimes(1)
@@ -550,7 +550,7 @@ describe('ManifestHydrator', () => {
         mockDocStore.readLoadedDoc.mockReturnValue(doc)
         mockDocStore.hydrateAutomergeDocumentBinary.mockResolvedValue({ hasLocalChanges: false, incomingHeads: ['head-1'] })
 
-        await fetchAll(hydrator, itemIds)
+        await fetchAll(fetcher, itemIds)
 
         expect(mockItemSyncState.recordMerged.mock.calls).toEqual([[[
           { itemId: 'item-new', version: 1, heads: ['head-1'], doc },
@@ -564,7 +564,7 @@ describe('ManifestHydrator', () => {
         mockDocStore.flushToStorage.mockRejectedValue(new Error('QuotaExceededError'))
         mockDocStore.hydrateAutomergeDocumentBinary.mockResolvedValue({ hasLocalChanges: false, incomingHeads: ['head-1'] })
 
-        const result = await fetchAll(hydrator, itemIds)
+        const result = await fetchAll(fetcher, itemIds)
 
         expect(result).toEqual({ 'item-new': 'unmerged', 'item-known': 'unmerged' })
         expect(onItemsSettledSpy).not.toHaveBeenCalled()
@@ -585,7 +585,7 @@ describe('ManifestHydrator', () => {
       })
       mockDecryptBytes.mockResolvedValue(null)
 
-      const result = await fetchAll(hydrator, ['item-bad'])
+      const result = await fetchAll(fetcher, ['item-bad'])
 
       expect(result).toEqual({ 'item-bad': 'quarantined' })
       expect(onDecryptionFailureSpy).toHaveBeenCalledWith('item-bad', expect.any(Error), 4)
@@ -603,7 +603,7 @@ describe('ManifestHydrator', () => {
       })
       mockDecryptBytes.mockRejectedValue(new MissingKeyError('2'))
 
-      const result = await fetchAll(hydrator, ['item-new-key'])
+      const result = await fetchAll(fetcher, ['item-new-key'])
 
       expect(result).toEqual({ 'item-new-key': 'unmerged' })
       expect(onDecryptionFailureSpy).not.toHaveBeenCalled()
@@ -616,7 +616,7 @@ describe('ManifestHydrator', () => {
 
       beforeEach(() => {
         onRepeatedHydrationError = vi.fn()
-        hydrator = buildHydrator({ onRepeatedHydrationError })
+        fetcher = buildFetcher({ onRepeatedHydrationError })
         mockApiClient.fetchSnapshotsByIds.mockResolvedValue({
           items: [{ item: 'item-err', version: 7, snapshot: { iv: 'iv', cipher: 'cipher' } }],
         })
@@ -627,11 +627,11 @@ describe('ManifestHydrator', () => {
         mockDocStore.hydrateAutomergeDocumentBinary.mockRejectedValue(new Error('corrupt doc'))
 
         for (let attempt = 1; attempt < REPEATED_ERROR_LIMIT; attempt += 1) {
-          await fetchAll(hydrator, itemIds)
+          await fetchAll(fetcher, itemIds)
         }
         expect(onRepeatedHydrationError).not.toHaveBeenCalled()
 
-        const result = await fetchAll(hydrator, itemIds)
+        const result = await fetchAll(fetcher, itemIds)
 
         expect(result).toEqual({ 'item-err': 'quarantined' })
         expect(onRepeatedHydrationError).toHaveBeenCalledWith('item-err', expect.any(Error), 7)
@@ -641,11 +641,11 @@ describe('ManifestHydrator', () => {
         mockDocStore.hydrateAutomergeDocumentBinary.mockRejectedValue(new Error('corrupt doc'))
         onRepeatedHydrationError.mockRejectedValueOnce(new Error('store failed'))
         for (let attempt = 1; attempt < REPEATED_ERROR_LIMIT; attempt += 1) {
-          await fetchAll(hydrator, itemIds)
+          await fetchAll(fetcher, itemIds)
         }
 
-        await expect(fetchAll(hydrator, itemIds)).rejects.toThrow('store failed')
-        await fetchAll(hydrator, itemIds)
+        await expect(fetchAll(fetcher, itemIds)).rejects.toThrow('store failed')
+        await fetchAll(fetcher, itemIds)
 
         expect(onRepeatedHydrationError).toHaveBeenCalledTimes(2)
       })
@@ -658,7 +658,7 @@ describe('ManifestHydrator', () => {
           .mockRejectedValue(new Error('corrupt doc'))
 
         for (let attempt = 0; attempt < REPEATED_ERROR_LIMIT + 1; attempt += 1) {
-          await fetchAll(hydrator, itemIds)
+          await fetchAll(fetcher, itemIds)
         }
 
         expect(onRepeatedHydrationError).not.toHaveBeenCalled()
@@ -674,7 +674,7 @@ describe('ManifestHydrator', () => {
           .mockResolvedValueOnce({ items: [tombstone('item-1')], deferred: ['item-2', 'item-3'] })
           .mockResolvedValueOnce({ items: [tombstone('item-2'), tombstone('item-3')], deferred: [] })
 
-        const result = await fetchAll(hydrator, ids)
+        const result = await fetchAll(fetcher, ids)
 
         expect(new Set(Object.values(result))).toEqual(new Set(['merged']))
         expect(mockApiClient.fetchSnapshotsByIds.mock.calls.map(([input]: any) => input.itemIds)).toEqual([
@@ -687,7 +687,7 @@ describe('ManifestHydrator', () => {
       it('fails the sync rather than asking forever when the server defers everything', async () => {
         mockApiClient.fetchSnapshotsByIds.mockResolvedValue({ items: [], deferred: ids })
 
-        const result = await fetchAll(hydrator, ids)
+        const result = await fetchAll(fetcher, ids)
 
         expect(result).toEqual({ 'item-1': 'unmerged', 'item-2': 'unmerged', 'item-3': 'unmerged' })
         expect(mockApiClient.fetchSnapshotsByIds).toHaveBeenCalledTimes(1)
@@ -706,14 +706,14 @@ describe('ManifestHydrator', () => {
       ])('throws on %s, so the poll fails and backs off (rule 4)', async (_, error) => {
         mockApiClient.fetchSnapshotsByIds.mockRejectedValue(error)
 
-        await expect(fetchAll(hydrator, itemIds)).rejects.toBe(error)
+        await expect(fetchAll(fetcher, itemIds)).rejects.toBe(error)
       })
 
       it('stops at the first batch that fails as a whole', async () => {
         const ids = Array.from({ length: SYNC_BATCH_SIZES.hydrationFetch + 1 }, (_, i) => `item-${i}` as ItemId)
         mockApiClient.fetchSnapshotsByIds.mockRejectedValue(new TypeError('Failed to fetch'))
 
-        await expect(fetchAll(hydrator, ids)).rejects.toThrow()
+        await expect(fetchAll(fetcher, ids)).rejects.toThrow()
         expect(mockApiClient.fetchSnapshotsByIds).toHaveBeenCalledTimes(1)
       })
 
@@ -735,7 +735,7 @@ describe('ManifestHydrator', () => {
         it('keeps what that one merged, and the quarantines it needed', async () => {
           const fetched: Array<Map<ItemId, FetchOutcome>> = []
           await expect((async () => {
-            for await (const outcomes of hydrator.fetchSnapshots(ids as ItemId[])) fetched.push(outcomes)
+            for await (const outcomes of fetcher.fetchSnapshots(ids as ItemId[])) fetched.push(outcomes)
           })()).rejects.toThrow('Failed to fetch')
 
           expect(fetched).toHaveLength(1)
@@ -747,7 +747,7 @@ describe('ManifestHydrator', () => {
         })
 
         it('stores it before asking for the next', async () => {
-          await expect(fetchAll(hydrator, ids)).rejects.toThrow('Failed to fetch')
+          await expect(fetchAll(fetcher, ids)).rejects.toThrow('Failed to fetch')
 
           expect(mockItemSyncState.recordMerged.mock.invocationCallOrder[0])
             .toBeLessThan(mockApiClient.fetchSnapshotsByIds.mock.invocationCallOrder[1])
@@ -764,7 +764,7 @@ describe('ManifestHydrator', () => {
 
         const outcomes = new Map<string, FetchOutcome>()
         await expect((async () => {
-          for await (const batch of hydrator.fetchSnapshots(ids as ItemId[])) {
+          for await (const batch of fetcher.fetchSnapshots(ids as ItemId[])) {
             for (const [itemId, outcome] of batch) outcomes.set(itemId, outcome)
           }
         })()).rejects.toThrow('store failed')
@@ -777,7 +777,7 @@ describe('ManifestHydrator', () => {
       it('counts any other error against the batch and goes on', async () => {
         mockApiClient.fetchSnapshotsByIds.mockRejectedValue({ message: 'bad input', data: { httpStatus: 400, code: 'BAD_REQUEST' } })
 
-        const result = await fetchAll(hydrator, itemIds)
+        const result = await fetchAll(fetcher, itemIds)
 
         expect(result).toEqual({ 'item-err': 'unmerged' })
         expect(mockIndexManager.addItemIds).not.toHaveBeenCalled()
@@ -793,8 +793,8 @@ describe('ManifestHydrator', () => {
 
       let activeCount = 0
       let peakConcurrency = 0
-      const originalHydrate = hydrator.hydrateRemoteItem.bind(hydrator)
-      vi.spyOn(hydrator, 'hydrateRemoteItem').mockImplementation(async (...args) => {
+      const originalHydrate = fetcher.hydrateRemoteItem.bind(fetcher)
+      vi.spyOn(fetcher, 'hydrateRemoteItem').mockImplementation(async (...args) => {
         activeCount += 1
         peakConcurrency = Math.max(peakConcurrency, activeCount)
         await new Promise(resolve => setTimeout(resolve, 15))
@@ -804,7 +804,7 @@ describe('ManifestHydrator', () => {
 
       const missingIds = items.map(entry => entry.item as ItemId)
 
-      const result = await fetchAll(hydrator, missingIds)
+      const result = await fetchAll(fetcher, missingIds)
 
       expect(new Set(Object.values(result))).toEqual(new Set(['merged']))
       expect(peakConcurrency).toBe(SYNC_BATCH_SIZES.hydrationConcurrency)
@@ -821,7 +821,7 @@ describe('ManifestHydrator', () => {
       const controller = new AbortController()
       let executedCount = 0
 
-      vi.spyOn(hydrator, 'hydrateRemoteItem').mockImplementation(async () => {
+      vi.spyOn(fetcher, 'hydrateRemoteItem').mockImplementation(async () => {
         executedCount += 1
         if (executedCount === 2) {
           controller.abort()
@@ -831,7 +831,7 @@ describe('ManifestHydrator', () => {
       })
 
       await expect(
-        fetchAll(hydrator, items.map(entry => entry.item), controller.signal),
+        fetchAll(fetcher, items.map(entry => entry.item), controller.signal),
       ).rejects.toThrow()
     })
   })

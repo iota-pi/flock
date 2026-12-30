@@ -18,7 +18,6 @@ export interface SyncDeltas {
   deletedVersionUpdates: [ItemId, number][]
   /** Quarantined items the server has deleted and this device doesn't have live, so nothing is left to recover */
   deletedQuarantinedIds: ItemId[]
-  knownSet: Set<ItemId>
   tombstoneSet: Set<ItemId>
 }
 
@@ -165,5 +164,5 @@ export function calculateSyncDeltas(params: CalculateSyncDeltasParams): SyncDelt
   // Exclude items that were just locally tombstoned.
   const upstreamIds = calculateUpstreamDeltas(ctx, inbound)
 
-  return { ...inbound, upstreamIds, knownSet, tombstoneSet }
+  return { ...inbound, upstreamIds, tombstoneSet }
 }

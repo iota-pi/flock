@@ -271,7 +271,7 @@ export class SyncWorker implements SyncApi {
 
   /**
    * Sends a subscribed item's state to the app. The engine keeps the index: local edits through
-   * `ItemOperations`, and other devices' changes through the puller and the manifest hydrator.
+   * `ItemOperations`, and other devices' changes through the puller and `SnapshotFetcher`.
    */
   private handleItemChange(id: ItemId, doc: RepoDoc): void {
     const { accountSettings, docStore } = this.context.services

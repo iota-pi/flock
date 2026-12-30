@@ -169,7 +169,7 @@ function DataRecoveryDialog({ onClose, open }: Props) {
 
                 return (
                   <RecoveryCard
-                    key={item.id}
+                    key={item.itemId}
                     title={getRecoveryTitle(item)}
                     itemId={item.itemId}
                     description={item.reason || 'Auto-recovery exhausted all options.'}

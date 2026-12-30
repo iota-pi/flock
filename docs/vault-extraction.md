@@ -38,7 +38,7 @@ A second page of Flock's Vite build (`migrate/index.html` → `src/migrate/main.
 The main app sends data below a minimum to `/migrate/` (`goToMigration`) from four places:
 
 - **The worker** (`SyncWorkerConfig.minDataVersion`): below it, a device with an index or with legacy local data (`hasLegacyLocalData`) doesn't start. It emits `migrationRequired`, and `initRepo` rejects with `MigrationRequiredError`. This runs first in `initialize`, because starting would record the current level for a device whose only data is in a legacy layout.
-- **The hydrator:** with no `decodeLegacyItem`, a row without a snapshot is reported as `migration_required`, skipped rather than quarantined, and the sync doesn't count as complete.
+- **The snapshot fetcher:** with no `decodeLegacyItem`, a row without a snapshot is reported as `migration_required`, skipped rather than quarantined, and the sync doesn't count as complete.
 - **The login page:** when `getSecurityParams` reports an account level below the minimum, or no Argon2id parameters, it routes before deriving keys (unless deferred), and also on `UnsupportedKeyDerivationError` from cached parameters during an offline login.
 - **After every unlock** (`useAccountLevelCheck`): once online, because an offline login and a biometric unlock skip the login page's check.
 
@@ -56,7 +56,7 @@ Paths starting `worker/`, `keys/` or `shared/` are in `packages/vault-client/src
 
 | Code | Where | Kept for | Retire when |
 | --- | --- | --- | --- |
-| `decodeLegacyItem` and the hydrator's legacy branch (`hydrateLegacyItem`) | `worker/ManifestHydrator.ts` | Level 1: pre-Automerge `cipher` rows | Level 1 is retired. The hydrator's `migration_required` report goes too, once no account can have such a row. |
+| `decodeLegacyItem` and the snapshot fetcher's legacy branch (`hydrateLegacyItem`) | `worker/SnapshotFetcher.ts` | Level 1: pre-Automerge `cipher` rows | Level 1 is retired. The fetcher's `migration_required` report goes too, once no account can have such a row. |
 | `legacySettings` and `AccountSettings.migrateLegacySettings`; the server's `migration` router | `worker/AccountSettings.ts`, `src/vault/trpc/routers/migration.ts` | Level 1: plaintext settings | Level 1 is retired |
 | `unboundSnapshots` in `REENCRYPTION_BLOCKERS` | `src/migrate/migration.ts` | Level 1: unbound snapshots | Level 1 is retired |
 | Decrypting unbound ciphertexts (no `format`) in `decryptBytesWithKey` | `keys/crypto.ts` | Level 1: unbound snapshots and log rows, which the main app still reads | Level 1 is retired and the migration deferral is gone: an Argon2id account below `MIN_ACCOUNT_DATA_VERSION` can defer (`isMigrationDeferred`) and keep using the main app |
@@ -71,6 +71,7 @@ Paths starting `worker/`, `keys/` or `shared/` are in `packages/vault-client/src
 | Reading an `awaitingSnapshot` mark with no base version as a base version of 0, in `ItemSyncState.load` | `worker/ItemSyncState.ts` | Item sync records from builds that held uploads with a stored mark | 2027-06-23. The field's name stays reserved. |
 | `findStrandedEdits`, with `ManifestSyncManager.markStrandedEdits`, its `onStrandedEditFound` and `ItemSyncState.listWithServerHeads` | `worker/findStrandedEdits.ts` | Edits whose pending mark was cleared by builds that took a doc still loading for an empty one | 180 days after production first ships the build that stopped it (`8369e81c`, merged 2026-12-25), which it hasn't yet. Put the date here once it has (see "Dates" above for how to look it up). `LocalDocs.find` is what stops it now: it only returns a doc that has changes. |
 | Taking an unknown `blocked` reason as `unknown` in `countStuckItems` | `worker/stuckItems.ts` | Pending marks from builds before 2026-12-22, which may say `snapshotOnly` | 2027-06-21 |
+| Writing `id` in manual recovery entries (`toPersisted`) | `shared/manualRecoveryStore.ts` | Builds that ignore an entry without it, such as after a rollback | 180 days after production first ships the build that stopped reading it, which it hasn't yet. Put the date here once it has (see "Dates" above). |
 | `parseLegacyRecord` | `keys/storedMetadata.ts` | Account metadata stored before 2026-11-15, in a single-account format | 2027-06-18. Without it, devices that haven't opened the app since forget the account ID and salt, not local data. |
 | `deleteStoredSessionToken` | `shared/workerAuthStore.ts` | Session tokens that earlier builds stored in `authDatabase` | As for `parseLegacyRecord` |
 | `success`, `persisted` and `total` in the `items.putSnapshots` response | `packages/vault-server/src/services/snapshotService.ts` | Builds from before 2026-12-19, which read the first two to tell whether a whole batch was stored. Now `results` says it. | `MIN_PROTOCOL_VERSION` has been raised past such builds |
