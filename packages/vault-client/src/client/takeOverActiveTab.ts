@@ -1,11 +1,11 @@
-import { activeTabLockName, hasWebLocks } from '../shared/activeTab'
+import { ActiveTabTakenError, activeTabLockName, hasWebLocks } from '../shared/activeTab'
 import { delay } from '../utils/abort'
 import { createLogger } from '../utils/logger'
 
 const log = createLogger('takeOverActiveTab')
 
 export interface TakeOverOptions {
-  /** How long to wait for the lock to come free after the steal */
+  /** How long to wait for the lock to come free */
   timeoutMs?: number
   pollMs?: number
 }
@@ -20,19 +20,32 @@ const DEFAULT_POLL_MS = 50
  */
 export async function takeOverActiveTab(accountId: string, options: TakeOverOptions = {}): Promise<void> {
   if (!hasWebLocks()) return
-  const name = activeTabLockName(accountId)
   // Released as soon as it's granted: the steal only has to take the lock from its holder
-  await navigator.locks.request(name, { steal: true }, async () => {})
-  if (typeof navigator.locks.query !== 'function') return
+  await navigator.locks.request(activeTabLockName(accountId), { steal: true }, async () => {})
+  if (!await waitUntilFree(accountId, options)) {
+    log.warn('The active-tab lock is still held after taking over')
+  }
+}
 
+/**
+ * Waits until no tab holds the account's active-tab lock, without taking it from one that does. This
+ * tab's last worker may still be letting go of it. Throws `ActiveTabTakenError` if it stays held, so
+ * another tab has the account.
+ */
+export async function waitForActiveTab(accountId: string, options: TakeOverOptions = {}): Promise<void> {
+  if (!hasWebLocks()) return
+  if (!await waitUntilFree(accountId, options)) throw new ActiveTabTakenError()
+}
+
+/** Whether the lock came free in time. Where the browser can't say, the engine finds out as it takes the lock. */
+async function waitUntilFree(accountId: string, options: TakeOverOptions): Promise<boolean> {
+  if (typeof navigator.locks.query !== 'function') return true
+  const name = activeTabLockName(accountId)
   const deadline = Date.now() + (options.timeoutMs ?? DEFAULT_TIMEOUT_MS)
   for (;;) {
     const { held = [] } = await navigator.locks.query()
-    if (!held.some(lock => lock.name === name)) return
-    if (Date.now() >= deadline) {
-      log.warn('The active-tab lock is still held after taking over')
-      return
-    }
+    if (!held.some(lock => lock.name === name)) return true
+    if (Date.now() >= deadline) return false
     await delay(options.pollMs ?? DEFAULT_POLL_MS)
   }
 }

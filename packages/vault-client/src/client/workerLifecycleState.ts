@@ -72,7 +72,11 @@ export type LifecycleEvent =
   | { type: 'displaced' }
 
 export type LifecycleEffect =
-  | { type: 'startRun'; run: number; accountId: string }
+  /**
+   * `takeOver` takes the account from another tab, which only an `initialize` may do. A retry or restart
+   * gives way instead: the user may have moved to that tab since.
+   */
+  | { type: 'startRun'; run: number; accountId: string; takeOver: boolean }
   /** Abort the run in flight, which a newer run or a shutdown superseded */
   | { type: 'abortRun' }
   | { type: 'armTimer'; delayMs: number }
@@ -151,11 +155,15 @@ function leave(phase: LifecyclePhase): LifecycleEffect[] {
   }
 }
 
-function startRun(state: LifecycleState, accountId: string, effects: LifecycleEffect[]): LifecycleTransition {
+function startRun(
+  state: LifecycleState,
+  accountId: string,
+  { takeOver, effects = [] }: { takeOver: boolean; effects?: LifecycleEffect[] },
+): LifecycleTransition {
   const run = state.lastRun + 1
   return {
     state: { ...state, phase: { kind: 'starting', accountId, run }, lastRun: run },
-    effects: [...effects, { type: 'startRun', run, accountId }],
+    effects: [...effects, { type: 'startRun', run, accountId, takeOver }],
   }
 }
 
@@ -178,7 +186,7 @@ export function transitionLifecycle(state: LifecycleState, event: LifecycleEvent
     case 'initialize':
       // A worker for the account that is running or on its way serves this
       if (isActiveFor(phase, event.accountId)) return unchanged(state)
-      return startRun({ ...state, ...NO_FAILURES }, event.accountId, leave(phase))
+      return startRun({ ...state, ...NO_FAILURES }, event.accountId, { takeOver: true, effects: leave(phase) })
 
     case 'runSucceeded':
       if (!isCurrentRun(state, event.run) || phase.kind !== 'starting') return unchanged(state)
@@ -211,7 +219,7 @@ export function transitionLifecycle(state: LifecycleState, event: LifecycleEvent
 
     case 'timerFired':
       if (phase.kind !== 'retryWaiting' && phase.kind !== 'restarting') return unchanged(state)
-      return startRun(state, phase.accountId, [])
+      return startRun(state, phase.accountId, { takeOver: false })
 
     case 'failed': {
       if (phase.kind !== 'ready') return unchanged(state)

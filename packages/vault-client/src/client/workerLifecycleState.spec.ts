@@ -38,7 +38,9 @@ const displaced = (accountId = 'a'): LifecyclePhase => ({ kind: 'displaced', acc
 const init = (accountId = 'a'): LifecycleEvent => ({ type: 'initialize', accountId })
 const runFailed = ({ run = LAST_RUN, loadFailed = false } = {}): LifecycleEvent => ({ type: 'runFailed', run, loadFailed })
 const NEXT_RUN = LAST_RUN + 1
-const startRun = (accountId = 'a'): LifecycleEffect => ({ type: 'startRun', run: NEXT_RUN, accountId })
+const startRun = (accountId = 'a', takeOver = true): LifecycleEffect => (
+  { type: 'startRun', run: NEXT_RUN, accountId, takeOver }
+)
 const ABORT_RUN: LifecycleEffect = { type: 'abortRun' }
 const CANCEL_TIMER: LifecycleEffect = { type: 'cancelTimer' }
 
@@ -268,7 +270,7 @@ describe('transitionLifecycle', () => {
         from: state(retryWaiting(), { initFailures: 1, loadFailures: 1 }),
         event: { type: 'timerFired' },
         phase: starting('a', NEXT_RUN),
-        effects: [startRun()],
+        effects: [startRun('a', false)],
       },
       {
         name: 'a success resets the count',
@@ -289,14 +291,14 @@ describe('transitionLifecycle', () => {
         from: state(retryWaiting(), { initFailures: 2 }),
         event: { type: 'timerFired' },
         phase: starting('a', NEXT_RUN),
-        effects: [startRun()],
+        effects: [startRun('a', false)],
       },
       {
         name: 'a restart starts a new run for the crashed account',
         from: state(restarting()),
         event: { type: 'timerFired' },
         phase: starting('a', NEXT_RUN),
-        effects: [startRun()],
+        effects: [startRun('a', false)],
       },
       {
         name: 'a stale timer changes nothing',
