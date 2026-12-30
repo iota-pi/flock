@@ -336,14 +336,6 @@ export class SyncBridgeService<TDoc extends VaultDoc = VaultDoc, TMeta extends V
     return this.withSyncApi(api => api.updateAuthToken(token))
   }
 
-  requestClearOnShutdown(accountId?: string): void {
-    this.lifecycleManager.requestClearOnShutdown(accountId)
-  }
-
-  isClearingLocalData(): boolean {
-    return this.lifecycleManager.isClearingLocalData()
-  }
-
   async ensureReady(): Promise<void> {
     await this.lifecycleManager.ensureReady()
   }

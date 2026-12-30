@@ -34,9 +34,6 @@ export default function useSyncCoordinatorLifecycle(
         })
 
       return () => {
-        if (SyncBridge.isClearingLocalData()) {
-          return
-        }
         fireAndForget(
           SyncBridge.shutdown({ accountId: account }),
           'useSyncCoordinatorLifecycle:shutdown',

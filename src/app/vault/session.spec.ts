@@ -34,7 +34,6 @@ beforeEach(() => {
   spyOnExports(syncBridgeModule, {
     SyncBridge: {
       shutdown: vi.fn().mockResolvedValue(undefined),
-      requestClearOnShutdown: vi.fn(),
     },
   })
   spyOnExports(clientModule, {
@@ -98,7 +97,6 @@ describe('vault session', () => {
   it('removeVaultFromDevice clears local sync data, unsubscribes and removes vault data', async () => {
     await removeVaultFromDevice()
 
-    expect(SyncBridge.requestClearOnShutdown).toHaveBeenCalledWith('acct-1')
     expect(SyncBridge.shutdown).toHaveBeenCalledWith({ clearLocalData: true, accountId: 'acct-1' })
     expect(unsubscribe).toHaveBeenCalledWith('acct-1', { serverGone: false })
     expect(clearVaultDeviceData).toHaveBeenCalledWith('acct-1')

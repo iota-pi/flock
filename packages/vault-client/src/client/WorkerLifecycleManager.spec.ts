@@ -954,18 +954,6 @@ describe('WorkerLifecycleManager', () => {
       await manager.shutdown()
 
       expect(clearAccountLocalDataSpy).not.toHaveBeenCalledWith('account-two')
-      expect(manager.isClearingLocalData('account-two')).toBe(false)
-    })
-
-    it('tracks pending shutdown clear per account without leaking ambient boolean', async () => {
-      manager.requestClearOnShutdown('acc-preempt')
-      expect(manager.isClearingLocalData('acc-preempt')).toBe(true)
-      expect(manager.isClearingLocalData('other-acc')).toBe(false)
-
-      await manager.shutdown({ accountId: 'acc-preempt' })
-
-      expect(clearAccountLocalDataSpy).toHaveBeenCalledWith('acc-preempt')
-      expect(manager.isClearingLocalData('acc-preempt')).toBe(false)
     })
 
     it('clears local data when shutdown({ clearLocalData: true }) is called after the worker is already shut down', async () => {
@@ -997,7 +985,6 @@ describe('WorkerLifecycleManager', () => {
       await logoutShutdown
 
       expect(clearAccountLocalDataSpy).toHaveBeenCalledWith('test-account-race-1')
-      expect(manager.isClearingLocalData()).toBe(false)
     })
 
     it('preserves clearLocalData instruction when shutdown({ clearLocalData: true }) is followed by unmount shutdown()', async () => {
@@ -1021,20 +1008,7 @@ describe('WorkerLifecycleManager', () => {
       expect(mockSyncApi.shutdown).toHaveBeenCalledWith(
         expect.objectContaining({ clearLocalData: true }),
       )
-    })
-
-    it('executes clearLocalData if requestClearOnShutdown was called before unmount shutdown', async () => {
-      await manager.initialize('test-account-preempt')
-
-      manager.requestClearOnShutdown('test-account-preempt')
-      expect(manager.isClearingLocalData()).toBe(true)
-
-      await manager.shutdown()
-
-      expect(mockSyncApi.shutdown).toHaveBeenCalledWith(
-        expect.objectContaining({ clearLocalData: true }),
-      )
-      expect(manager.isClearingLocalData()).toBe(false)
+      expect(clearAccountLocalDataSpy.mock.calls).toEqual([['test-account-race-2']])
     })
   })
 
@@ -1086,6 +1060,29 @@ describe('WorkerLifecycleManager', () => {
       expect(mockSyncApi.initRepo).toHaveBeenCalledTimes(1)
       expect(callbacks.onStatusChange).toHaveBeenLastCalledWith('offline')
       vi.useRealTimers()
+    })
+
+    it('starts a worker after waiting for a clear that failed', async () => {
+      await manager.initialize('test-account')
+      const clear = Promise.withResolvers<void>()
+      clearAccountLocalDataSpy.mockReturnValueOnce(clear.promise)
+
+      const shutdown = manager.shutdown({ clearLocalData: true, accountId: 'test-account' })
+      await vi.waitFor(() => expect(clearAccountLocalDataSpy).toHaveBeenCalled())
+      const start = manager.initialize('test-account')
+      const ready = manager.ensureReady()
+      const outcomes = Promise.allSettled([shutdown, start])
+      await flushPromises()
+      expect(workers).toHaveLength(1)
+
+      clear.reject(new Error('database blocked'))
+
+      expect(await outcomes).toEqual([
+        { status: 'rejected', reason: new Error('database blocked') },
+        { status: 'fulfilled', value: undefined },
+      ])
+      expect(workers).toHaveLength(2)
+      await expect(ready).resolves.toBeDefined()
     })
 
     it('rule 5: closes the worker before clearing local data', async () => {

@@ -42,16 +42,6 @@ describe('useSyncCoordinatorLifecycle', () => {
     expect(shutdownSpy).toHaveBeenCalledWith({ accountId: 'test-acc-1' })
   })
 
-  it('skips default shutdown on unmount if SyncBridge is currently clearing local data', () => {
-    vi.spyOn(SyncBridge, 'isClearingLocalData').mockReturnValue(true)
-
-    const { unmount } = renderHook(() => useSyncCoordinatorLifecycle('test-acc-2', true))
-    expect(initializeSpy).toHaveBeenCalledWith('test-acc-2')
-
-    unmount()
-    expect(shutdownSpy).not.toHaveBeenCalled()
-  })
-
   it('resumes pending re-encryption after successful initialization', async () => {
     renderHook(() => useSyncCoordinatorLifecycle('test-acc-3', true))
 
