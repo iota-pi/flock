@@ -184,6 +184,7 @@ function LoginPage() {
   const [wasManuallyLocked] = useState(isManualLock)
   const hasAutoPromptedRef = useRef(false)
   const mountedRef = useRef(true)
+  const biometricUnlockingRef = useRef(false)
   // Whether the user has begun logging in themselves, so an automatic prompt would interrupt them
   const loginStartedRef = useRef(false)
   useEffect(() => {
@@ -318,6 +319,10 @@ function LoginPage() {
   )
   const handleClickBiometricUnlock = useCallback(
     async () => {
+      // The browser refuses a second request while one is open. A tap can land just after the automatic
+      // prompt starts, before `loading` has disabled the button.
+      if (biometricUnlockingRef.current) return
+      biometricUnlockingRef.current = true
       setLoading(true)
       setError('')
       try {
@@ -346,6 +351,7 @@ function LoginPage() {
           setError(`${biometricLabel} unlock failed. Please use your password.`)
         }
       } finally {
+        biometricUnlockingRef.current = false
         setLoading(false)
       }
     },

@@ -456,6 +456,61 @@ describe('LoginPage', () => {
     })
   })
 
+  describe('when the user taps the biometric button around the automatic prompt', () => {
+    let settleUpdateCheck: () => void
+    let finishUnlock: () => void
+    let unlock: MockInstance<typeof vault.unlockWithBiometrics>
+
+    beforeEach(() => {
+      vi.spyOn(vault, 'hasBiometricData').mockReturnValue(true)
+      vi.spyOn(vault, 'readBiometricData').mockReturnValue({
+        account: 'abcd1234',
+        credentialId: 'cred',
+        prfSalt: 'salt',
+        encryptedMasterKey: { iv: '', cipher: '' },
+      })
+      // Like the browser, which refuses a second WebAuthn request while the first is still open
+      unlock = vi.spyOn(vault, 'unlockWithBiometrics')
+        .mockRejectedValue(new DOMException('A request is already pending.', 'OperationError'))
+        .mockReturnValueOnce(new Promise(resolve => { finishUnlock = resolve }))
+      vi.spyOn(appUpdate, 'whenUpdateCheckSettled')
+        .mockReturnValue(new Promise(resolve => { settleUpdateCheck = resolve }))
+    })
+
+    const getButton = () => screen.getByRole('button', { name: /^Unlock with/i })
+
+    async function finishOnlyUnlock() {
+      expect(unlock).toHaveBeenCalledTimes(1)
+      expect(screen.queryByText(/unlock failed/i)).toBeNull()
+      await act(async () => finishUnlock())
+    }
+
+    it('does not prompt again when the update check finishes after the tap', async () => {
+      renderLoginPage()
+      fireEvent.click(getButton())
+      await act(async () => settleUpdateCheck())
+      await finishOnlyUnlock()
+      expect(useAppStore.getState().loggedIn).toBe(true)
+    })
+
+    it('ignores a tap that lands before the automatic prompt has disabled the button', async () => {
+      renderLoginPage()
+      const button = getButton()
+      await act(async () => {
+        settleUpdateCheck()
+        // Only microtasks, as React disables the button in a later task
+        for (let i = 0; i < 20 && unlock.mock.calls.length === 0; i += 1) {
+          await Promise.resolve()
+        }
+        expect(unlock).toHaveBeenCalledTimes(1)
+        expect(button).toHaveProperty('disabled', false)
+        button.click()
+      })
+      await finishOnlyUnlock()
+      expect(useAppStore.getState().loggedIn).toBe(true)
+    })
+  })
+
   describe('migration', () => {
     async function logIn() {
       renderLoginPage()
