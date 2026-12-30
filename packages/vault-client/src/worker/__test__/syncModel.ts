@@ -2,11 +2,13 @@ import * as fc from 'fast-check'
 import * as Automerge from '@automerge/automerge/slim'
 import { FRESH_LOG_GAP_MS, SYNC_LOG_TTL_DAYS, type ItemId } from '@vault/shared'
 import type { CryptoResult } from '../../keys/crypto'
-import type { Keyring } from '../../keys/Keyring'
+import { keyVersionNumber, type Keyring } from '../../keys/Keyring'
 import { SYNC_TIMEOUTS } from '../../shared/syncConfig'
 import type { ManualRecoveryEntry } from '../../shared/manualRecoveryStore'
+import type { ReencryptResult } from '../../shared/types'
 import { MAX_PULL_RETRIES } from '../ItemReconciler'
 import { DEFAULT_SYNC_DOMAIN, type SyncDomain } from '../domain'
+import { fence } from './crashFence'
 import { FakeVaultServer } from './FakeVaultServer'
 import {
   createAccountKeys, createDeviceKeys, damagePayload, Device, installLocalStorage, rotateKey,
@@ -89,6 +91,10 @@ export interface World {
   toldVersions: Map<string, number>
   /** The newest version the user chose to overwrite, on each device (see `versionKey`) */
   overwrittenVersions: Map<string, number>
+  /** The devices with a re-encryption they haven't finished, by name, as `reencryptPending.ts` marks them */
+  unfinishedReencryptions: Set<string>
+  /** The key version each item must reach, though a run reported it as failed, since its device still owed it */
+  owedReencryptions: Map<ItemId, string>
   /** Each device's active tab, the only one whose engine runs */
   devices: Device[]
   /** Added to real time, to jump the clock forward */
@@ -1022,6 +1028,183 @@ export class ReceiveKeys extends DeviceCommand {
   }
 }
 
+/** The items whose snapshot on the server, or its heads, are under a key older than `minVersion` */
+function itemsBelowKey(world: World, minVersion: string): ItemId[] {
+  return Array.from(world.server.items).flatMap(([itemId, { deleted, snapshot, heads }]) => {
+    const isBelow = [snapshot, heads].some(payload => (
+      !payload || keyVersionNumber(payload.kver) < keyVersionNumber(minVersion)
+    ))
+    return !deleted && isBelow ? [itemId] : []
+  })
+}
+
+/**
+ * Re-encrypts what the server has under a key older than the device's active one, as `resumeReencryption`
+ * does, and checks that a run that succeeds left no such snapshot of an item the device has, other than
+ * those it reports as failed. An item the device first learns of during
+ * the run isn't covered. One it deletes meanwhile needs no rewrite: the server drops its snapshot once the
+ * delete arrives.
+ *
+ * Returns nothing if the run failed where `mayFail` allows it. It then stays unfinished.
+ */
+async function resumeReencryption(
+  world: World,
+  device: Device,
+  mayFail: () => boolean = () => false,
+): Promise<ReencryptResult | undefined> {
+  world.unfinishedReencryptions.add(device.name)
+  const belowKeyVersion = device.activeKeyVersion
+  const before = await device.liveIds()
+  const result = await as(world, device, () => device.reencrypt(belowKeyVersion)).catch((error: unknown) => {
+    if (!mayFail()) throw error
+  })
+  if (!result) return undefined
+  if (device.activeKeyVersion === belowKeyVersion) world.unfinishedReencryptions.delete(device.name)
+
+  const failed = result.failed.map(({ itemId }) => itemId)
+  const live = await device.liveIds()
+  const covered = before.filter(itemId => live.includes(itemId) && !failed.includes(itemId))
+  const outdated = itemsBelowKey(world, belowKeyVersion)
+  expect(
+    covered.filter(itemId => outdated.includes(itemId) || !world.server.items.has(itemId)),
+    `${device.name}: items not under key ${belowKeyVersion}, though it re-encrypted them`,
+  ).toEqual([])
+  const quarantined = await device.quarantined()
+  const owed = device.owedSnapshots()
+  for (const itemId of failed.filter(id => owed.includes(id))) world.owedReencryptions.set(itemId, belowKeyVersion)
+  expect(
+    failed.filter(itemId => !quarantined.includes(itemId) && !owed.includes(itemId)),
+    `${device.name}: items it failed to re-encrypt, but neither owes nor has quarantined`,
+  ).toEqual([])
+  return result
+}
+
+/** What a device does while another, or its own user, re-encrypts */
+interface Meanwhile {
+  /** Before the run's first poll, or between building its first snapshots and sending them */
+  readonly when: 'poll' | 'upload'
+  readonly device: number
+  readonly change: 'edit' | 'delete' | 'rotateKey'
+  readonly item: number
+  /**
+   * Whether the item's snapshot then can't be fetched until the run is over. If the run needs to merge it,
+   * the item can't be re-encrypted.
+   */
+  readonly isUnfetchable?: boolean
+}
+
+/**
+ * The device re-encrypts the server's snapshots, first changing the key if it `rotates` (as
+ * `reencryptAllItems` does) or else carrying on with an earlier run. Its active key may not be the
+ * account's newest.
+ *
+ * The run may stop part way through its first upload, when the server has stored only some of the
+ * snapshots and the device hasn't heard of any: the connection drops, or the tab dies. The app would
+ * resume it when next opened. Here a later command may, and `finishReencryptions` does at the end.
+ */
+export class Reencrypt extends DeviceCommand {
+  constructor(
+    device: number,
+    readonly rotates: boolean,
+    readonly stop: 'never' | 'disconnect' | 'crash' = 'never',
+    readonly meanwhile?: Meanwhile,
+  ) {
+    super(device)
+  }
+
+  check(model: Readonly<Model>): boolean {
+    return super.check(model) && model.items.length > 0
+      && (!this.meanwhile || this.meanwhile.device < model.deviceCount)
+  }
+
+  async run(model: Model, world: World): Promise<void> {
+    const device = world.devices[this.device]
+    const { server } = world
+    if (!device.isOnline) {
+      const result = await resumeReencryption(world, device, () => true)
+      if (result) throw new Error(`${device.name} finished re-encrypting while offline`)
+      return
+    }
+    // What makes a poll fail or puts snapshots off, and so may stop a run
+    const isImpeded = server.loseNextResponse || server.isOverLogQuota || server.isOverStorageQuota
+    if (this.rotates) {
+      try {
+        await asDevice(world, this.device, active => active.services.snapshotRewriter.prepare())
+      } catch (error) {
+        if (!isImpeded) throw error
+        // The app gives up before it changes the key
+        return
+      }
+      await new RotateKey(this.device).run(model, world)
+    }
+
+    let hasStopped = false
+    const removeHooks = this.hookRun(model, world, () => { hasStopped = true })
+    try {
+      const result = await resumeReencryption(world, device, () => isImpeded || hasStopped)
+      if (result && hasStopped) throw new Error(`${device.name} finished re-encrypting though its upload failed`)
+    } finally {
+      removeHooks()
+      server.isDown = false
+      server.unfetchable = null
+    }
+    if (hasStopped && this.stop === 'crash') {
+      await device.crash()
+      await device.start()
+    }
+  }
+
+  /** Has the run meet what this command makes happen during it. Returns a function that undoes that. */
+  private hookRun(model: Model, world: World, onStop: () => void): () => void {
+    const device = world.devices[this.device]
+    const { orchestrator } = device.services
+    const { apiClient } = device.context
+    const pollNow = orchestrator.pollNow.bind(orchestrator)
+    const pollSpy = vi.spyOn(orchestrator, 'pollNow').mockImplementationOnce(async () => {
+      if (this.meanwhile?.when === 'poll') await this.runMeanwhile(model, world, this.meanwhile)
+      return pollNow()
+    })
+    const putSnapshots = apiClient.putSnapshots.bind(apiClient)
+    const uploadSpy = vi.spyOn(apiClient, 'putSnapshots').mockImplementationOnce(async (input, options) => {
+      if (this.meanwhile?.when === 'upload') await this.runMeanwhile(model, world, this.meanwhile)
+      if (this.stop === 'never') return putSnapshots(input, options)
+      onStop()
+      await putSnapshots({ ...input, snapshots: input.snapshots.slice(0, Math.ceil(input.snapshots.length / 2)) }, options)
+      if (this.stop === 'crash') fence(device.name)
+      world.server.isDown = true
+      return putSnapshots(input, options)
+    })
+    return () => {
+      pollSpy.mockRestore()
+      uploadSpy.mockRestore()
+    }
+  }
+
+  private async runMeanwhile(model: Model, world: World, meanwhile: Meanwhile): Promise<void> {
+    const { device, change, item, isUnfetchable } = meanwhile
+    if (change === 'rotateKey') await new RotateKey(device).run(model, world)
+    await new (change === 'delete' ? Delete : Edit)(device, item).run(model, world)
+    // The device re-encrypting is in the middle of a poll of its own
+    if (device !== this.device) {
+      await new Poll(device).run(model, world)
+      await new UploadSnapshots(device).run(model, world)
+    }
+    if (isUnfetchable) world.server.unfetchable = pickItem(model, item)
+  }
+
+  toString(): string {
+    const rotates = this.rotates ? ', new key' : ''
+    const stop = this.stop === 'never' ? '' : `, then ${this.stop}`
+    return `reencrypt(${deviceName(this.device)}${rotates}${this.describeMeanwhile()}${stop})`
+  }
+
+  private describeMeanwhile(): string {
+    if (!this.meanwhile) return ''
+    const { when, device, change, item, isUnfetchable } = this.meanwhile
+    return `, ${change} by ${deviceName(device)} of item#${item}${isUnfetchable ? ' (unfetchable)' : ''} before its ${when}`
+  }
+}
+
 /**
  * Two devices upload snapshots, the second not yet seeing the first one's newest row. With `isOldBuild`,
  * the second sends no base versions, so its snapshots replace whatever the server has.
@@ -1170,6 +1353,22 @@ export function commandArbitrary(deviceCount: number): fc.Arbitrary<SyncCommand>
       arbitrary: fc.tuple(fc.constantFrom<'log' | 'storage'>('log', 'storage'), fc.boolean())
         .map(([quota, isOver]) => new SetQuota(quota, isOver)),
     },
+    {
+      weight: 3,
+      arbitrary: fc.tuple(
+        device,
+        // Without a new key there's often nothing left to re-encrypt
+        fc.constantFrom(true, true, true, false),
+        fc.constantFrom<'never' | 'disconnect' | 'crash'>('never', 'never', 'disconnect', 'crash'),
+        fc.option(fc.record<Meanwhile>({
+          when: fc.constantFrom('poll', 'upload'),
+          device,
+          change: fc.constantFrom('edit', 'edit', 'delete', 'rotateKey'),
+          item,
+          isUnfetchable: fc.boolean(),
+        }), { nil: undefined }),
+      ).map(([d, rotates, stop, meanwhile]) => new Reencrypt(d, rotates, stop, meanwhile)),
+    },
   )
 }
 
@@ -1188,6 +1387,8 @@ export async function createWorld(deviceCount: number): Promise<{ model: Model; 
     damagedItems: new Set(),
     toldVersions: new Map(),
     overwrittenVersions: new Map(),
+    unfinishedReencryptions: new Set(),
+    owedReencryptions: new Map(),
     devices: [],
     clockOffset: 0,
     deviceClockLead: 0,
@@ -1468,6 +1669,27 @@ export async function assertConverged(world: World, model: Model, observers: Dev
   expect(fromSnapshotsView.quarantined, 'observer from snapshots: quarantined').toEqual([])
 }
 
+/**
+ * Checks that syncing re-encrypted what a finished run couldn't yet. Then finishes the runs that were
+ * interrupted, as the app does when it's next opened, and checks that they leave nothing under an old key
+ * and lose nothing. Only once everything else has been checked, since the snapshots a run uploads could
+ * hide that another device never uploaded what it owed.
+ */
+export async function finishReencryptions(world: World): Promise<void> {
+  const stillOwed = Array.from(world.owedReencryptions).filter(([itemId, version]) => itemsBelowKey(world, version).includes(itemId))
+  expect(stillOwed, 'items a re-encryption left to later polls').toEqual([])
+
+  if (world.unfinishedReencryptions.size === 0) return
+  for (const device of world.devices.filter(({ name }) => world.unfinishedReencryptions.has(name))) {
+    // Every device is caught up and has every key by now, and nothing is quarantined
+    const result = await resumeReencryption(world, device)
+    expect(result?.failed, `${device.name}: items it failed to re-encrypt`).toEqual([])
+  }
+  expect(itemsBelowKey(world, world.keys.activeVersion), 'items under an old key').toEqual([])
+  await Promise.all(world.replacementChecks)
+  expect(world.lossyReplacements, 'snapshots replaced by re-encrypted ones that lack some of them').toEqual([])
+}
+
 /** Runs the commands on a fresh world, then quiesces and checks it */
 export async function runScenario(deviceCount: number, commands: Iterable<SyncCommand>): Promise<void> {
   let world: World | undefined
@@ -1484,6 +1706,7 @@ export async function runScenario(deviceCount: number, commands: Iterable<SyncCo
     if (!world || !model) throw new Error('No world was created')
     await quiesce(world, model)
     await assertConverged(world, model, observers)
+    await finishReencryptions(world)
   } finally {
     if (world) await destroyWorld(world, observers)
   }

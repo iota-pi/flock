@@ -34,6 +34,7 @@ import {
   ReplaceFromServer,
   ReplaceWithFailedFetch,
   ReceiveKeys,
+  Reencrypt,
   RotateKey,
   runScenario,
   SwitchTab,
@@ -221,6 +222,57 @@ describe('sync model', () => {
       new UploadSnapshots(1),
       new ReceiveKeys(1),
       new Poll(1),
+    ])).resolves.toBeUndefined()
+  })
+
+  it('re-encrypts every snapshot, whatever happens during the run', { timeout: 60_000 }, async () => {
+    await expect(runScenario(2, [
+      new Create(0),
+      new Create(1),
+      new Create(0),
+      new Poll(0),
+      new Poll(1),
+      new Poll(0),
+      new UploadSnapshots(0),
+      new Reencrypt(0, true),
+      // The other device doesn't have the new key yet
+      new Reencrypt(0, true, 'never', { when: 'upload', device: 1, change: 'edit', item: 0 }),
+      new Reencrypt(1, false),
+      new ReceiveKeys(1),
+      new Reencrypt(1, true, 'never', { when: 'poll', device: 0, change: 'delete', item: 1 }),
+      new Reencrypt(1, true, 'never', { when: 'upload', device: 1, change: 'edit', item: 0 }),
+      new Reencrypt(0, false, 'never', { when: 'upload', device: 1, change: 'rotateKey', item: 2 }),
+      new SetOnline(0, false),
+      new Reencrypt(0, false),
+    ])).resolves.toBeUndefined()
+  })
+
+  it.each(['disconnect', 'crash'] as const)(
+    'finishes a re-encryption after a %s part way through its upload',
+    { timeout: 60_000 },
+    async stop => {
+      await expect(runScenario(2, [
+        new Create(0),
+        new Create(0),
+        new Create(0),
+        new UploadSnapshots(0),
+        new Poll(1),
+        new Reencrypt(0, true, stop, { when: 'upload', device: 1, change: 'edit', item: 2 }),
+        new Reencrypt(0, false),
+        new Reencrypt(0, true, stop),
+      ])).resolves.toBeUndefined()
+    },
+  )
+
+  it('re-encrypts an item once its snapshot has merged, when it couldn\'t during the run', { timeout: 60_000 }, async () => {
+    await expect(runScenario(2, [
+      new Create(0),
+      new Create(0),
+      new Poll(0),
+      new UploadSnapshots(0),
+      new Poll(1),
+      // The server refuses the run's snapshot of the item, since it now has the other device's
+      new Reencrypt(0, true, 'never', { when: 'upload', device: 1, change: 'edit', item: 0, isUnfetchable: true }),
     ])).resolves.toBeUndefined()
   })
 
