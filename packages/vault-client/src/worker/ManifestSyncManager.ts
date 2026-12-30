@@ -4,7 +4,7 @@ import type { ItemId, ManifestEntry } from '@vault/shared'
 import type { SyncApiClient } from './SyncApiClient'
 import type { RecoveryManager } from './RecoveryManager'
 import type { SyncSessionState } from './SyncSessionState'
-import { checkAlive, isAbortError } from '../utils/abort'
+import { checkAlive } from '../utils/abort'
 import { SYNC_TIMEOUTS } from '../shared/syncConfig'
 import { calculateSyncDeltas, type QuarantinedItem, type SyncDeltas } from './calculateSyncDeltas'
 import type { ItemReconciler } from './ItemReconciler'
@@ -175,17 +175,11 @@ export class ManifestSyncManager {
     const baseVersions = this.deps.itemSyncState.listBaseVersions()
     checkAlive(signal, this.isAlive)
 
-    const quarantinedMap = new Map<ItemId, QuarantinedItem>()
-    try {
-      const recoveryEntries = await this.deps.recoveryManager.listRecoveryItems()
-      checkAlive(signal, this.isAlive)
-      for (const entry of recoveryEntries) {
-        quarantinedMap.set(entry.itemId, { serverVersion: entry.serverVersion })
-      }
-    } catch (err) {
-      if (signal.aborted || isAbortError(err)) throw err
-      log.warn('Failed to read manual recovery entries', err)
-    }
+    const recoveryEntries = await this.deps.recoveryManager.listRecoveryItems()
+    checkAlive(signal, this.isAlive)
+    const quarantinedMap = new Map<ItemId, QuarantinedItem>(
+      recoveryEntries.map(({ itemId, serverVersion }) => [itemId, { serverVersion }]),
+    )
 
     return { tombstoneItemIds, quarantinedMap, baseVersions }
   }

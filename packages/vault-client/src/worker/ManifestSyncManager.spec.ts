@@ -391,6 +391,36 @@ describe('ManifestSyncManager', () => {
       expect(await manifestSyncManager.runDue(signal())).toEqual({ success: true })
     })
 
+    it('throws when the quarantined items cannot be read, applying and uploading nothing (rule 4)', async () => {
+      vi.useFakeTimers({ toFake: ['Date'] })
+      mockListItemIds.mockResolvedValue(['item-deleted', 'item-local'])
+      mockGetLastManifestSyncTime.mockResolvedValue(Date.now() - 60 * MINUTE)
+      // One item to delete, one to fetch and one to upload
+      depsObj.itemSyncState.dirtyCount = 1
+      mockFetchManifest.mockResolvedValue({
+        manifest: [{ itemId: 'item-deleted', version: 2, isDeleted: true }, { itemId: 'item-new', version: 1 }],
+      })
+      mockReadManualRecoveryEntries.mockRejectedValueOnce(new Error('Read failed'))
+
+      await expect(manifestSyncManager.runDue(signal())).rejects.toThrow('Read failed')
+
+      expect(applyServerDeletesSpy).not.toHaveBeenCalled()
+      expect(mockFetchSnapshotsByIds).not.toHaveBeenCalled()
+      expect(depsObj.itemSyncState.recordMerged).not.toHaveBeenCalled()
+      expect(depsObj.snapshotSchedule.markItemDirty).not.toHaveBeenCalled()
+      expect(depsObj.snapshotSchedule.requestNow).not.toHaveBeenCalled()
+      expect(mockUpdateLastManifestSyncTime).not.toHaveBeenCalled()
+      expect(manifestSyncManager.getDueAt()).toBeLessThanOrEqual(Date.now())
+
+      // The same sync does all of that once the entries can be read
+      mockFetchSnapshotsByIds.mockResolvedValue({ items: [] })
+      await manifestSyncManager.runDue(signal())
+      expect(applyServerDeletesSpy).toHaveBeenCalledWith(['item-deleted'])
+      expect(mockFetchSnapshotsByIds).toHaveBeenCalled()
+      expect(depsObj.snapshotSchedule.markItemDirty).toHaveBeenCalledWith('item-local', 0)
+      expect(depsObj.snapshotSchedule.requestNow).toHaveBeenCalled()
+    })
+
     it('does nothing that relies on the server\'s snapshots until every fetch is done, nor if one throws', async () => {
       const order: string[] = []
       const note = (step: string) => async () => { order.push(step) }
