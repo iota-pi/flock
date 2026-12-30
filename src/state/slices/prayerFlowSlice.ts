@@ -14,7 +14,7 @@ export type FlowState =
   | { type: 'finished'; prayedCount: number }
 
 /** A longer schedule than the goal, from Keep Praying. It lasts for the day, or until the goal setting changes. */
-export type GoalExtension = {
+type GoalExtension = {
   count: number
   day: number
   prayerGoal: number | undefined
