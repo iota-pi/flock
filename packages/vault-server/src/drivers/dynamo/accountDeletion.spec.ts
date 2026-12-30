@@ -15,18 +15,14 @@ async function addItems(account: string, count: number) {
   }
 }
 
+// Each test makes its own account: one that times out runs on, and would use the next one's if they shared a variable
 describe('account deletion', () => {
-  let account: string
-
   beforeAll(() => {
     driver.connect()
   })
 
-  beforeEach(() => {
-    account = generateAccountId(10)
-  })
-
   it('deletes items a round at a time, reporting when none are left', async () => {
+    const account = generateAccountId(10)
     await addItems(account, 5)
     // Deleted items go entirely, rather than staying as tombstones
     const [deleted] = await driver.fetchManifest({ account })
@@ -40,6 +36,7 @@ describe('account deletion', () => {
   })
 
   it('deletes more items than one batch write takes', async () => {
+    const account = generateAccountId(10)
     await addItems(account, 30)
 
     await expect(driver.deleteItems({ account, limit: 100 })).resolves.toEqual({ deleted: 30, done: true })
@@ -47,6 +44,7 @@ describe('account deletion', () => {
   })
 
   it("leaves other accounts' items alone", async () => {
+    const account = generateAccountId(10)
     const other = generateAccountId(10)
     await addItems(account, 1)
     await addItems(other, 2)
@@ -57,6 +55,7 @@ describe('account deletion', () => {
   })
 
   it('deletes the log, head row included, so a new log would start again from 1', async () => {
+    const account = generateAccountId(10)
     const other = generateAccountId(10)
     await driver.appendLog({ account, messages: [message(), message(), message()] })
     await driver.appendLog({ account: other, messages: [message()] })
@@ -70,6 +69,7 @@ describe('account deletion', () => {
   })
 
   it('deletes the account record, and does nothing for one that is already gone', async () => {
+    const account = generateAccountId(10)
     await driver.createAccount({ account, authToken: 'auth', salt: 'salt' })
 
     await driver.deleteAccount({ account })
