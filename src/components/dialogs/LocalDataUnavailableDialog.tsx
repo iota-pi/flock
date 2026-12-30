@@ -8,6 +8,7 @@ import DialogContent from '@mui/material/DialogContent'
 import DialogTitle from '@mui/material/DialogTitle'
 import Typography from '@mui/material/Typography'
 
+import { LocalDataCleanupError } from '@vault/client'
 import { useAppStore } from '../../state/store'
 import { SyncBridge } from '../../app/vault/syncBridge'
 
@@ -19,11 +20,10 @@ function describeUnpushed(count: number): string {
 
 /**
  * Whether a discard failed because the old data couldn't be deleted, which leaves sync stopped. A
- * start that fails after the deletion is retried in the background instead. It's told by name because
- * `@vault/client` doesn't export the class.
+ * start that fails after the deletion is retried in the background instead.
  */
 function isCleanupFailure(error: unknown): boolean {
-  return error instanceof Error && error.name === 'LocalDataCleanupError'
+  return error instanceof LocalDataCleanupError
 }
 
 /**

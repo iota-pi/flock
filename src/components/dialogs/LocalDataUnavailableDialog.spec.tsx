@@ -1,4 +1,5 @@
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { LocalDataCleanupError } from '@vault/client'
 import LocalDataUnavailableDialog from './LocalDataUnavailableDialog'
 import { useAppStore } from '../../state/store'
 import { SyncBridge } from '../../app/vault/syncBridge'
@@ -69,9 +70,7 @@ describe('LocalDataUnavailableDialog', () => {
 
   describe('when an action fails', () => {
     function cleanupError() {
-      const error = new Error('Failed to clear local data: Automerge IndexedDB')
-      error.name = 'LocalDataCleanupError'
-      return error
+      return new LocalDataCleanupError(['Automerge IndexedDB'])
     }
 
     /** Confirms a discard, which stays in progress until the returned function settles it */
