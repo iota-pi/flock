@@ -44,6 +44,8 @@ export default defineConfig({
           setupFiles: ['./src/setupTests.ts'],
           include: ['src/**/*.{test,spec}.{ts,tsx}'],
           exclude: ['src/vault/**'],
+          // Its imports have no file extensions, which Node can't resolve
+          server: { deps: { inline: ['mui2-file-dropzone'] } },
         },
       },
       {

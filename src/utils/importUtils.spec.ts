@@ -1,0 +1,79 @@
+import { importPeople, parsePeopleCsv } from './importUtils'
+import { getBlankPerson, type Item } from '../state/items'
+
+function importCsv(text: string, existingPeople: Item[] = []) {
+  const result = importPeople(parsePeopleCsv(text), existingPeople)
+  const people = result.items.filter(item => item.type === 'person')
+  return { ...result, people, names: people.map(person => person.name) }
+}
+
+function getPerson(name: string): Item {
+  return { ...getBlankPerson(), name }
+}
+
+describe('importing people from CSV', () => {
+  it('adds each person, and a group of them all', () => {
+    const { items, people, addedCount } = importCsv([
+      'Name,Description,Notes,Shoe size',
+      'Alice,Neighbour,Likes tea,7',
+      'Bob,,,9',
+    ].join('\n'))
+
+    expect(addedCount).toBe(2)
+    expect(people).toMatchObject([
+      { name: 'Alice', description: 'Neighbour', notes: [{ text: 'Likes tea' }] },
+      { name: 'Bob', description: '', notes: [] },
+    ])
+    const groups = items.filter(item => item.type === 'group')
+    expect(groups).toHaveLength(1)
+    expect(groups[0].members).toEqual(people.map(person => person.id))
+  })
+
+  it.each([
+    'First Name,Last Name',
+    'first_name,last-name',
+    'FirstName,Surname',
+  ])('joins separate name columns (%s)', headers => {
+    expect(importCsv(`${headers}\nJane,Smith\nCher,\n,Jones\n,`).names)
+      .toEqual(['Jane Smith', 'Cher', 'Jones'])
+  })
+
+  it('handles a file with only first names', () => {
+    expect(importCsv('First name\nJane').names).toEqual(['Jane'])
+  })
+
+  it.each([
+    ['Smith, Jane', 'Jane Smith'],
+    ['Smith,Jane', 'Jane Smith'],
+    [' Smith , Mary Jane ', 'Mary Jane Smith'],
+    ['Smith,', 'Smith'],
+    ['Jane Smith', 'Jane Smith'],
+  ])('reads the name "%s" as "%s"', (name, expected) => {
+    expect(importCsv(`Name\n"${name}"`).names).toEqual([expected])
+  })
+
+  it('skips rows without a name', () => {
+    expect(importCsv('Name,Notes\n,Someone\n" , ",Someone\nBob,').names).toEqual(['Bob'])
+  })
+
+  it('adds no one when a file is imported again', () => {
+    const csv = 'Name\n"Smith, Jane"\nBob\nBob'
+    const first = importCsv(csv)
+    expect(first.names).toEqual(['Jane Smith', 'Bob', 'Bob'])
+
+    const second = importCsv(csv, first.people)
+    expect(second.items).toEqual([])
+    expect(second.addedCount).toBe(0)
+    expect(second.skippedNames).toEqual(['Jane Smith', 'Bob', 'Bob'])
+  })
+
+  it('adds only the people who are new', () => {
+    const { names, skippedNames } = importCsv('Name\nBob\nBob\nCarrie', [getPerson('Bob')])
+    expect(names).toEqual(['Bob', 'Carrie'])
+    expect(skippedNames).toEqual(['Bob'])
+  })
+
+  it('ignores case and spacing when matching names', () => {
+    expect(importCsv('Name\njane  smith', [getPerson('Jane Smith ')]).addedCount).toBe(0)
+  })
+})
