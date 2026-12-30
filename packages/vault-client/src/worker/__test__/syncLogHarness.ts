@@ -10,7 +10,7 @@ import { SyncWorkerContext, type SyncWorkerContextConfig } from '../SyncWorkerCo
 import type { ParkedEntry } from '../ItemReconciler'
 import type { ManualRecoveryEntry } from '../../shared/manualRecoveryStore'
 import { SYNC_LOG_STORES } from '../../shared/syncLogStorage'
-import type { VaultDoc } from '../../shared/types'
+import type { ReencryptResult, VaultDoc } from '../../shared/types'
 import { createSyncMetadataStore, SYNC_METADATA_KEYS } from '../../shared/syncMetadataStorage'
 import type { KeyValueStore } from '../../utils/KeyValueStore'
 import { importItemSyncRecords } from '../stores/itemSyncRecords'
@@ -222,6 +222,16 @@ export class Device {
     if (accountKeys === this.keys) return
     await deliverKeys(accountKeys, this.keys)
     this.context.onKeyringUpdated()
+  }
+
+  /** The key version this device encrypts under, which may not be the account's newest */
+  get activeKeyVersion(): string {
+    return this.keys.activeVersion
+  }
+
+  /** Rewrites the server's snapshots that are under a key older than this version, as the worker does */
+  async reencrypt(belowKeyVersion: string): Promise<ReencryptResult> {
+    return this.services.snapshotRewriter.request({ belowKeyVersion })
   }
 
   get isOnline(): boolean {
