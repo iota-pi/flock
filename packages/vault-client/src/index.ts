@@ -46,6 +46,7 @@ export { ApiHttpError, getTrackedFetch } from './keys/trackedFetch'
 export { configureVaultEndpoint, createVaultLinks, initVaultTrpcClient } from './keys/vaultTrpcClient'
 
 export { createSyncBridge, type SyncBridgeOptions, type SyncBridgeService } from './client/SyncBridge'
+export { LocalDataCleanupError } from './client/localDataCleanup'
 export type { SyncStateSink, SyncTelemetry } from './client/host'
 export { isAnyTabActive } from './shared/activeTab'
 export type {

@@ -1,4 +1,4 @@
-import { useCallback, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import Alert from '@mui/material/Alert'
 import Button from '@mui/material/Button'
 import CircularProgress from '@mui/material/CircularProgress'
@@ -8,6 +8,7 @@ import DialogContent from '@mui/material/DialogContent'
 import DialogTitle from '@mui/material/DialogTitle'
 import Typography from '@mui/material/Typography'
 
+import { LocalDataCleanupError } from '@vault/client'
 import { useAppStore } from '../../state/store'
 import { SyncBridge } from '../../app/vault/syncBridge'
 
@@ -18,16 +19,30 @@ function describeUnpushed(count: number): string {
 }
 
 /**
+ * Whether a discard failed because the old data couldn't be deleted, which leaves sync stopped. A
+ * start that fails after the deletion is retried in the background instead.
+ */
+function isCleanupFailure(error: unknown): boolean {
+  return error instanceof LocalDataCleanupError
+}
+
+/**
  * Shown when this device's encrypted local data can't be opened, for example after its key was lost.
  * The data is never discarded without the user confirming here.
  */
 export default function LocalDataUnavailableDialog() {
   const details = useAppStore(state => state.localDataUnavailable)
   const account = useAppStore(state => state.account)
+  const loggedIn = useAppStore(state => state.loggedIn)
   const setLocalDataUnavailable = useAppStore(state => state.setLocalDataUnavailable)
   const setMessage = useAppStore(state => state.setMessage)
   const [confirmingDiscard, setConfirmingDiscard] = useState(false)
   const [working, setWorking] = useState(false)
+
+  // The next login starts sync again, which reports the problem itself if it's still there
+  useEffect(() => {
+    if (!loggedIn) setLocalDataUnavailable(null)
+  }, [loggedIn, setLocalDataUnavailable])
 
   const run = useCallback(async (action: () => Promise<void>) => {
     if (!account) return
@@ -37,11 +52,16 @@ export default function LocalDataUnavailableDialog() {
       await action()
     } catch (error) {
       setMessage({ severity: 'error', message: (error as Error).message || 'Sync could not be started.' })
+      const current = useAppStore.getState()
+      const isSameSession = current.loggedIn && current.account === account
+      if (isCleanupFailure(error) && isSameSession && !current.localDataUnavailable) {
+        setLocalDataUnavailable(details)
+      }
     } finally {
       setWorking(false)
       setConfirmingDiscard(false)
     }
-  }, [account, setLocalDataUnavailable, setMessage])
+  }, [account, details, setLocalDataUnavailable, setMessage])
 
   const handleRetry = useCallback(
     () => run(() => SyncBridge.initialize(account)),
