@@ -1,4 +1,4 @@
-import type { RepoDoc } from './docStore/AutomergeDocStore'
+import type { StoredDoc } from './docStore/AutomergeDocStore'
 import { IndexStore } from './stores/IndexStore'
 import { SyncLogDatabase } from './stores/SyncLogDatabase'
 import type { PendingMark } from './stores/itemSyncRecords'
@@ -86,7 +86,7 @@ export interface SyncWorkerContextConfig extends SyncSessionConfig {
    */
   onDocumentReceived?: (itemId: ItemId) => void
   /** Called with an item's doc whenever it changes or is added, but not when it loads */
-  onDocChanged?: (itemId: ItemId, doc: RepoDoc) => void
+  onDocChanged?: (itemId: ItemId, doc: StoredDoc) => void
   /**
    * Called with every indexed document ID, including the settings document, which the
    * `indexUpdated` event sent to the app leaves out.

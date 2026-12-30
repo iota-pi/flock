@@ -6,7 +6,7 @@ import { MemoryDocStorage } from '../__test__/MemoryDocStorage'
 import { createTestDocStore } from '../__test__/testUtils'
 import { LocalDocs } from '../LocalDocs'
 import { toDocumentIdFromItemId } from '../utils/automerge'
-import type { AutomergeDocStore, RepoDoc } from './AutomergeDocStore'
+import type { AutomergeDocStore, StoredDoc } from './AutomergeDocStore'
 
 describe('AutomergeDocStore', () => {
   const itemId = 'item-1' as ItemId
@@ -23,16 +23,16 @@ describe('AutomergeDocStore', () => {
     docStore.shutdown()
   })
 
-  const base = () => Automerge.from<RepoDoc>({ title: 'base' })
-  const withEdit = (doc: Automerge.Doc<RepoDoc>, field: string) => (
+  const base = () => Automerge.from<StoredDoc>({ title: 'base' })
+  const withEdit = (doc: Automerge.Doc<StoredDoc>, field: string) => (
     Automerge.change(Automerge.clone(doc), draft => { draft[field] = true })
   )
   /** Changes with no dependencies: more than one means the item's ID has a second history */
-  const rootChanges = (doc: unknown) => Automerge.getAllChanges(doc as Automerge.Doc<RepoDoc>)
+  const rootChanges = (doc: unknown) => Automerge.getAllChanges(doc as Automerge.Doc<StoredDoc>)
     .filter(change => Automerge.decodeChange(change).deps.length === 0).length
 
   /** Stores the doc and then opens the storage afresh, so that the doc has yet to load */
-  async function store(doc: Automerge.Doc<RepoDoc>): Promise<void> {
+  async function store(doc: Automerge.Doc<StoredDoc>): Promise<void> {
     await docStore.hydrateAutomergeDocumentBinary(itemId, Automerge.save(doc))
     await restart()
   }
@@ -43,7 +43,7 @@ describe('AutomergeDocStore', () => {
   }
 
   /** Stores a change without the change it depends on, so there's data but no doc to load */
-  async function storeWaitingChange(doc: Automerge.Doc<RepoDoc>): Promise<void> {
+  async function storeWaitingChange(doc: Automerge.Doc<StoredDoc>): Promise<void> {
     const change = Automerge.saveSince(withEdit(doc, 'waiting'), Automerge.getHeads(doc))
     await storage.save([toDocumentIdFromItemId(itemId), 'incremental', 'waiting'], change)
   }
@@ -51,7 +51,7 @@ describe('AutomergeDocStore', () => {
   const failReads = () => vi.spyOn(storage, 'loadRange').mockRejectedValue(new Error('The disk failed'))
 
   describe('hydrateAutomergeDocumentBinary', () => {
-    const hydrate = (doc: Automerge.Doc<RepoDoc>, options?: { knownToExist?: boolean }) => (
+    const hydrate = (doc: Automerge.Doc<StoredDoc>, options?: { knownToExist?: boolean }) => (
       docStore.hydrateAutomergeDocumentBinary(itemId, Automerge.save(doc), options)
     )
 
@@ -384,7 +384,7 @@ describe('AutomergeDocStore', () => {
   })
 
   describe('log changes', () => {
-    async function seed(id: ItemId, doc: Automerge.Doc<RepoDoc>) {
+    async function seed(id: ItemId, doc: Automerge.Doc<StoredDoc>) {
       await docStore.hydrateAutomergeDocumentBinary(id, Automerge.save(doc))
       return (await docStore.findHandle(id))!
     }

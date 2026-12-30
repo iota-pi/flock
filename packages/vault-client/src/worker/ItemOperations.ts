@@ -2,7 +2,7 @@ import type { MutationFailure, VaultDoc } from '../shared/types'
 import type { SyncDomainHooks } from './domain'
 import type { ClientEventHub } from './SyncEventHub'
 import type { AutomergeDocStore, AutomergeIndexManager } from './docStore'
-import type { RepoDoc } from './docStore/AutomergeDocStore'
+import type { StoredDoc } from './docStore/AutomergeDocStore'
 import { generateItemId, settingsDocId, type ItemId } from '@vault/shared'
 import { canSyncNewDoc } from './utils/canSyncNewDoc'
 import { applyItemUpdatesToDraft, mutateDraftToMatchSnapshot } from './utils/crdtReconcile'
@@ -59,7 +59,7 @@ function withoutUndelete(itemOrChanges: Partial<VaultDoc>): Partial<VaultDoc> {
 }
 
 /** Gives a doc created by a recovery action the ID of the item it belongs to */
-function ensureDocId(doc: RepoDoc, itemId: ItemId): void {
+function ensureDocId(doc: StoredDoc, itemId: ItemId): void {
   if (typeof doc.id !== 'string' || doc.id.length === 0) {
     doc.id = itemId
   }

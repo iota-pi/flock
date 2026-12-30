@@ -1,7 +1,7 @@
 import deepEqual from 'fast-deep-equal'
 import type { VaultMetadata } from '../shared/types'
 import { settingsDocId, type ItemId } from '@vault/shared'
-import type { AutomergeDocStore, AutomergeIndexManager, RepoDoc } from './docStore'
+import type { AutomergeDocStore, AutomergeIndexManager, StoredDoc } from './docStore'
 import type { ClientEventHub } from './SyncEventHub'
 import type { DocCodec, LegacySettingsContext, LegacySettingsSource } from './domain'
 import { isPlainObject, reconcileAutomergeList } from './utils/crdtReconcile'
@@ -112,7 +112,7 @@ export class AccountSettings {
     this.emit()
   }
 
-  handleSettingsDoc(doc: RepoDoc | null | undefined): void {
+  handleSettingsDoc(doc: StoredDoc | null | undefined): void {
     this.settings = this.toSettings(doc)
     this.emit()
   }
@@ -222,7 +222,7 @@ export class AccountSettings {
     return this.toSettings(await this.deps.docStore.readItemSnapshot(this.docId))
   }
 
-  private toSettings(doc: RepoDoc | null | undefined): VaultMetadata {
+  private toSettings(doc: StoredDoc | null | undefined): VaultMetadata {
     return pickKeys(doc, this.syncedKeys)
   }
 

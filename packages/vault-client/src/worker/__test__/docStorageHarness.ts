@@ -1,7 +1,7 @@
 import { IDBFactory, IDBKeyRange } from 'fake-indexeddb'
 import * as Automerge from '@automerge/automerge/slim'
 import type { ItemId } from '@vault/shared'
-import type { RepoDoc } from '../docStore/AutomergeDocStore'
+import type { StoredDoc } from '../docStore/AutomergeDocStore'
 import { LocalDocs, type DocChunkStorage, type LocalDocHandle } from '../LocalDocs'
 import type { LocalCipher } from '../localEncryption/LocalCipher'
 import { createSealedRecordCodec } from '../localEncryption/sealedRecordCodec'
@@ -34,7 +34,7 @@ export function openEngineDocs(adapter: VaultIndexedDBStorageAdapter): DocStorag
   const docs = new LocalDocs(adapter, { onChange: () => {} })
   return {
     find: id => docs.find(id),
-    import: (binary, id) => docs.import(id, Automerge.load<RepoDoc>(binary)),
+    import: (binary, id) => docs.import(id, Automerge.load<StoredDoc>(binary)),
     peek: id => docs.get(id),
     flush: ids => docs.flush(ids),
     delete: id => docs.delete(id),
@@ -95,12 +95,12 @@ export class TestDisk {
   }
 
   /** The doc held by the chunks on disk, read without the code under test. Null when there are none. */
-  async readDoc(id: DocumentId): Promise<Automerge.Doc<RepoDoc> | null> {
+  async readDoc(id: DocumentId): Promise<Automerge.Doc<StoredDoc> | null> {
     const chunks = await this.chunks(id)
     if (chunks.length === 0) return null
     return chunks.reduce(
       (doc, { data }) => Automerge.loadIncremental(doc, data!),
-      Automerge.init<RepoDoc>(),
+      Automerge.init<StoredDoc>(),
     )
   }
 }
@@ -149,8 +149,8 @@ export function randomText(length: number, seed: number): string {
 }
 
 /** A new doc large enough that its first edits are saved as incremental chunks */
-export function largeDoc(): Automerge.Doc<RepoDoc> {
-  return Automerge.from<RepoDoc>({ body: randomText(4000, 1) })
+export function largeDoc(): Automerge.Doc<StoredDoc> {
+  return Automerge.from<StoredDoc>({ body: randomText(4000, 1) })
 }
 
 export const largeDocBinary = () => Automerge.save(largeDoc())
