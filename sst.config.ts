@@ -15,9 +15,8 @@ export default $config({
         ...(isDev
           ? {}
           : {
-              cloudflare: { package: "@pulumi/cloudflare", version: "6.18.0" },
+              cloudflare: { package: "@pulumi/cloudflare", version: "6.22.1" },
             }),
-        cloudflare: { package: "@pulumi/cloudflare", version: "6.22.1" },
       },
     };
   },
