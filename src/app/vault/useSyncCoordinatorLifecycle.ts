@@ -34,7 +34,7 @@ export default function useSyncCoordinatorLifecycle(
         })
 
       return () => {
-        if (SyncBridge.isClearingLocalData?.()) {
+        if (SyncBridge.isClearingLocalData()) {
           return
         }
         fireAndForget(

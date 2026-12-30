@@ -69,7 +69,7 @@ export class ItemRecoveryService {
         await docs.delete(documentId)
         this.deps.onLocalCopyDiscarded(documentId)
       }
-      // Fetched on its own too, as manifest sync may skip a quarantined item. The hydrator merges into
+      // Fetched on its own too, as manifest sync may skip a quarantined item. The fetcher merges into
       // whatever has arrived by then rather than replace it (rule 2).
       reconciler.reconcile(itemId, { fetch: true })
       // Its manifest shows whether the server has a snapshot to wait for at all

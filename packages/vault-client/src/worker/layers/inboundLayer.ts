@@ -3,7 +3,7 @@ import { isServerCopyQuarantine } from '../../shared/manualRecoveryStore'
 import type { ForegroundTracker } from '../ForegroundTracker'
 import { IncomingChanges } from '../IncomingChanges'
 import { ItemReconciler } from '../ItemReconciler'
-import { ManifestHydrator } from '../ManifestHydrator'
+import { SnapshotFetcher } from '../SnapshotFetcher'
 import { INBOUND_MESSAGE_RESOLVABLE_KINDS } from '../RecoveryManager'
 import { LogCursorStore } from '../stores/LogCursorStore'
 import { SyncLogPuller } from '../SyncLogPuller'
@@ -25,7 +25,6 @@ export interface InboundLayerDeps extends Pick<
 
 /** What brings the server's snapshots and log rows into the local docs */
 export interface InboundLayer {
-  manifestHydrator: ManifestHydrator
   itemReconciler: ItemReconciler
   puller: SyncLogPuller
 }
@@ -39,7 +38,7 @@ export function buildInboundLayer(context: LayerContext, deps: InboundLayerDeps)
     accountSettings, foregroundTracker,
   } = deps
 
-  const manifestHydrator = new ManifestHydrator({
+  const snapshotFetcher = new SnapshotFetcher({
     accountId,
     session,
     apiClient,
@@ -59,7 +58,7 @@ export function buildInboundLayer(context: LayerContext, deps: InboundLayerDeps)
       if (serverVersion !== undefined) itemSyncState.allowReplacing(itemId, serverVersion)
     },
     // Quarantined with the version that failed, so manifest sync skips it until the server has a newer one
-    // The hydrator logs the error, which can quote decrypted content, so it isn't stored
+    // The fetcher logs the error, which can quote decrypted content, so it isn't stored
     onRepeatedHydrationError: (itemId, _error, serverVersion) => (
       recoveryManager.quarantine(itemId, 'unknown', { code: 'hydrationFailed' }, { serverVersion })
     ),
@@ -85,7 +84,7 @@ export function buildInboundLayer(context: LayerContext, deps: InboundLayerDeps)
     incoming,
     itemSyncState,
     recoveryManager,
-    fetchSnapshots: (itemIds, signal) => manifestHydrator.fetchSnapshots(itemIds, signal),
+    fetchSnapshots: (itemIds, signal) => snapshotFetcher.fetchSnapshots(itemIds, signal),
     onWorkDue: () => signals.raise.workDue(),
     onKeyVersionMissing,
     onHealingChange: deps.onHealingChange,
@@ -107,5 +106,5 @@ export function buildInboundLayer(context: LayerContext, deps: InboundLayerDeps)
     },
   })
 
-  return { manifestHydrator, itemReconciler, puller }
+  return { itemReconciler, puller }
 }

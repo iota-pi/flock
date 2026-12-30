@@ -1,6 +1,6 @@
 import { MAX_FETCH_RESPONSE_CHARS } from '@vault/shared'
 import { ItemReconciler } from './ItemReconciler'
-import { ManifestHydrator } from './ManifestHydrator'
+import { SnapshotFetcher } from './SnapshotFetcher'
 import { ManifestSyncManager, type ManifestSyncRequest } from './ManifestSyncManager'
 import { SyncSessionState } from './SyncSessionState'
 import { SnapshotSchedule } from './SnapshotSchedule'
@@ -73,7 +73,7 @@ beforeEach(() => {
   })
 })
 
-/** A manager whose snapshots a real reconciler and hydrator fetch, taking their deps from the same object */
+/** A manager whose snapshots a real reconciler and fetcher fetch, taking their deps from the same object */
 function createManager(given: any): ManifestSyncManager {
   const deps = {
     onDecryptionFailure: vi.fn(),
@@ -86,10 +86,10 @@ function createManager(given: any): ManifestSyncManager {
     onSyncedWithoutFailures: vi.fn(),
     ...given,
   }
-  const hydrator = new ManifestHydrator(deps)
+  const fetcher = new SnapshotFetcher(deps)
   const reconciler = new ItemReconciler({
     ...deps,
-    fetchSnapshots: (itemIds, signal) => hydrator.fetchSnapshots(itemIds, signal),
+    fetchSnapshots: (itemIds, signal) => fetcher.fetchSnapshots(itemIds, signal),
   })
   return new ManifestSyncManager({ reconciler, ...deps })
 }
@@ -1693,7 +1693,6 @@ describe('ManifestSyncManager', () => {
           serverDeletedIds: ['item-tomb-1' as ItemId],
           deletedVersionUpdates: [['item-tomb-1' as ItemId, 3]],
           deletedQuarantinedIds: [],
-          knownSet: new Set(),
           tombstoneSet: new Set(),
         })
 
@@ -1716,7 +1715,6 @@ describe('ManifestSyncManager', () => {
             serverDeletedIds: ['item-fail-1' as ItemId],
             deletedVersionUpdates: [['item-fail-1' as ItemId, 3]],
             deletedQuarantinedIds: [],
-            knownSet: new Set(),
             tombstoneSet: new Set(),
           }),
         ).rejects.toThrow('Storage failure')

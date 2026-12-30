@@ -8,12 +8,12 @@ import { createLogger } from '../utils/logger'
 const log = createLogger('SyncEventProcessor')
 
 export interface SyncEventProcessorCallbacks {
-  onKeyVersionMissing?: (kver?: string) => void
-  onLocalDataUnavailable?: (details: { kver?: string, unpushedChanges: number }) => void
-  onActivity?: () => void
-  onTokenRefreshNeeded?: () => void
+  onKeyVersionMissing: (kver?: string) => void
+  onLocalDataUnavailable: (details: { kver?: string, unpushedChanges: number }) => void
+  onActivity: () => void
+  onTokenRefreshNeeded: () => void
   /** Another tab took over the account, and this worker's session has stopped */
-  onDisplaced?: () => void
+  onDisplaced: () => void
 }
 
 export class SyncEventProcessor<TDoc extends VaultDoc = VaultDoc, TMeta extends VaultMetadata = VaultMetadata> {
@@ -34,7 +34,7 @@ export class SyncEventProcessor<TDoc extends VaultDoc = VaultDoc, TMeta extends 
 
   constructor(
     private readonly sink: SyncStateSink<TDoc, TMeta>,
-    private readonly callbacks: SyncEventProcessorCallbacks = {},
+    private readonly callbacks: SyncEventProcessorCallbacks,
     private readonly telemetry: SyncTelemetry = noopTelemetry,
   ) {}
 
@@ -86,7 +86,7 @@ export class SyncEventProcessor<TDoc extends VaultDoc = VaultDoc, TMeta extends 
   }
 
   handleSyncEvent = (event: ClientEvent): void => {
-    this.callbacks.onActivity?.()
+    this.callbacks.onActivity()
     switch (event.type) {
       case 'statusChange':
         this.sink.setSyncStatus(event.status)
@@ -163,10 +163,10 @@ export class SyncEventProcessor<TDoc extends VaultDoc = VaultDoc, TMeta extends 
         break
       }
       case 'keyVersionMissing':
-        this.callbacks.onKeyVersionMissing?.(event.kver)
+        this.callbacks.onKeyVersionMissing(event.kver)
         break
       case 'tokenRefreshNeeded':
-        this.callbacks.onTokenRefreshNeeded?.()
+        this.callbacks.onTokenRefreshNeeded()
         break
       case 'reencryptProgress':
         for (const listener of Array.from(this.reencryptProgressListeners)) {
@@ -191,11 +191,11 @@ export class SyncEventProcessor<TDoc extends VaultDoc = VaultDoc, TMeta extends 
           message: `Local data unavailable${event.kver ? ` (key version ${event.kver} missing)` : ''}`,
           level: 'warning',
         })
-        this.callbacks.onLocalDataUnavailable?.({ kver: event.kver, unpushedChanges: event.unpushedChanges })
+        this.callbacks.onLocalDataUnavailable({ kver: event.kver, unpushedChanges: event.unpushedChanges })
         break
       case 'displaced':
         this.telemetry.addBreadcrumb({ category: 'sync', message: 'Another tab took over the account', level: 'info' })
-        this.callbacks.onDisplaced?.()
+        this.callbacks.onDisplaced()
         break
       case 'retiringLegacyStores':
         this.sink.beforeRetiringLegacyStores?.(event.accountId)

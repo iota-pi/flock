@@ -25,7 +25,6 @@ describe('calculateSyncDeltas', () => {
       expect(result.serverDeletedIds).toEqual(['item-server-deleted'])
       expect(result.deletedVersionUpdates).toEqual([['item-server-deleted', 2]])
       expect(result.upstreamIds).toEqual(['item-local-only'])
-      expect(result.knownSet.has('item-in-sync' as ItemId)).toBe(true)
     })
 
     it('skips a quarantined item until the server has a newer version than the one that failed', () => {

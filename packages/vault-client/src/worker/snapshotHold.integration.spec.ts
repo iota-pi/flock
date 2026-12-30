@@ -4,7 +4,7 @@ import type { Keyring } from '../keys/Keyring'
 import { GAP_HEAL_DELAYS, SYNC_TIMEOUTS } from '../shared/syncConfig'
 import { FakeVaultServer } from './__test__/FakeVaultServer'
 import { createAccountKeys, Device, installLocalStorage, rotateKey } from './__test__/syncLogHarness'
-import { REPEATED_ERROR_LIMIT } from './ManifestHydrator'
+import { REPEATED_ERROR_LIMIT } from './SnapshotFetcher'
 import { toDocumentIdFromItemId } from './utils/automerge'
 
 function randomBytes(length: number): Uint8Array {

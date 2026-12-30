@@ -23,7 +23,7 @@ import type { SyncLogPullerDeps } from './SyncLogPuller'
 import type { SyncOrchestratorDeps } from './SyncOrchestrator'
 import type { SyncPollerDeps } from './SyncPoller'
 import type { ItemRecoveryServiceDeps } from './ItemRecoveryService'
-import type { ManifestHydratorDeps } from './ManifestHydrator'
+import { SnapshotFetcher, type SnapshotFetcherDeps } from './SnapshotFetcher'
 import type { Level4MigrationDeps } from './Level4Migration'
 import type { ManifestSyncManagerDeps } from './ManifestSyncManager'
 import type { AccountSettingsDeps } from './AccountSettings'
@@ -70,6 +70,15 @@ const mockOpenLocalStorage = vi.fn(async (_: unknown): Promise<any> => ({
 // event handling can be verified end to end
 
 const mockReadDeviceDataVersion = vi.fn(async () => 0)
+
+/** The deps of the snapshot fetcher that the context's reconciler fetches with */
+function readSnapshotFetcherDeps(ctx: SyncWorkerContext): SnapshotFetcherDeps {
+  const fetchSnapshots = vi.spyOn(SnapshotFetcher.prototype, 'fetchSnapshots')
+  depsOf<ItemReconcilerDeps>(ctx.services.itemReconciler).fetchSnapshots([])
+  const [fetcher] = fetchSnapshots.mock.contexts
+  fetchSnapshots.mockRestore()
+  return depsOf<SnapshotFetcherDeps>(fetcher)
+}
 
 /** The cap the context gave its data version tracker */
 function readMaxDeviceVersion(ctx: SyncWorkerContext): () => Promise<number> {
@@ -1197,7 +1206,7 @@ describe('SyncWorkerContext', () => {
     it('passes none of them without legacy hooks', async () => {
       const ctx = await createContext('test-account-no-legacy')
 
-      expect(depsOf<ManifestHydratorDeps>(ctx.services.manifestHydrator).decodeLegacyItem).toBeUndefined()
+      expect(readSnapshotFetcherDeps(ctx).decodeLegacyItem).toBeUndefined()
       expect(depsOf<AccountSettingsDeps>(ctx.services.accountSettings).legacySettings).toBeUndefined()
       expect(depsOf<ManifestSyncManagerDeps>(ctx.services.manifestSyncManager).legacy).toEqual({})
       expect(ctx.services.level4Migration).toBeUndefined()
@@ -1215,7 +1224,7 @@ describe('SyncWorkerContext', () => {
       const manifestSync = depsOf<ManifestSyncManagerDeps>(ctx.services.manifestSyncManager).legacy
       const migrate = vi.spyOn(ctx.services.accountSettings, 'migrateLegacySettings').mockResolvedValue(undefined)
 
-      expect(depsOf<ManifestHydratorDeps>(ctx.services.manifestHydrator).decodeLegacyItem).toBe(decodeLegacyItem)
+      expect(readSnapshotFetcherDeps(ctx).decodeLegacyItem).toBe(decodeLegacyItem)
       expect(depsOf<AccountSettingsDeps>(ctx.services.accountSettings).legacySettings).toBe(legacySettings)
       expect(manifestSync?.level4).toBe(ctx.services.level4Migration)
       expect(depsOf<Level4MigrationDeps>(ctx.services.level4Migration).hooks).toMatchObject({

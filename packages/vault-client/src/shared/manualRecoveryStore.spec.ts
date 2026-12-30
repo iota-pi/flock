@@ -351,7 +351,7 @@ describe('manualRecoveryStore', () => {
     expect(await readManualRecoveryCount(store)).toBe(0)
   })
 
-  it('sorts entries by createdAt descending, then by id lexicographically', async () => {
+  it('sorts entries by createdAt descending, then by item ID lexicographically', async () => {
     const now = Date.now()
     const dateSpy = vi.spyOn(Date, 'now')
 

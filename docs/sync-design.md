@@ -11,7 +11,7 @@ User edit → Automerge doc change → pending mark → two outbound paths:
 
 Server → two inbound paths:
   1. Incremental: SyncLogPuller → loadIncremental into the doc
-  2. Snapshot:    ItemReconciler → fetch snapshots → hydrate docs (ManifestHydrator), for the items
+  2. Snapshot:    ItemReconciler → fetch snapshots → hydrate docs (SnapshotFetcher), for the items
                   ManifestSyncManager finds missing (calculateSyncDeltas) and those needed on their own
 ```
 
@@ -99,7 +99,7 @@ An entry that can't be applied yet (a failed decryption, a missing key, missing 
 
 **It's also the only thing that fetches snapshots.** A manifest sync hands it the items the device lacks (`fetchMissing`), and anything else that needs one item's snapshot calls `reconcile(itemId, { fetch })`.
 
-- **Each response is merged and stored before the next is requested** (`ManifestHydrator.fetchSnapshots`), so a request that fails loses none of the earlier ones. A new device has to fetch the whole account, and on a poor connection it may never get through every request in one go. Quarantines are recorded with their batch too.
+- **Each response is merged and stored before the next is requested** (`SnapshotFetcher.fetchSnapshots`), so a request that fails loses none of the earlier ones. A new device has to fetch the whole account, and on a poor connection it may never get through every request in one go. Quarantines are recorded with their batch too.
 - **A manifest sync's fetches are complete when `fetchMissing` resolves.** It says whether every item merged. If a request failed as a whole it throws, and so does the sync. Nothing else keeps track: what's still missing is worked out from the base versions at the next sync.
 - **It tracks only items whose fetch failed,** so a large download uses no memory for its items here and never shows as healing.
 - **A sync fetches everything it finds missing, whatever an item's backoff,** and counts towards that backoff. It doesn't stand in for a fetch that was asked for, though, which still runs in the heal phase. Catch-up syncs before it reads the log. So only a merge after an item's rows have been read shows that the server's snapshot lacks some of them, and that this device should upload one.
@@ -383,7 +383,7 @@ Items that can't be synced are quarantined in `manualRecoveryStore` and shown to
 - **The store is unsealed,** so `detail` (`ManualRecoveryDetail`) holds a fixed code plus at most a size or a stage. `quarantine` takes no error, because an error message can quote decrypted content; callers log it instead.
 - **What clears an entry.** A server-confirmed snapshot upload, a delete from the server or the log, or an explicit user action clears any kind. `pullDecryption` also clears when an entry from another device applies, `missingChanges` when the item heals, and `snapshotDecryption` or `hydrationFailed` when the server copy merges.
 - **Each report or removal reads and writes the entry in one transaction,** so two tabs reporting the same item keep the stronger kind.
-- **The inbound phases await the quarantines they record and clear,** so one that can't be written fails the poll and is tried again. Nothing that would stop the retry moves first: `ManifestHydrator` clears quarantines before recording base versions.
+- **The inbound phases await the quarantines they record and clear,** so one that can't be written fails the poll and is tried again. Nothing that would stop the retry moves first: `SnapshotFetcher` clears quarantines before recording base versions.
 - **`SnapshotPusher` and `ChangeOutbox` share `OversizedItems`,** so an item either finds too large is recorded and warned about once, until the user retries or recreates it.
 - **`SnapshotPusher` takes an item out of the queue only once its quarantine is stored.** If it can't be, the item stays dirty for the next poll, but the poll doesn't fail, so other items still upload. It clears the item by the tick it was built at, so an edit, retry or deletion made during the write stays queued.
 - **Reading the store returns every entry.** The engine takes an item that isn't listed as healthy, so a page of entries would have it sync quarantined items again.
@@ -454,7 +454,7 @@ Inside the worker, components call each other through plain callbacks that `Sync
 ## Server limits
 
 - **Push.** `appendLog` writes a push in one transaction. `MAX_LOG_PUSH_ROWS` (99, plus the head row) fills the 100 actions of a `TransactWriteItems`, and `MAX_LOG_PUSH_BYTES` (3.5 MB as JSON) stays under its 4 MB. A bigger push gets `PAYLOAD_TOO_LARGE`, and the client halves it. A row over `MAX_LOG_CIPHER_LENGTH` gets `BAD_REQUEST`, which `ChangeOutbox` treats as a refused row.
-- **Fetch.** `fetchSnapshotsByIds` takes `maxResponseChars`, because 50 items of up to 350 KB can pass Lambda's 6 MB response limit. The server always returns at least one item and lists the rest in `deferred`, which `ManifestHydrator` asks for next.
+- **Fetch.** `fetchSnapshotsByIds` takes `maxResponseChars`, because 50 items of up to 350 KB can pass Lambda's 6 MB response limit. The server always returns at least one item and lists the rest in `deferred`, which `SnapshotFetcher` asks for next.
 - **Per-account quotas** (`AccountQuotas` in `packages/vault-server/src/quotas.ts`) bound what one account can cost. A request past one gets `TOO_MANY_REQUESTS` with `QUOTA_EXCEEDED_MESSAGE` (see "Poll result contract"). Neither rejects single items, which would quarantine items that are fine.
   - **Log bytes per UTC day.** The head row keeps `usageDay` and `usageBytes`, updated in each append's transaction, so the count is exact.
   - **Stored item bytes.** The account record keeps `storageBytes`, added to after each batch rather than in a transaction with it. So a failure can leave it low (`recountStorageUsage` recounts), and an account can pass its quota by about one batch. Payload-less tombstones are always accepted.
