@@ -1,4 +1,4 @@
-import { defineConfig, loadEnv, type UserConfig } from 'vite'
+import { defineConfig, type Plugin } from 'vite'
 import react from '@vitejs/plugin-react'
 import { VitePWA } from 'vite-plugin-pwa'
 import wasm from 'vite-plugin-wasm'
@@ -6,9 +6,32 @@ import wasm from 'vite-plugin-wasm'
 import { visualizer } from 'rollup-plugin-visualizer'
 import { appVersionPlugin } from './src/site/appVersionPlugin'
 
-const config: UserConfig = {
+/**
+ * A built app gets its API from src/deployments.ts by hostname. On any other hostname it would use
+ * VITE_VAULT_ENDPOINT, so a build that has one could talk to an unintended API (local values live in
+ * .env.development, which only the dev server loads).
+ *
+ * This is a plugin so that it only runs in real builds. Knip loads this config as a development build,
+ * which reads .env.development.
+ */
+function refuseFallbackEndpointPlugin(): Plugin {
+  return {
+    name: 'flock:refuse-fallback-endpoint',
+    apply: 'build',
+    configResolved({ env }) {
+      if (env.VITE_VAULT_ENDPOINT) {
+        throw new Error(
+          `VITE_VAULT_ENDPOINT is set (${env.VITE_VAULT_ENDPOINT}) for a build. Builds must only use the APIs in src/deployments.ts.`,
+        )
+      }
+    },
+  }
+}
+
+export default defineConfig({
   base: '/',
   plugins: [
+    refuseFallbackEndpointPlugin(),
     wasm(),
     react(),
     appVersionPlugin(),
@@ -143,17 +166,4 @@ const config: UserConfig = {
       wasm(),
     ],
   },
-}
-
-export default defineConfig(({ command, mode }) => {
-  // A built app gets its API from src/deployments.ts by hostname. On any other hostname it would use
-  // VITE_VAULT_ENDPOINT, so a build that has one could talk to an unintended API (local values live in
-  // .env.development, which only the dev server loads).
-  const fallbackEndpoint = loadEnv(mode, process.cwd(), 'VITE_').VITE_VAULT_ENDPOINT
-  if (command === 'build' && fallbackEndpoint) {
-    throw new Error(
-      `VITE_VAULT_ENDPOINT is set (${fallbackEndpoint}) for a build. Builds must only use the APIs in src/deployments.ts.`,
-    )
-  }
-  return config
 })

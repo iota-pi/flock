@@ -48,14 +48,14 @@ export const personItemSchema = baseItemSchema.extend({
   type: z.literal('person'),
 })
 
-export const groupItemSchema = baseItemSchema.extend({
+const groupItemSchema = baseItemSchema.extend({
   memberPrayerFrequency: frequencySchema,
   memberPrayerTarget: z.enum(['one', 'all']),
   members: z.array(ItemIdSchema),
   type: z.literal('group'),
 })
 
-export const topicItemSchema = baseItemSchema.extend({
+const topicItemSchema = baseItemSchema.extend({
   memberPrayerFrequency: z.undefined().optional(),
   members: z.undefined().optional(),
   type: z.literal('topic'),

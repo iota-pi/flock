@@ -12,7 +12,7 @@ export const NETWORK_ERROR_MATCHERS: Array<string | RegExp> = [
   /TRPCClientError: fetch failed/i,
 ]
 
-export const BACKGROUND_SYNC_OR_TIMEOUT_MATCHERS: RegExp[] = [
+const BACKGROUND_SYNC_OR_TIMEOUT_MATCHERS: RegExp[] = [
   /timeout/i,
   /timed out/i,
   /background sync/i,
@@ -63,7 +63,7 @@ export function filterIgnoredEvents<T extends SentryEventLike>(event: T): T | nu
   return event
 }
 
-export type AppName = 'main' | 'migrate'
+type AppName = 'main' | 'migrate'
 
 export interface AppSentryOptions {
   app: AppName
