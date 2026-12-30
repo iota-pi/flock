@@ -146,7 +146,7 @@ describe('changes that reach a snapshot before the log', () => {
     await a.sync()
     await a.services.docStore.changeDocument(itemId, draft => { Object.assign(draft, { late: 'edit' }) })
     await a.flushDocs([itemId])
-    a.services.snapshotSchedule.markItemDirty(itemId, 0)
+    a.services.snapshotSchedule.markItemDirty(itemId)
     await a.sync()
     expect(await readFromSnapshot(itemId)).toMatchObject({ late: 'edit' })
     expect(await readFromLog(itemId)).toMatchObject({ late: 'edit' })

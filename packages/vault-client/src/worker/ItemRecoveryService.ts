@@ -140,9 +140,9 @@ export class ItemRecoveryService {
   /**
    * Releases a quarantined item, pushes its snapshot again and fetches the server's. The fetch is a
    * merge, so it's harmless where the server's copy was never the problem; where it was (a snapshot
-   * that didn't decrypt or hydrate), a fetch that fails again quarantines the item again. The push is
-   * due now and the reconciler asks for the poll that runs both. A held item stays held: a retry never lets
-   * its upload replace one that won't merge.
+   * that didn't decrypt or hydrate), a fetch that fails again quarantines the item again. The
+   * upload is requested and the reconciler asks for the poll that runs both. A held item stays held: a
+   * retry never lets its upload replace one that won't merge.
    */
   async retryRecoveryItem(itemId: ItemId): Promise<void> {
     const { recoveryManager, snapshotSchedule, oversizedItems, outbox, reconciler } = this.deps
@@ -150,7 +150,7 @@ export class ItemRecoveryService {
     // A new mark, so that a push the server refused is sent again
     await outbox.mark(itemId)
     oversizedItems.clear(itemId)
-    snapshotSchedule.markItemDirty(itemId, 0)
+    snapshotSchedule.markItemDirty(itemId)
     reconciler.reconcile(itemId, { fetch: true })
   }
 
@@ -165,9 +165,9 @@ export class ItemRecoveryService {
       throw new Error('This item can only be recreated while sync is working. Try again once sync has finished.')
     }
     const newItemId = await itemOperations.recreateOversizedItem(itemId)
-    // The deleted old item is too large to upload, so it is pushed as a metadata-only tombstone, due now
+    // The deleted old item is too large to upload, so the next poll uploads a metadata-only tombstone
     oversizedItems.clear(itemId)
-    snapshotSchedule.markItemDirty(itemId, 0)
+    snapshotSchedule.markItemDirty(itemId)
     return newItemId
   }
 }

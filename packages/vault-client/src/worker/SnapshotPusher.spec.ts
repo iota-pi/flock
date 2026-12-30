@@ -57,9 +57,8 @@ describe('SnapshotPusher', () => {
 
     mockTracker = {
       dirtyCount: 1,
-      isDue: vi.fn().mockReturnValue(true),
-      clearDue: vi.fn(),
-      retryNextPoll: vi.fn(),
+      takeRequest: vi.fn().mockReturnValue(true),
+      requestNow: vi.fn(),
       listDirty: vi.fn().mockReturnValue(['item-1' as ItemId]),
       getDirtyTick: vi.fn().mockReturnValue(1),
       clearDirty: vi.fn().mockReturnValue(true),
@@ -140,21 +139,29 @@ describe('SnapshotPusher', () => {
   })
 
 
-  it('does nothing until snapshots are due', async () => {
-    mockTracker.isDue.mockReturnValue(false)
+  it('does nothing until an upload is requested', async () => {
+    mockTracker.takeRequest.mockReturnValue(false)
 
     await push()
 
-    expect(mockTracker.clearDue).not.toHaveBeenCalled()
     expect(mockBuilder.build).not.toHaveBeenCalled()
     expect(mockApiClient.putSnapshots).not.toHaveBeenCalled()
   })
 
-  it('clears the due time as it takes the dirty items', async () => {
+  it('leaves the request alone while the session can\'t upload', async () => {
+    mockSession.setOnline(false)
+
     await push()
 
-    expect(mockTracker.clearDue).toHaveBeenCalledTimes(1)
-    expect(mockTracker.retryNextPoll).not.toHaveBeenCalled()
+    expect(mockTracker.takeRequest).not.toHaveBeenCalled()
+    expect(mockBuilder.build).not.toHaveBeenCalled()
+  })
+
+  it('takes the request as it takes the dirty items, and makes no other if they all upload', async () => {
+    await push()
+
+    expect(mockTracker.takeRequest).toHaveBeenCalledTimes(1)
+    expect(mockTracker.requestNow).not.toHaveBeenCalled()
   })
 
   it('builds a covered item without pushing it to the log', async () => {
@@ -199,7 +206,7 @@ describe('SnapshotPusher', () => {
       expect(mockRecoveryManager.quarantine).not.toHaveBeenCalled()
       expect(pusher['consecutiveFailures']['count']('item-1' as ItemId)).toBe(0)
       expect(mockTracker.clearDirty).not.toHaveBeenCalled()
-      expect(mockTracker.retryNextPoll).toHaveBeenCalledTimes(MAX_CONSECUTIVE_SNAPSHOT_FAILURES + 1)
+      expect(mockTracker.requestNow).toHaveBeenCalledTimes(MAX_CONSECUTIVE_SNAPSHOT_FAILURES + 1)
     })
 
     it('is built and sent once more in the same poll once settled', async () => {
@@ -211,7 +218,7 @@ describe('SnapshotPusher', () => {
       expect(mockBuilder.build).toHaveBeenCalledTimes(2)
       expect(mockApiClient.putSnapshots).toHaveBeenCalledTimes(2)
       expectStored('item-1', 1, 2)
-      expect(mockTracker.retryNextPoll).not.toHaveBeenCalled()
+      expect(mockTracker.requestNow).not.toHaveBeenCalled()
     })
 
     it('waits for the next poll if it\'s refused again, even if that settles too', async () => {
@@ -221,7 +228,7 @@ describe('SnapshotPusher', () => {
       await push()
 
       expect(mockApiClient.putSnapshots).toHaveBeenCalledTimes(2)
-      expect(mockTracker.retryNextPoll).toHaveBeenCalledTimes(1)
+      expect(mockTracker.requestNow).toHaveBeenCalledTimes(1)
     })
   })
 
@@ -232,7 +239,7 @@ describe('SnapshotPusher', () => {
 
     expect(mockApiClient.putSnapshots).not.toHaveBeenCalled()
     expect(mockRecoveryManager.quarantine).not.toHaveBeenCalled()
-    expect(mockTracker.retryNextPoll).toHaveBeenCalledTimes(1)
+    expect(mockTracker.requestNow).toHaveBeenCalledTimes(1)
   })
 
   it('pushes snapshots successfully and reports each stored snapshot', async () => {
@@ -291,7 +298,7 @@ describe('SnapshotPusher', () => {
     expect(mockApiClient.putSnapshots).not.toHaveBeenCalled()
     expect(mockTracker.clearDirty).not.toHaveBeenCalled()
     expect(mockTracker.raiseBaseVersion).not.toHaveBeenCalled()
-    expect(mockTracker.retryNextPoll).toHaveBeenCalledTimes(1)
+    expect(mockTracker.requestNow).toHaveBeenCalledTimes(1)
     expect(pusher['consecutiveFailures']['count']('item-1' as ItemId)).toBe(0)
   })
 
@@ -301,7 +308,7 @@ describe('SnapshotPusher', () => {
     await push()
 
     expect(mockApiClient.putSnapshots).not.toHaveBeenCalled()
-    expect(mockTracker.retryNextPoll).not.toHaveBeenCalled()
+    expect(mockTracker.requestNow).not.toHaveBeenCalled()
     // So it isn't retried while quarantined
     expect(mockTracker.clearDirty).toHaveBeenCalledWith('item-1', 1)
     expect(mockEventHub.emit).toHaveBeenCalledWith(
@@ -357,7 +364,7 @@ describe('SnapshotPusher', () => {
     it('retries it at the next poll', async () => {
       await push()
 
-      expect(mockTracker.retryNextPoll).toHaveBeenCalled()
+      expect(mockTracker.requestNow).toHaveBeenCalled()
       expect(mockTracker.clearDirty).not.toHaveBeenCalled()
     })
 
@@ -368,7 +375,7 @@ describe('SnapshotPusher', () => {
       await push()
 
       expect(mockTracker.clearDirty).toHaveBeenCalledExactlyOnceWith('item-1', 1)
-      expect(mockTracker.retryNextPoll).not.toHaveBeenCalled()
+      expect(mockTracker.requestNow).not.toHaveBeenCalled()
     })
 
     it('takes it out of the queue if the server refused the push', async () => {
@@ -377,7 +384,7 @@ describe('SnapshotPusher', () => {
       await push()
 
       expect(mockTracker.clearDirty).toHaveBeenCalledExactlyOnceWith('item-1', 1)
-      expect(mockTracker.retryNextPoll).not.toHaveBeenCalled()
+      expect(mockTracker.requestNow).not.toHaveBeenCalled()
     })
 
     it('keeps it dirty without a retry while it waits for the server\'s snapshot', async () => {
@@ -386,7 +393,7 @@ describe('SnapshotPusher', () => {
       await push()
 
       expect(mockTracker.clearDirty).not.toHaveBeenCalled()
-      expect(mockTracker.retryNextPoll).not.toHaveBeenCalled()
+      expect(mockTracker.requestNow).not.toHaveBeenCalled()
     })
   })
 
@@ -500,7 +507,7 @@ describe('SnapshotPusher', () => {
 
     await push()
 
-    expect(mockTracker.retryNextPoll).toHaveBeenCalledTimes(1)
+    expect(mockTracker.requestNow).toHaveBeenCalledTimes(1)
   })
 
   // Sync rule 4: a request that fails fails the poll, which backs off
@@ -510,7 +517,7 @@ describe('SnapshotPusher', () => {
 
     await expect(push()).rejects.toBe(error)
 
-    expect(mockTracker.retryNextPoll).toHaveBeenCalledTimes(1)
+    expect(mockTracker.requestNow).toHaveBeenCalledTimes(1)
     expect(pusher['consecutiveFailures']['count']('item-1' as ItemId)).toBe(0)
     expect(mockRecoveryManager.quarantine).not.toHaveBeenCalled()
   })
@@ -522,7 +529,7 @@ describe('SnapshotPusher', () => {
 
     await push()
 
-    expect(mockTracker.retryNextPoll).toHaveBeenCalledTimes(1)
+    expect(mockTracker.requestNow).toHaveBeenCalledTimes(1)
     expect(pusher['consecutiveFailures']['count']('item-1' as ItemId)).toBe(1)
   })
 
@@ -593,8 +600,9 @@ describe('SnapshotPusher', () => {
     }
 
     // One deferral for every outbound write, and the items go up at the first poll after it
-    expect(mockSession.outboundQuota.deferredUntil(10_000)).toBe(10_000 + SYNC_TIMEOUTS.outboundQuotaRetry)
-    expect(mockTracker.retryNextPoll).toHaveBeenCalled()
+    expect(mockSession.outboundQuota.isDeferred(10_000 + SYNC_TIMEOUTS.outboundQuotaRetry - 1)).toBe(true)
+    expect(mockSession.outboundQuota.isDeferred(10_000 + SYNC_TIMEOUTS.outboundQuotaRetry)).toBe(false)
+    expect(mockTracker.requestNow).toHaveBeenCalled()
     expect(pusher['consecutiveFailures']['count']('item-1' as ItemId)).toBe(0)
     expect(mockRecoveryManager.quarantine).not.toHaveBeenCalled()
     expect(mockTracker.clearDirty).not.toHaveBeenCalled()
@@ -676,7 +684,7 @@ describe('SnapshotPusher', () => {
       expect(mockApiClient.putSnapshots.mock.calls[0][0].snapshots.map((s: any) => s.itemId)).toEqual(['item-2'])
       expect(pusher['consecutiveFailures']['count']('item-1' as ItemId)).toBe(1)
       // A failed item leaves the push unsuccessful, so the next poll tries again
-      expect(mockTracker.retryNextPoll).toHaveBeenCalledTimes(1)
+      expect(mockTracker.requestNow).toHaveBeenCalledTimes(1)
     })
 
     it('quarantines the item once its lookups have failed too many times', async () => {
@@ -753,7 +761,7 @@ describe('SnapshotPusher', () => {
       session = new SyncSessionState()
       oversizedItems = new OversizedItems({ recoveryManager: mockRecoveryManager, eventHub: mockEventHub })
       state = new ItemSyncState({ db: records.db, session })
-      tracker = new SnapshotSchedule({ state, session, onDueChanged: vi.fn() })
+      tracker = new SnapshotSchedule({ state, session })
       pusher = new SnapshotPusher({
         accountId: 'test-account',
         session,
@@ -775,7 +783,7 @@ describe('SnapshotPusher', () => {
       })
     }
 
-    /** Makes every dirty item due and runs the snapshot phase, as a flush does */
+    /** Requests an upload and runs the snapshot phase, as a flush does */
     function uploadNow() {
       session.outboundQuota.lift()
       tracker.requestNow()
@@ -826,22 +834,21 @@ describe('SnapshotPusher', () => {
           persisted: 1,
         })
 
-        tracker.markItemDirty('item-1' as ItemId)
+        state.markDirty('item-1' as ItemId)
         await uploadNow()
 
         expect(mockPutSnapshots).toHaveBeenCalledTimes(1)
         expect(tracker.isDue()).toBe(false)
       })
 
-      it('uploads once the debounce has passed, at the next poll', async () => {
+      it('uploads an edited item only once that is requested', async () => {
         mockPutSnapshots.mockResolvedValue({ success: true, persisted: 1 })
-        vi.setSystemTime(1000)
-        tracker.markItemDirty('item-1' as ItemId)
+        state.markDirty('item-1' as ItemId)
 
         await push()
         expect(mockPutSnapshots).not.toHaveBeenCalled()
 
-        vi.setSystemTime(1000 + SYNC_TIMEOUTS.snapshotDebounce)
+        tracker.requestNow()
         await push()
         expect(mockPutSnapshots).toHaveBeenCalledTimes(1)
       })
@@ -853,7 +860,7 @@ describe('SnapshotPusher', () => {
           total: 1,
         })
 
-        tracker.markItemDirty('item-1' as ItemId)
+        state.markDirty('item-1' as ItemId)
         await uploadNow()
         await state.save()
 
@@ -863,14 +870,12 @@ describe('SnapshotPusher', () => {
       it('leaves an item whose doc can not be loaded to the next poll', async () => {
         mockDocStore.findHandle.mockResolvedValue(undefined)
 
-        tracker.markItemDirty('item-1' as ItemId)
+        state.markDirty('item-1' as ItemId)
         await uploadNow()
 
         expect(mockPutSnapshots).not.toHaveBeenCalled()
         expect(state.listDirty()).toContain('item-1' as ItemId)
         expect(tracker.isDue()).toBe(true)
-        // A retry waits for the next poll; it doesn't bring one forward
-        expect(tracker.nextDueAt).toBeUndefined()
 
         // When the doc loads at the next poll
         mockDocStore.findHandle.mockResolvedValue(mockHandle)
@@ -894,8 +899,8 @@ describe('SnapshotPusher', () => {
 
         mockDocStore.findHandle.mockImplementation(async (id: string) => (id === 'item-1' ? mockHandle : undefined))
 
-        tracker.markItemDirty('item-1' as ItemId)
-        tracker.markItemDirty('item-2' as ItemId)
+        state.markDirty('item-1' as ItemId)
+        state.markDirty('item-2' as ItemId)
         await uploadNow()
 
         expect(mockPutSnapshots).toHaveBeenCalledTimes(1)
@@ -907,7 +912,7 @@ describe('SnapshotPusher', () => {
       it('throws if putSnapshots throws, leaving the items to the next poll', async () => {
         mockPutSnapshots.mockRejectedValue(new TypeError('Failed to fetch'))
 
-        tracker.markItemDirty('item-1' as ItemId)
+        state.markDirty('item-1' as ItemId)
         await expect(uploadNow()).rejects.toThrow('Failed to fetch')
 
         expect(mockPutSnapshots).toHaveBeenCalledTimes(1)
@@ -922,7 +927,7 @@ describe('SnapshotPusher', () => {
           total: 1,
         })
 
-        tracker.markItemDirty('item-1' as ItemId)
+        state.markDirty('item-1' as ItemId)
         await uploadNow()
 
         expect(mockPutSnapshots).toHaveBeenCalledTimes(1)
@@ -937,8 +942,8 @@ describe('SnapshotPusher', () => {
           total: 2,
         })
 
-        tracker.markItemDirty('item-1' as ItemId)
-        tracker.markItemDirty('item-2' as ItemId)
+        state.markDirty('item-1' as ItemId)
+        state.markDirty('item-2' as ItemId)
         await uploadNow()
 
         expect(mockPutSnapshots).toHaveBeenCalledTimes(1)
@@ -955,8 +960,8 @@ describe('SnapshotPusher', () => {
           results: [{ itemId: 'item-1', version: 7 }],
         })
 
-        tracker.markItemDirty('item-1' as ItemId)
-        tracker.markItemDirty('item-2' as ItemId)
+        state.markDirty('item-1' as ItemId)
+        state.markDirty('item-2' as ItemId)
         await uploadNow()
 
         expect(state.listDirty()).not.toContain('item-1' as ItemId)
@@ -974,7 +979,7 @@ describe('SnapshotPusher', () => {
           results: [],
         })
 
-        tracker.markItemDirty('item-2' as ItemId)
+        state.markDirty('item-2' as ItemId)
         for (let i = 0; i < 5; i += 1) {
           await uploadNow()
         }
@@ -990,14 +995,16 @@ describe('SnapshotPusher', () => {
       it('waits out the quota delay, then uploads at the next poll after it', async () => {
         vi.setSystemTime(1000)
         mockPutSnapshots.mockRejectedValueOnce(quotaError())
-        tracker.markItemDirty('item-1' as ItemId)
+        state.markDirty('item-1' as ItemId)
 
         await uploadNow()
         expect(tracker.isDue()).toBe(false)
 
-        // A new edit, even one requested at once, is due no sooner than the quota delay allows
-        tracker.markItemDirty('item-2' as ItemId, 0)
-        expect(tracker.nextDueAt).toBe(1000 + SYNC_TIMEOUTS.outboundQuotaRetry)
+        // Even an item that shouldn't wait goes up no sooner than the quota delay allows
+        tracker.markItemDirty('item-2' as ItemId)
+        vi.setSystemTime(1000 + SYNC_TIMEOUTS.outboundQuotaRetry - 1)
+        await push()
+        expect(mockPutSnapshots).toHaveBeenCalledTimes(1)
 
         vi.setSystemTime(1000 + SYNC_TIMEOUTS.outboundQuotaRetry)
         mockPutSnapshots.mockResolvedValue({ success: true, persisted: 2 })
@@ -1009,7 +1016,7 @@ describe('SnapshotPusher', () => {
 
       it('uploads at once when asked to, even while waiting out the quota delay', async () => {
         mockPutSnapshots.mockRejectedValueOnce(quotaError())
-        tracker.markItemDirty('item-1' as ItemId)
+        state.markDirty('item-1' as ItemId)
         await uploadNow()
 
         mockPutSnapshots.mockResolvedValue({ success: true, persisted: 1 })
@@ -1029,7 +1036,7 @@ describe('SnapshotPusher', () => {
 
         // Mark 30 documents dirty
         for (let i = 1; i <= 30; i += 1) {
-          tracker.markItemDirty(`item-${i}` as ItemId)
+          state.markDirty(`item-${i}` as ItemId)
         }
 
         await uploadNow()
@@ -1048,8 +1055,8 @@ describe('SnapshotPusher', () => {
           persisted: 1,
         })
 
-        tracker.markItemDirty('item-1' as ItemId)
-        tracker.markItemDirty('item-2' as ItemId)
+        state.markDirty('item-1' as ItemId)
+        state.markDirty('item-2' as ItemId)
         await uploadNow()
 
         // Since each mock snapshot is ~140 bytes, two snapshots (280 bytes) will exceed 200 bytes limit.
@@ -1067,7 +1074,7 @@ describe('SnapshotPusher', () => {
           persisted: 1,
         })
 
-        tracker.markItemDirty('item-1' as ItemId)
+        state.markDirty('item-1' as ItemId)
         await uploadNow()
 
         // Should not be pushed, and should be removed from dirtyItems to avoid retry loops
@@ -1085,12 +1092,12 @@ describe('SnapshotPusher', () => {
 
         mockPutSnapshots.mockImplementation(() => uploadPromise)
 
-        tracker.markItemDirty('item-1' as ItemId, 0)
+        tracker.markItemDirty('item-1' as ItemId)
         const run = push()
         await vi.waitFor(() => expect(mockPutSnapshots).toHaveBeenCalledTimes(1))
 
         // While upload is in flight, item-1 is modified again
-        tracker.markItemDirty('item-1' as ItemId)
+        state.markDirty('item-1' as ItemId)
 
         // Complete the in-flight upload
         resolveUpload!({
@@ -1101,8 +1108,8 @@ describe('SnapshotPusher', () => {
 
         // item-1 should still be dirty because it was modified after batch preparation
         expect(state.listDirty()).toContain('item-1' as ItemId)
-        // ...and due again after the debounce of that edit
-        expect(tracker.nextDueAt).toBeDefined()
+        // ...and it waits for the next request, as any edit does
+        expect(tracker.isDue()).toBe(false)
       })
 
       it('clears dirty status if item was not modified during in flight upload', async () => {
@@ -1111,7 +1118,7 @@ describe('SnapshotPusher', () => {
           persisted: 1,
         })
 
-        tracker.markItemDirty('item-1' as ItemId)
+        state.markDirty('item-1' as ItemId)
         await uploadNow()
 
         expect(mockPutSnapshots).toHaveBeenCalledTimes(1)
@@ -1124,13 +1131,13 @@ describe('SnapshotPusher', () => {
           persisted: 2,
         })
 
-        tracker.markItemDirty('item-1' as ItemId)
-        tracker.markItemDirty('item-2' as ItemId)
+        state.markDirty('item-1' as ItemId)
+        state.markDirty('item-2' as ItemId)
 
         // When item-1's doc is looked up, simulate user modifying item-2 before item-2's snapshot is built
         mockDocStore.findHandle.mockImplementation(async (id: string) => {
           if (id === 'item-1') {
-            tracker.markItemDirty('item-2' as ItemId)
+            state.markDirty('item-2' as ItemId)
           }
           return mockHandle
         })
@@ -1146,7 +1153,7 @@ describe('SnapshotPusher', () => {
 
     describe('Not-Ready vs Error Build Failure Handling', () => {
       it('does not increment consecutiveBuildFailures or drop item while the vault is locked', async () => {
-        tracker.markItemDirty('item-1' as ItemId)
+        state.markDirty('item-1' as ItemId)
 
         // Run 6 push attempts
         for (let i = 0; i < 6; i += 1) {
@@ -1165,7 +1172,7 @@ describe('SnapshotPusher', () => {
           { id: 'item-1', itemId: 'item-1', reason: 'Snapshot failure: Doc failed', createdAt: Date.now() },
         ])
 
-        tracker.markItemDirty('item-1' as ItemId)
+        state.markDirty('item-1' as ItemId)
 
         // Run 5 attempts to reach MAX_CONSECUTIVE_SNAPSHOT_FAILURES (5)
         for (let i = 1; i <= 5; i += 1) {
@@ -1206,7 +1213,7 @@ describe('SnapshotPusher', () => {
         const { encryptBytes } = vault
         vi.mocked(encryptBytes).mockRejectedValueOnce(new VaultNotInitializedError())
 
-        tracker.markItemDirty('item-1' as ItemId)
+        state.markDirty('item-1' as ItemId)
 
         // Run 6 push attempts while vault is locked
         for (let i = 0; i < 6; i += 1) {
@@ -1226,8 +1233,8 @@ describe('SnapshotPusher', () => {
       it('does not drop items or count failures when batch network send fails', async () => {
         mockPutSnapshots.mockRejectedValue(new TypeError('Failed to fetch'))
 
-        tracker.markItemDirty('item-1' as ItemId)
-        tracker.markItemDirty('item-2' as ItemId)
+        state.markDirty('item-1' as ItemId)
+        state.markDirty('item-2' as ItemId)
 
         // Run 6 push attempts where network fails
         for (let i = 0; i < 6; i += 1) {
@@ -1251,7 +1258,7 @@ describe('SnapshotPusher', () => {
           persisted: 1,
         })
 
-        tracker.markItemDirty('item-1' as ItemId)
+        state.markDirty('item-1' as ItemId)
         await uploadNow()
 
         await vi.waitFor(() => {
@@ -1266,7 +1273,7 @@ describe('SnapshotPusher', () => {
       it('announces nothing when a stored item was not quarantined', async () => {
         mockPutSnapshots.mockResolvedValue({ success: true, persisted: 1 })
 
-        tracker.markItemDirty('item-1' as ItemId)
+        state.markDirty('item-1' as ItemId)
         await uploadNow()
 
         await vi.waitFor(() => expect(mockReadManualRecoveryCount).toHaveBeenCalled())
@@ -1280,7 +1287,7 @@ describe('SnapshotPusher', () => {
         // Very small limit so snapshot exceeds it
         createPusher({ maxPayloadBytes: 10 })
 
-        tracker.markItemDirty('item-1' as ItemId)
+        state.markDirty('item-1' as ItemId)
         await uploadNow()
 
         expect(mockPutSnapshots).not.toHaveBeenCalled()
@@ -1304,7 +1311,7 @@ describe('SnapshotPusher', () => {
         const consoleErrorSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
         createPusher({ maxPayloadBytes: 10 })
 
-        tracker.markItemDirty('item-1' as ItemId)
+        state.markDirty('item-1' as ItemId)
         await uploadNow()
 
         // First attempt logs error and upserts manual recovery
@@ -1313,7 +1320,7 @@ describe('SnapshotPusher', () => {
         expect(mockUpsertManualRecoveryEntry).toHaveBeenCalledTimes(1)
 
         // Re-mark dirty (e.g. from WAL re-negotiation or local change)
-        tracker.markItemDirty('item-1' as ItemId)
+        state.markDirty('item-1' as ItemId)
         await uploadNow()
 
         // Should NOT log error again or re-upsert manual recovery
@@ -1346,8 +1353,8 @@ describe('SnapshotPusher', () => {
 
         createPusher({ maxPayloadBytes: 200 })
 
-        tracker.markItemDirty('item-1' as ItemId)
-        tracker.markItemDirty('item-2' as ItemId)
+        state.markDirty('item-1' as ItemId)
+        state.markDirty('item-2' as ItemId)
 
         await uploadNow()
 
@@ -1374,7 +1381,7 @@ describe('SnapshotPusher', () => {
           kver: '1',
         })
 
-        tracker.markItemDirty('item-1' as ItemId)
+        state.markDirty('item-1' as ItemId)
         await uploadNow()
 
         expect(mockPutSnapshots).not.toHaveBeenCalled()
@@ -1388,7 +1395,7 @@ describe('SnapshotPusher', () => {
         })
 
         // Step 3: Marked dirty after compaction
-        tracker.markItemDirty('item-1' as ItemId)
+        state.markDirty('item-1' as ItemId)
         await uploadNow()
 
         // Now successfully pushed and cleared from oversizedItems
@@ -1411,7 +1418,7 @@ describe('SnapshotPusher', () => {
       it('keeps a failing item queued, and quarantines it after another run of failures', async () => {
         mockHandle.doc.mockImplementation(failToRead)
         mockUpsertManualRecoveryEntry.mockRejectedValueOnce(new DOMException('The disk is full', 'QuotaExceededError'))
-        tracker.markItemDirty(itemId)
+        state.markDirty(itemId)
 
         for (let i = 0; i < 5; i += 1) await uploadNow()
 
@@ -1431,7 +1438,7 @@ describe('SnapshotPusher', () => {
         mockHandle.doc.mockImplementation(failToRead)
         mockUpsertManualRecoveryEntry.mockRejectedValueOnce(new Error('store failed'))
         mockPutSnapshots.mockResolvedValue({ success: true, persisted: 1 })
-        tracker.markItemDirty(itemId)
+        state.markDirty(itemId)
         for (let i = 0; i < 5; i += 1) await uploadNow()
 
         mockHandle.doc.mockReturnValue({ id: itemId, type: 'note' })
@@ -1443,7 +1450,7 @@ describe('SnapshotPusher', () => {
       it('keeps an oversized item queued, and quarantines it at the next poll', async () => {
         createPusher({ maxPayloadBytes: 10 })
         mockUpsertManualRecoveryEntry.mockRejectedValueOnce(new Error('store failed'))
-        tracker.markItemDirty(itemId)
+        state.markDirty(itemId)
 
         await uploadNow()
         expect(state.isDirty(itemId)).toBe(true)
@@ -1462,8 +1469,8 @@ describe('SnapshotPusher', () => {
         vault.encryptBytes.mockResolvedValueOnce({ iv: 'mock-iv', cipher: OVERSIZED_CIPHER, kver: '1' })
         createPusher({ maxPayloadBytes: 1000 })
         mockUpsertManualRecoveryEntry.mockRejectedValueOnce(new Error('store failed'))
-        tracker.markItemDirty(itemId)
-        tracker.markItemDirty('item-2' as ItemId)
+        state.markDirty(itemId)
+        state.markDirty('item-2' as ItemId)
 
         await uploadNow()
 
@@ -1477,10 +1484,10 @@ describe('SnapshotPusher', () => {
       createPusher({ maxPayloadBytes: 10 })
       mockUpsertManualRecoveryEntry.mockImplementationOnce(async () => {
         oversizedItems.clear(itemId)
-        tracker.markItemDirty(itemId, 0)
+        tracker.markItemDirty(itemId)
         return { entry: { id: itemId }, changed: true }
       })
-      tracker.markItemDirty(itemId)
+      state.markDirty(itemId)
 
       await uploadNow()
       expect(state.isDirty(itemId)).toBe(true)
@@ -1498,7 +1505,7 @@ describe('SnapshotPusher', () => {
       it('throws an auth failure when there is no session token, keeping the items dirty', async () => {
         setApiAuthToken('')
 
-        tracker.markItemDirty('item-1' as ItemId)
+        state.markDirty('item-1' as ItemId)
         await expect(uploadNow()).rejects.toBeInstanceOf(AuthError)
 
         expect(mockPutSnapshots).not.toHaveBeenCalled()
@@ -1514,7 +1521,7 @@ describe('SnapshotPusher', () => {
           return { success: true, persisted: 1 }
         })
 
-        tracker.markItemDirty('item-1' as ItemId)
+        state.markDirty('item-1' as ItemId)
         await expect(uploadNow()).rejects.toBeInstanceOf(AuthError)
         expect(mockPutSnapshots).not.toHaveBeenCalled()
 
@@ -1537,7 +1544,7 @@ describe('SnapshotPusher', () => {
       it('does not increment consecutiveFailures or move items to manual recovery when auth token is missing repeatedly', async () => {
         setApiAuthToken('')
 
-        tracker.markItemDirty('item-1' as ItemId)
+        state.markDirty('item-1' as ItemId)
         for (let i = 0; i < 6; i += 1) {
           await expect(uploadNow()).rejects.toBeInstanceOf(AuthError)
         }
@@ -1551,7 +1558,7 @@ describe('SnapshotPusher', () => {
     describe('dirty flags across an upload', () => {
       it('clears the flag once the upload is confirmed', async () => {
         vi.setSystemTime(1000)
-        tracker.markItemDirty('item-1' as ItemId)
+        state.markDirty('item-1' as ItemId)
         await vi.advanceTimersByTimeAsync(1000)
         expect(records.get('item-1')).toEqual({ itemId: 'item-1', dirty: true })
 
@@ -1560,9 +1567,7 @@ describe('SnapshotPusher', () => {
           persisted: 1,
         })
 
-        // The poll after the debounce runs
-        vi.setSystemTime(1000 + SYNC_TIMEOUTS.snapshotDebounce)
-        await push()
+        await uploadNow()
         await vi.advanceTimersByTimeAsync(1000)
 
         expect(mockPutSnapshots).toHaveBeenCalledTimes(1)
@@ -1571,7 +1576,7 @@ describe('SnapshotPusher', () => {
 
       it('keeps the flag if modified again while upload is in flight', async () => {
         vi.setSystemTime(1000)
-        tracker.markItemDirty('item-1' as ItemId)
+        state.markDirty('item-1' as ItemId)
         await vi.advanceTimersByTimeAsync(1000)
 
         let resolveUpload: (val: any) => void
@@ -1580,14 +1585,12 @@ describe('SnapshotPusher', () => {
         })
         mockPutSnapshots.mockImplementation(() => uploadPromise)
 
-        // The poll after the debounce starts
-        vi.setSystemTime(1000 + SYNC_TIMEOUTS.snapshotDebounce)
-        const run = push()
+        const run = uploadNow()
         await vi.advanceTimersByTimeAsync(0)
         expect(mockPutSnapshots).toHaveBeenCalledTimes(1)
 
         // While upload is in flight, user modifies item-1 again
-        tracker.markItemDirty('item-1' as ItemId)
+        state.markDirty('item-1' as ItemId)
 
         // Upload completes for the snapshot built before the edit
         resolveUpload!({
@@ -1603,13 +1606,13 @@ describe('SnapshotPusher', () => {
 
       it('re-enqueues an item after a restart if a local edit occurs during snapshot encryption (C3 fix)', async () => {
         vi.setSystemTime(1000)
-        tracker.markItemDirty('item-1' as ItemId)
+        state.markDirty('item-1' as ItemId)
         await vi.advanceTimersByTimeAsync(1000)
 
         const { encryptBytes } = vault
         vi.mocked(encryptBytes).mockImplementationOnce(async () => {
           // A local edit arrives while encryption is in flight
-          tracker.markItemDirty('item-1' as ItemId)
+          state.markDirty('item-1' as ItemId)
           return { iv: 'mock-iv', cipher: 'mock-cipher', kver: '1' }
         })
 
@@ -1618,9 +1621,7 @@ describe('SnapshotPusher', () => {
           persisted: 1,
         })
 
-        // The poll after the debounce runs
-        vi.setSystemTime(1000 + SYNC_TIMEOUTS.snapshotDebounce)
-        await push()
+        await uploadNow()
 
         // The edit made during encryption keeps the item dirty
         expect(state.listDirty()).toContain('item-1')
@@ -1630,7 +1631,7 @@ describe('SnapshotPusher', () => {
         await restart()
         expect(state.listDirty()).not.toContain('item-1')
 
-        tracker.queueRestored(await state.load())
+        state.queueFlagged(await state.load())
         expect(state.listDirty()).toContain('item-1')
       })
     })

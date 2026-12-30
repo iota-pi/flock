@@ -4,7 +4,6 @@ import { SyncSignals, type SyncSignalHandlers } from './SyncSignals'
 function handlers(overrides: Partial<SyncSignalHandlers> = {}): SyncSignalHandlers {
   return {
     workDue: vi.fn(),
-    snapshotDue: vi.fn(),
     pollNow: vi.fn().mockResolvedValue(undefined),
     activity: vi.fn(),
     unsentChanges: vi.fn(),

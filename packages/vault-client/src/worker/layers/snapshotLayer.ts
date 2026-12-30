@@ -15,7 +15,7 @@ export interface SnapshotLayerDeps extends
   Pick<InboundLayer, 'puller' | 'itemReconciler'>,
   Pick<OutboundLayer, 'changeOutbox'> {}
 
-/** What builds and uploads the snapshots that `SnapshotSchedule` says are due */
+/** What builds the dirty items' snapshots, and uploads them when `SnapshotSchedule` holds a request */
 export interface SnapshotLayer {
   snapshotRewriter: SnapshotRewriter
   snapshotPusher: SnapshotPusher

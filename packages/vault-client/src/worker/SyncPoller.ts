@@ -22,7 +22,7 @@ export interface SyncPollerDeps {
   reconciler: Pick<ItemReconciler, 'runDue'>
   /** Runs catch-up's manifest sync, and those requested or due. Both throw if a request fails. */
   manifestSync: Pick<ManifestSyncManager, 'sync' | 'runDue'>
-  /** Uploads the snapshots that are due, throwing if a request fails */
+  /** Uploads the dirty items' snapshots if that was requested, throwing if a request fails */
   snapshots: Pick<SnapshotPusher, 'pushDue'>
 }
 

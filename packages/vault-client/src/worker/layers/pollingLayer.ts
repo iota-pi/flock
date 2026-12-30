@@ -101,7 +101,6 @@ export function buildPollingLayer(context: LayerContext, deps: PollingLayerDeps)
       if (!foregroundTracker.isVisible) return 'hidden'
       return foregroundTracker.isActive ? 'active' : 'idle'
     },
-    getSnapshotDueAt: () => snapshotSchedule.nextDueAt,
   })
 
   return { dataVersionTracker, manifestSyncManager, level4Migration, poller, orchestrator }

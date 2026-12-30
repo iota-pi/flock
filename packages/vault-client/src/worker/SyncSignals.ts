@@ -8,8 +8,6 @@ import type { VaultMetadata } from '../shared/types'
 export interface SyncSignalHandlers {
   /** Local work waits for a poll, such as a new pending mark or a gap to heal */
   workDue: () => void
-  /** When the next snapshot upload is due has changed */
-  snapshotDue: () => void
   /** Runs a poll now, or right after the one in flight, resolving with whether it succeeded */
   pollNow: () => Promise<boolean>
   /** The user is active in the tab, or changes came from another device */

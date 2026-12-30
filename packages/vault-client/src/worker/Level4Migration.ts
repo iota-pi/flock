@@ -14,7 +14,7 @@ export interface Level4MigrationDeps {
   hooks: Pick<LegacyHooks, 'uploadHeadlessSnapshots' | 'reapplyLostDeletes'>
   docStore: Pick<AutomergeDocStore, 'getAutomergeItem'>
   itemSyncState: Pick<ItemSyncState, 'isDirty'>
-  snapshotSchedule: Pick<SnapshotSchedule, 'markItemsDirtyNow'>
+  snapshotSchedule: Pick<SnapshotSchedule, 'markItemDirty'>
   storeItems: (items: VaultDoc[]) => Promise<unknown>
 }
 
@@ -56,7 +56,7 @@ export class Level4Migration {
     this.headlessUploads = new Set(headless)
     if (headless.length > 0) {
       log.info(`Uploading ${headless.length} snapshots that have no heads`)
-      this.deps.snapshotSchedule.markItemsDirtyNow(headless)
+      for (const itemId of headless) this.deps.snapshotSchedule.markItemDirty(itemId)
     }
   }
 

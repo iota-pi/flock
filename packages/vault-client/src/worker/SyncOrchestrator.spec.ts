@@ -8,9 +8,9 @@ import { SYNC_TIMEOUTS } from '../shared/syncConfig'
 
 const sessions = new WeakMap<SyncOrchestrator, SyncSessionState>()
 
-type OptionalCallbacks = 'onPollResult' | 'getCadence' | 'getSnapshotDueAt'
+type OptionalCallbacks = 'onPollResult' | 'getCadence'
 
-/** An orchestrator with its own session state, as each context has, in a visible tab with no snapshot due by default */
+/** An orchestrator with its own session state, as each context has, in a visible tab by default */
 function createOrchestrator(
   deps: Omit<SyncOrchestratorDeps, 'session' | OptionalCallbacks> & Partial<Pick<SyncOrchestratorDeps, OptionalCallbacks>>,
 ): SyncOrchestrator {
@@ -18,7 +18,6 @@ function createOrchestrator(
   const created = new SyncOrchestrator({
     onPollResult: vi.fn(),
     getCadence: () => 'idle',
-    getSnapshotDueAt: () => undefined,
     ...deps,
     session,
   })
@@ -518,24 +517,21 @@ describe('SyncOrchestrator', () => {
   })
 
   // The table in pollSchedule.spec.ts covers the decisions; these check the orchestrator passes the
-  // cadence and snapshot due time through, and that its timers fire when the schedule says
-  describe('cadence and snapshot due time', () => {
+  // cadence and manifest due time through, and that its timers fire when the schedule says
+  describe('cadence and manifest due time', () => {
     let cadence: PollCadence
-    let snapshotDueAt: number | undefined
     let random: MockInstance<() => number>
 
     beforeEach(() => {
       // 0.5 puts the 30s idle poll in the middle of its jitter window, so it lands at exactly 30s
       random = vi.spyOn(Math, 'random').mockReturnValue(0.5)
       cadence = 'idle'
-      snapshotDueAt = undefined
       orchestrator = createOrchestrator({
         poller: mockPoller,
         clientEventHub,
         puller: mockPuller,
         manifestSyncManager: mockManifestSyncManager,
         getCadence: () => cadence,
-        getSnapshotDueAt: () => snapshotDueAt,
       })
     })
 
@@ -573,35 +569,13 @@ describe('SyncOrchestrator', () => {
       expect(await pollsAround(12500)).toEqual([0, 1])
     })
 
-    it('schedules the next poll for when snapshots are due, if that is sooner than the cadence', async () => {
-      snapshotDueAt = Date.now() + 5000
-      await startPolling()
-
-      expect(await pollsAround(5000)).toEqual([0, 1])
-    })
-
-    // The case that matters: a hidden tab polls every 5-10 min, but an edit's snapshot is due in 30s
-    it('brings a hidden poll forward to when snapshots become due', async () => {
-      cadence = 'hidden'
-      await startPolling()
-      await vi.advanceTimersByTimeAsync(1000)
-
-      snapshotDueAt = Date.now() + 30_000
-      orchestrator.onSnapshotDue()
-
-      expect(await pollsAround(30_000)).toEqual([0, 1])
-    })
-
-    // Rule 4: a failed catch-up stays asked for, and uploads nothing, so both stay due
-    it('backs off after a failed catch-up, though its manifest sync and snapshots are still due', async () => {
+    // Rule 4: a failed catch-up stays asked for
+    it('backs off after a failed catch-up, though its manifest sync is still due', async () => {
       mockPoller.executePoll.mockResolvedValue('failure')
       mockManifestSyncManager.getDueAt.mockImplementation(() => Date.now())
-      snapshotDueAt = Date.now() - 1000
       await startPolling()
-      orchestrator.onSnapshotDue()
 
       expect(await pollsAround(backoffDelay(1))).toEqual([0, 1])
-      orchestrator.onSnapshotDue()
       expect(await pollsAround(backoffDelay(2))).toEqual([0, 1])
     })
   })

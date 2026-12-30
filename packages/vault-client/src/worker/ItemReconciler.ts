@@ -63,8 +63,8 @@ interface HealingItem {
    * lack earlier changes, or won't apply.
    *
    * Kept apart from `nextAttemptAt`: a later row makes the item due at once, but the server's snapshot
-   * rarely changes between rows, since the author uploads one only every 15 min to 1 h. So the parked
-   * rows are applied again at once, and the snapshot is fetched again only on its own backoff.
+   * rarely changes between rows, since the author uploads one only about hourly. So the parked rows are
+   * applied again at once, and the snapshot is fetched again only on its own backoff.
    */
   snapshotDueAt?: number
   /** Snapshot fetches since the item started waiting, for that backoff */
