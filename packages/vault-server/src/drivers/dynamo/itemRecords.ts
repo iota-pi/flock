@@ -86,8 +86,8 @@ interface ItemUpdate {
 }
 
 function itemUpdate(item: VaultItem): ItemUpdate {
-  // The server's own clock, never the client's. Older rows keep a client-supplied
-  // `metadata.modified`, which the manifest falls back to; new writes don't store one.
+  // The server's own clock, never the client's. Older rows may still have a client-supplied
+  // `metadata.modified`, but nothing reads it and new writes don't store one.
   const { modified: _clientModified, ...metadata } = item.metadata
   const modifiedAt = Date.now()
   // A snapshot supersedes the legacy payload, which nothing reads once a snapshot exists

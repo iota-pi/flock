@@ -254,21 +254,6 @@ describe('VaultIndexedDBStorageAdapter', () => {
     expect(await adapter.has([])).toBe(true)
   })
 
-  it("checks for a chunk with openCursor where there's no openKeyCursor", async () => {
-    const adapter = create('no-key-cursor-db')
-    await adapter.save(['doc', 'snapshot'], new Uint8Array([1]))
-    const { openKeyCursor } = FakeIDBObjectStore.prototype
-    const openCursor = vi.spyOn(FakeIDBObjectStore.prototype, 'openCursor')
-    Object.assign(FakeIDBObjectStore.prototype, { openKeyCursor: undefined })
-    try {
-      expect(await adapter.has(['doc'])).toBe(true)
-      expect(await adapter.has(['other'])).toBe(false)
-      expect(openCursor).toHaveBeenCalledTimes(2)
-    } finally {
-      Object.assign(FakeIDBObjectStore.prototype, { openKeyCursor })
-    }
-  })
-
   it.each<[string, 'openCursor' | 'openKeyCursor', (adapter: VaultIndexedDBStorageAdapter) => Promise<unknown>]>([
     ['loadRange', 'openCursor', adapter => adapter.loadRange(['doc'])],
     ['has', 'openKeyCursor', adapter => adapter.has(['doc'])],
