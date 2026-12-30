@@ -38,7 +38,10 @@ function renderPrayerPage(people: PersonItem[], metadata: AccountMetadata = {}) 
     itemIds: people.map(item => item.id),
     metadata,
   })
-  const router = createMemoryRouter([{ path: '/', element: <PrayerPage /> }])
+  const router = createMemoryRouter([
+    { path: '/', element: <PrayerPage /> },
+    { path: '/other', element: null },
+  ])
   render(
     <ThemeProvider theme={lightTheme}>
       <RouterProvider router={router} />
@@ -56,6 +59,16 @@ const listRows = () => [...document.querySelectorAll<HTMLElement>('[data-cy="lis
 const listedNames = () => listRows().map(row => row.textContent)
 const listRow = (name: string) => listRows().find(row => row.textContent === name)!
 const checkboxFor = (name: string) => within(listRow(name)).getByRole<HTMLInputElement>('checkbox')
+
+/** Changes an item as sync or the edit drawer would */
+function updatePerson(name: string, changes: Partial<PersonItem>) {
+  act(() => useAppStore.getState().optimisticUpdateItem(name.toLowerCase(), changes))
+}
+
+async function archiveActiveItem() {
+  click('Open item menu')
+  fireEvent.click(await screen.findByText('Archive'))
+}
 
 /** The name of the item being prayed for, or undefined if none is on screen */
 function activeName(): string | undefined {
@@ -361,5 +374,148 @@ describe('PrayerPage returning to the overview', () => {
     expect(isOnOverview()).toBe(true)
     expect(startButton().textContent).toBe('Start')
     expect(checkboxFor('Alice').checked).toBe(false)
+  })
+})
+
+describe('PrayerPage when the schedule changes during a session', () => {
+  it('returns to the overview when the last item is archived with others still to pray for', async () => {
+    renderPrayerPage([person('Alice'), person('Bob')])
+    fireEvent.click(listRow('Bob'))
+
+    await archiveActiveItem()
+
+    expect(isOnOverview()).toBe(true)
+    expect(listedNames()).toEqual(['Alice'])
+    fireEvent.click(startButton())
+    expect(activeName()).toBe('Alice')
+  })
+
+  it('finishes when the last item is archived and the rest have been prayed for', async () => {
+    renderPrayerPage([person('Alice'), person('Bob')])
+    fireEvent.click(startButton())
+    click('Next item')
+
+    await archiveActiveItem()
+
+    expect(activeName()).toBeUndefined()
+    expect(screen.getByText('All done!')).toBeTruthy()
+    expect(screen.getByText(/^You prayed for/).textContent).toBe('You prayed for 1 item today.')
+    expect(useAppStore.getState().current.type).toBe('finished')
+  })
+
+  it('moves on to the next item when the active one is archived', async () => {
+    renderPrayerPage([person('Alice'), person('Bob'), person('Carol')])
+    fireEvent.click(listRow('Bob'))
+
+    await archiveActiveItem()
+
+    expect(activeName()).toBe('Carol')
+    expect(stepStates()).toEqual(['complete', 'active'])
+    // Bringing Bob back doesn't move the session again
+    updatePerson('Bob', { archived: false })
+    expect(activeName()).toBe('Carol')
+  })
+
+  it('moves on to an item that enters the goal when the last one is archived', async () => {
+    renderPrayerPage([person('Alice'), person('Bob'), person('Carol')], { prayerGoal: 2 })
+    fireEvent.click(listRow('Bob'))
+
+    await archiveActiveItem()
+
+    expect(activeName()).toBe('Carol')
+  })
+
+  it('stays on the active item when the schedule reorders', () => {
+    renderPrayerPage([person('Alice'), person('Bob'), person('Carol')])
+    fireEvent.click(listRow('Bob'))
+
+    // No longer due, so it goes to the end of the schedule
+    updatePerson('Alice', { prayerFrequency: 'weekly' })
+
+    expect(activeName()).toBe('Bob')
+    expect(stepStates()).toEqual(['complete', 'active', 'pending'])
+    click('Next item')
+    expect(activeName()).toBe('Carol')
+    expect(prayedFor('Bob')).toEqual([YESTERDAY, NOW.getTime()])
+  })
+
+  it('stays on the active item, with the rest still to come, when it drops out of the goal', () => {
+    renderPrayerPage([person('Alice'), person('Bob'), person('Carol')], { prayerGoal: 2 })
+    fireEvent.click(startButton())
+
+    updatePerson('Alice', { prayerFrequency: 'weekly' })
+
+    expect(listedNames()).toEqual(['Bob', 'Carol'])
+    expect(activeName()).toBe('Alice')
+    click('Next item')
+    expect(prayedFor('Alice')).toEqual([YESTERDAY, NOW.getTime()])
+    expect(activeName()).toBe('Bob')
+    click('Next item')
+    expect(activeName()).toBe('Carol')
+    click('Finish prayer')
+    expect(screen.getByText('All done!')).toBeTruthy()
+  })
+})
+
+describe('PrayerPage after Keep Praying', () => {
+  async function keepPraying(metadata: AccountMetadata) {
+    const router = renderPrayerPage([person('Alice'), person('Bob'), person('Carol')], metadata)
+    fireEvent.click(startButton())
+    click('Finish prayer')
+    fireEvent.click(getCy('keep-praying'))
+    expect(activeName()).toBe('Bob')
+    return router
+  }
+
+  it('returns to the same item and list after visiting another page', async () => {
+    const router = await keepPraying({ prayerGoal: 1 })
+
+    await act(() => router.navigate('/other'))
+    expect(getCy('start-prayer')).toBeNull()
+    await act(() => router.navigate('/'))
+
+    expect(activeName()).toBe('Bob')
+    expect(stepStates()).toEqual(['complete', 'active', 'pending'])
+    click('Next item')
+    click('Finish prayer')
+    expect(screen.getByText(/^You prayed for/).textContent).toBe('You prayed for 3 items today.')
+  })
+
+  it('returns to the goal when the goal is changed or a new day starts', async () => {
+    await keepPraying({ prayerGoal: 1 })
+    click('Go to prayer overview')
+    expect(listedNames()).toEqual(['Alice', 'Bob', 'Carol'])
+
+    act(() => useAppStore.getState().updateMetadata({ prayerGoal: 2 }))
+    expect(listedNames()).toEqual(['Alice', 'Bob'])
+
+    fireEvent.click(startButton())
+    click('Finish prayer')
+    fireEvent.click(getCy('keep-praying'))
+    expect(activeName()).toBe('Carol')
+    act(() => {
+      vi.setSystemTime(new Date('2026-03-11T00:00:05'))
+      vi.advanceTimersByTime(1000)
+    })
+    // Carol wasn't prayed for yesterday, so is now the most overdue
+    expect(listedNames()).toEqual(['Carol', 'Alice'])
+  })
+
+  it('keeps the longer list when archiving an item lowers the natural goal', () => {
+    renderPrayerPage([
+      ...['Alice', 'Bob', 'Carol'].map(name => person(name, { prayerFrequency: 'weekly' })),
+      person('Dan', { prayedFor: [EARLIER_TODAY] }),
+    ])
+    expect(screen.getByText(/^Daily Goal:/).textContent).toBe('Daily Goal: 1 / 2')
+    fireEvent.click(listRow('Alice'))
+    click('Finish prayer')
+    fireEvent.click(getCy('keep-praying'))
+    expect(activeName()).toBe('Bob')
+
+    updatePerson('Dan', { archived: true })
+
+    expect(screen.getByText(/^Daily Goal:/).textContent).toMatch(/ \/ 1$/)
+    expect(activeName()).toBe('Bob')
+    expect(listedNames()).toEqual(['Alice', 'Bob', 'Carol'])
   })
 })

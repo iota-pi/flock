@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useState } from 'react'
+import { useCallback, useMemo } from 'react'
 import { useToday } from './useToday'
 import { usePrayerScheduleInputs } from '../state/selectors'
 import { useStableArray } from '../utils'
@@ -9,6 +9,7 @@ import {
   togglePrayedForToday,
 } from '../utils/prayer'
 import type { Item } from '../state/items'
+import { useAppStore } from '../state/store'
 import { mutateItem } from 'src/features/items/mutations/itemMutations'
 
 export function usePrayerSchedule() {
@@ -25,13 +26,13 @@ export function usePrayerSchedule() {
 
   const naturalGoal = useMemo(() => getNaturalPrayerGoal(items), [items])
   const goal = prayerGoal ?? naturalGoal
-  const [todaysGoal, setTodaysGoal] = useState(goal)
-  const [prevGoal, setPrevGoal] = useState(goal)
 
-  if (goal !== prevGoal) {
-    setPrevGoal(goal)
-    setTodaysGoal(goal)
-  }
+  const day = today.getTime()
+  const extension = useAppStore(state => state.goalExtension)
+  const extendGoal = useAppStore(state => state.extendGoal)
+  // Compared with the setting and not `goal`, as the natural goal changes whenever an item is archived
+  const isExtended = extension?.day === day && extension.prayerGoal === prayerGoal
+  const todaysGoal = isExtended ? Math.max(goal, extension.count) : goal
 
   const isPrayedForToday = useCallback(
     (item: Item): boolean => isItemPrayedForToday(item, today),
@@ -81,13 +82,9 @@ export function usePrayerSchedule() {
     [isPrayedForToday],
   )
 
-  const showMore = useCallback(() => {
-    setTodaysGoal(g => g + 3)
-  }, [])
-
   const showUntil = useCallback((newCount: number) => {
-    setTodaysGoal(g => Math.max(g, newCount))
-  }, [])
+    extendGoal({ count: Math.max(todaysGoal, newCount), day, prayerGoal })
+  }, [day, extendGoal, prayerGoal, todaysGoal])
 
   return {
     completed,
@@ -97,7 +94,6 @@ export function usePrayerSchedule() {
     recordPrayerFor,
     schedule,
     scheduleIds,
-    showMore,
     showUntil,
     visibleSchedule,
     visibleScheduleIds,

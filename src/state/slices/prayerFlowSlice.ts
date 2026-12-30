@@ -1,26 +1,42 @@
 import type { StateCreator } from 'zustand'
+import type { ItemId } from '@vault/shared'
 import type { AppStore } from '../store'
+
+/**
+ * `itemId` is the item being prayed for. `order` is the order of the session's items, including
+ * `itemId`, so that a change to the schedule doesn't move the items around it.
+ */
+export type ActiveFlow = { type: 'active'; itemId: ItemId; order: ItemId[] }
 
 export type FlowState =
   | { type: 'overview' }
-  | { type: 'active'; index: number }
+  | ActiveFlow
   | { type: 'finished'; prayedCount: number }
+
+/** A longer schedule than the goal, from Keep Praying. It lasts for the day, or until the goal setting changes. */
+export type GoalExtension = {
+  count: number
+  day: number
+  prayerGoal: number | undefined
+}
 
 type PrayerFlowState = {
   current: FlowState
   lastOverlay: FlowState | null
+  goalExtension: GoalExtension | null
 }
 
 export type PrayerFlowSlice = PrayerFlowState & {
   showOverview: () => void
-  startAt: (index: number) => void
-  setActiveIndex: (index: number) => void
+  showItem: (itemId: ItemId, order: ItemId[]) => void
   finish: (prayedCount: number) => void
+  extendGoal: (extension: GoalExtension) => void
 }
 
 const initialPrayerFlowState: PrayerFlowState = {
   current: { type: 'overview' },
   lastOverlay: null,
+  goalExtension: null,
 }
 
 function isSameFlow(a: FlowState, b: FlowState): boolean {
@@ -29,7 +45,11 @@ function isSameFlow(a: FlowState, b: FlowState): boolean {
   }
 
   if (a.type === 'active' && b.type === 'active') {
-    return a.index === b.index
+    return (
+      a.itemId === b.itemId
+      && a.order.length === b.order.length
+      && a.order.every((id, i) => id === b.order[i])
+    )
   }
 
   if (a.type === 'finished' && b.type === 'finished') {
@@ -37,6 +57,17 @@ function isSameFlow(a: FlowState, b: FlowState): boolean {
   }
 
   return true
+}
+
+function showOverlay(state: PrayerFlowState, nextFlow: FlowState): Partial<PrayerFlowState> {
+  if (isSameFlow(state.current, nextFlow) && isSameFlow(state.lastOverlay ?? nextFlow, nextFlow)) {
+    return {}
+  }
+
+  return {
+    current: nextFlow,
+    lastOverlay: nextFlow,
+  }
 }
 
 export const createPrayerFlowSlice: StateCreator<
@@ -58,48 +89,9 @@ export const createPrayerFlowSlice: StateCreator<
       }
     }),
 
-  startAt: index =>
-    set(state => {
-      const nextFlow: FlowState = { type: 'active', index }
-      const nextLastOverlay = nextFlow
+  showItem: (itemId, order) => set(state => showOverlay(state, { type: 'active', itemId, order })),
 
-      if (isSameFlow(state.current, nextFlow) && isSameFlow(state.lastOverlay ?? nextFlow, nextFlow)) {
-        return {}
-      }
+  finish: prayedCount => set(state => showOverlay(state, { type: 'finished', prayedCount })),
 
-      return {
-        current: nextFlow,
-        lastOverlay: nextLastOverlay,
-      }
-    }),
-
-  setActiveIndex: index =>
-    set(state => {
-      const nextFlow: FlowState = { type: 'active', index }
-      const nextLastOverlay = nextFlow
-
-      if (isSameFlow(state.current, nextFlow) && isSameFlow(state.lastOverlay ?? nextFlow, nextFlow)) {
-        return {}
-      }
-
-      return {
-        current: nextFlow,
-        lastOverlay: nextLastOverlay,
-      }
-    }),
-
-  finish: prayedCount =>
-    set(state => {
-      const nextFlow: FlowState = { type: 'finished', prayedCount }
-      const nextLastOverlay = nextFlow
-
-      if (isSameFlow(state.current, nextFlow) && isSameFlow(state.lastOverlay ?? nextFlow, nextFlow)) {
-        return {}
-      }
-
-      return {
-        current: nextFlow,
-        lastOverlay: nextLastOverlay,
-      }
-    }),
+  extendGoal: goalExtension => set({ goalExtension }),
 })
