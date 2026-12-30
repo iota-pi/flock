@@ -38,9 +38,9 @@ export function resolveVaultTableNames(
 export function getConnectionParams(options?: DynamoDBClientConfig): DynamoDBClientConfig {
   const customEndpoint = !!process.env.DYNAMODB_ENDPOINT
   // Against AWS, fail a stalled connection or socket quickly so the SDK retries it within the
-  // Lambda's time limit. `requestTimeout` is how long the socket may go idle, not the whole request's
-  // duration. A local DynamoDB can be slow under test load, and a retry after a write that did land
-  // fails its condition, so it gets no timeouts.
+  // Lambda's time limit. `socketTimeout` is how long the socket may go idle, not the whole request's
+  // duration (the handler's `requestTimeout` only logs a warning). A local DynamoDB can be slow under
+  // test load, and a retry after a write that did land fails its condition, so it gets no timeouts.
   const endpointArgs: DynamoDBClientConfig = customEndpoint ? {
     credentials: { accessKeyId: 'foo', secretAccessKey: 'bar' },
     endpoint: process.env.DYNAMODB_ENDPOINT,
@@ -48,7 +48,7 @@ export function getConnectionParams(options?: DynamoDBClientConfig): DynamoDBCli
   } : {
     requestHandler: {
       connectionTimeout: 1_000,
-      requestTimeout: 3_000,
+      socketTimeout: 3_000,
     },
   }
   // Without a local endpoint, the region resolves as the AWS SDK's always does: Lambda sets AWS_REGION
