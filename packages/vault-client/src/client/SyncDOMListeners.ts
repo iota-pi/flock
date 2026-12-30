@@ -12,7 +12,8 @@ export interface SyncDOMListenersCallbacks {
   onReconnect: () => Promise<void> | void
   onVisibilityHidden: () => void
   /**
-   * The page's visibility: reported when it changes, and when the window gets focus. `returned` says the user just came back to the page (it became visible or got focus).
+   * The page's visibility: reported when it changes, and when the window gets focus. `returned` says
+   * the user just came back to the page (it became visible or got focus).
    */
   onVisibilityChange: (visible: boolean, returned: boolean) => void
   onKeyringChange: () => void

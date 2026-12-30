@@ -162,7 +162,6 @@ export class WorkerLifecycleManager {
   /** Closing the worker. A run, or another shutdown, waits for it so local data is never cleared under a live worker. */
   private activeShutdown: Promise<void> | null = null
   private lastKnownAccountId: string | null = null
-  private readonly pendingShutdownClearAccounts = new Set<string>()
 
   private readonly healthMonitor = new SyncWorkerHealthMonitor()
 
@@ -207,21 +206,6 @@ export class WorkerLifecycleManager {
     return accountId || this.getCurrentAccountId() || this.lastKnownAccountId || this.callbacks.getAccountId?.() || null
   }
 
-  requestClearOnShutdown(accountId?: string): void {
-    const target = this.resolveTargetAccountId(accountId)
-    if (target) {
-      this.pendingShutdownClearAccounts.add(target)
-      this.lastKnownAccountId = target
-    }
-  }
-
-  isClearingLocalData(accountId?: string): boolean {
-    if (accountId) {
-      return this.pendingShutdownClearAccounts.has(accountId)
-    }
-    return this.pendingShutdownClearAccounts.size > 0
-  }
-
   /** The worker's API, waiting while one is starting, retrying or restarting */
   async ensureReady(): Promise<SyncApi> {
     while (this.settled) {
@@ -236,8 +220,8 @@ export class WorkerLifecycleManager {
 
   /**
    * Makes this tab the account's active tab and starts a worker for it. A start that fails rejects,
-   * and is retried in the background, unless another tab has the account by then. Joins a worker for the account that is already running or on
-   * its way.
+   * and is retried in the background, unless another tab has the account by then. Joins a worker for
+   * the account that is already running or on its way.
    */
   initialize(accountId: string): Promise<void> {
     this.lastKnownAccountId = accountId
@@ -252,9 +236,6 @@ export class WorkerLifecycleManager {
   async shutdown(options?: WorkerShutdownOptions): Promise<void> {
     const accountId = this.resolveTargetAccountId(options?.accountId)
     const clearLocalData = Boolean(options?.clearLocalData)
-    if (clearLocalData && accountId) {
-      this.pendingShutdownClearAccounts.add(accountId)
-    }
     this.lastKnownAccountId = options?.accountId || this.getCurrentAccountId() || this.lastKnownAccountId
 
     this.dispatch({ type: 'shutdown' })
@@ -513,8 +494,8 @@ export class WorkerLifecycleManager {
       }
       await this.activeShutdown
       onClosed?.()
-      if (accountId && (clearLocalData || this.pendingShutdownClearAccounts.has(accountId))) {
-        await this.clearLocalData(accountId)
+      if (clearLocalData && accountId) {
+        await clearAccountLocalData(accountId)
       }
       return
     }
@@ -531,8 +512,6 @@ export class WorkerLifecycleManager {
   }
 
   private async performClose({ accountId, clearLocalData, internalRestart, onClosed }: CloseOptions): Promise<void> {
-    const shouldClearLocalData = clearLocalData || Boolean(accountId && this.pendingShutdownClearAccounts.has(accountId))
-
     this.healthMonitor.stopWorkerHeartbeat()
 
     const oldSession = this.session
@@ -544,7 +523,7 @@ export class WorkerLifecycleManager {
       try {
         await withTimeout(
           SYNC_TIMEOUTS.workerShutdown,
-          signal => untilAborted(oldSession.api.shutdown({ clearLocalData: shouldClearLocalData }), signal),
+          signal => untilAborted(oldSession.api.shutdown({ clearLocalData }), signal),
           { reason: new Error('Sync worker shutdown timed out') },
         )
       } catch (err) {
@@ -555,17 +534,8 @@ export class WorkerLifecycleManager {
 
     onClosed?.()
 
-    if (shouldClearLocalData && accountId) {
-      await this.clearLocalData(accountId)
-    }
-  }
-
-  /** Clears the account's local data, throwing `LocalDataCleanupError` if any of it remains */
-  private async clearLocalData(accountId: string): Promise<void> {
-    try {
+    if (clearLocalData && accountId) {
       await clearAccountLocalData(accountId)
-    } finally {
-      this.pendingShutdownClearAccounts.delete(accountId)
     }
   }
 }

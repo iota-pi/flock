@@ -99,7 +99,6 @@ export async function removeVaultFromDevice({ accountDeleted = false } = {}) {
   if (account) {
     // Before shutting down, so the other tabs' database connections close in time for the deletion
     announceVaultRemoved(account)
-    SyncBridge.requestClearOnShutdown(account)
   }
 
   try {
