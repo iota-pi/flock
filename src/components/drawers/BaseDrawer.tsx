@@ -116,6 +116,8 @@ interface SpecificProps {
   hideBackButton?: boolean,
   hideTypeIcon?: boolean,
   itemKey?: ItemId,
+  /** Accessible name for the drawer when it's a modal dialog */
+  label?: string,
   typeIcon?: MuiIconType,
 }
 export type { BaseProps as BaseDrawerProps }
@@ -132,6 +134,7 @@ function BaseDrawer({
   hideBackButton = false,
   hideTypeIcon = false,
   itemKey,
+  label,
   onBack,
   onClose,
   onUnmount,
@@ -220,6 +223,8 @@ function BaseDrawer({
       onKeyDown={handleKeyDown}
       open={open}
       permanent={permanentDrawer}
+      // A docked drawer has no role, so it can't be named
+      slotProps={{ paper: { 'aria-label': permanentDrawer ? undefined : label } }}
       variant={permanentDrawer ? 'permanent' : 'temporary'}
     >
       {permanentDrawer && (
