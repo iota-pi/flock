@@ -36,7 +36,7 @@ describe('SyncDOMListeners', () => {
   })
 
   it('handles online and offline events', async () => {
-    listeners.start(callbacks, { startedOnline: true })
+    listeners.start(callbacks)
 
     const onLineSpy = vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(false)
     window.dispatchEvent(new Event('offline'))
@@ -52,7 +52,7 @@ describe('SyncDOMListeners', () => {
   })
 
   it('handles visibility change to hidden', () => {
-    listeners.start(callbacks, { startedOnline: true })
+    listeners.start(callbacks)
 
     const visibilitySpy = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible')
     document.dispatchEvent(new Event('visibilitychange'))
@@ -66,32 +66,31 @@ describe('SyncDOMListeners', () => {
     expect(callbacks.onVisibilityHidden).toHaveBeenCalledTimes(2)
   })
 
-  it('reports the page visibility at start, on changes and on focus', () => {
+  it('reports the page visibility on changes and on focus', () => {
     const visibilitySpy = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden')
-    listeners.start(callbacks, { startedOnline: true })
-    expect(onVisibilityChange.mock.calls).toEqual([[false, false]])
+    listeners.start(callbacks)
 
     visibilitySpy.mockReturnValue('visible')
     document.dispatchEvent(new Event('visibilitychange'))
     window.dispatchEvent(new Event('focus'))
     // Leaving the page while it's still visible isn't the user coming back
     window.dispatchEvent(new Event('pagehide'))
-    expect(onVisibilityChange.mock.calls).toEqual([[false, false], [true, true], [true, true]])
+    expect(onVisibilityChange.mock.calls).toEqual([[true, true], [true, true]])
 
     visibilitySpy.mockReturnValue('hidden')
     document.dispatchEvent(new Event('visibilitychange'))
     window.dispatchEvent(new Event('focus'))
     expect(onVisibilityChange.mock.calls.at(-1)).toEqual([false, false])
-    expect(onVisibilityChange).toHaveBeenCalledTimes(4)
+    expect(onVisibilityChange).toHaveBeenCalledTimes(3)
   })
 
   it('stops reporting focus once stopped', () => {
     vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible')
-    listeners.start(callbacks, { startedOnline: true })
+    listeners.start(callbacks)
     listeners.stop()
 
     window.dispatchEvent(new Event('focus'))
-    expect(onVisibilityChange).toHaveBeenCalledTimes(1)
+    expect(onVisibilityChange).not.toHaveBeenCalled()
   })
 
   describe('user activity', () => {
@@ -105,7 +104,7 @@ describe('SyncDOMListeners', () => {
 
     it('reports input on the visible page at most once per throttle window', () => {
       vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible')
-      listeners.start(callbacks, { startedOnline: true })
+      listeners.start(callbacks)
 
       window.dispatchEvent(new Event('pointerdown'))
       window.dispatchEvent(new Event('keydown'))
@@ -123,7 +122,7 @@ describe('SyncDOMListeners', () => {
 
     it('ignores input while the page is hidden', () => {
       vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden')
-      listeners.start(callbacks, { startedOnline: true })
+      listeners.start(callbacks)
 
       window.dispatchEvent(new Event('keydown'))
       expect(onUserActivity).not.toHaveBeenCalled()
@@ -131,7 +130,7 @@ describe('SyncDOMListeners', () => {
 
     it('stops reporting input once stopped', () => {
       vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible')
-      listeners.start(callbacks, { startedOnline: true })
+      listeners.start(callbacks)
       listeners.stop()
 
       window.dispatchEvent(new Event('pointerdown'))
@@ -140,7 +139,7 @@ describe('SyncDOMListeners', () => {
   })
 
   it('handles storage events for the keyring cache key', () => {
-    listeners.start(callbacks, { startedOnline: true })
+    listeners.start(callbacks)
 
     window.dispatchEvent(new StorageEvent('storage', { key: 'OTHER_KEY' }))
     expect(callbacks.onKeyringChange).not.toHaveBeenCalled()
@@ -150,7 +149,7 @@ describe('SyncDOMListeners', () => {
   })
 
   it('handles BroadcastChannel vault events', async () => {
-    listeners.start(callbacks, { startedOnline: true })
+    listeners.start(callbacks)
 
     const channel = new BroadcastChannel(getVaultStorageNames().vaultEventsChannel)
     channel.postMessage({ type: 'OTHER_EVENT' })
@@ -174,7 +173,7 @@ describe('SyncDOMListeners', () => {
     const closeSpy = vi.spyOn(BroadcastChannel.prototype, 'close')
     const addSpies = [vi.spyOn(window, 'addEventListener'), vi.spyOn(document, 'addEventListener')]
 
-    listeners.start(callbacks, { startedOnline: true })
+    listeners.start(callbacks)
     const signals = addSpies.flatMap(spy => spy.mock.calls).map(([, , options]) => (
       (options as AddEventListenerOptions).signal
     ))
@@ -199,9 +198,8 @@ describe('SyncDOMListeners', () => {
   it('replaces the callbacks without listening twice when started again', () => {
     vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible')
     const restarted = { ...callbacks, onVisibilityChange: vi.fn(), onKeyringChange: vi.fn() }
-    listeners.start(callbacks, { startedOnline: true })
-    listeners.start(restarted, { startedOnline: true })
-    expect(restarted.onVisibilityChange.mock.calls).toEqual([[true, false]])
+    listeners.start(callbacks)
+    listeners.start(restarted)
 
     window.dispatchEvent(new StorageEvent('storage', { key: getVaultStorageNames().keyringCacheKey }))
     expect(restarted.onKeyringChange).toHaveBeenCalledTimes(1)
@@ -209,9 +207,9 @@ describe('SyncDOMListeners', () => {
   })
 
   it('listens again when started after a stop', () => {
-    listeners.start(callbacks, { startedOnline: true })
+    listeners.start(callbacks)
     listeners.stop()
-    listeners.start(callbacks, { startedOnline: true })
+    listeners.start(callbacks)
 
     window.dispatchEvent(new StorageEvent('storage', { key: getVaultStorageNames().keyringCacheKey }))
     expect(onKeyringChange).toHaveBeenCalledTimes(1)
@@ -240,7 +238,7 @@ describe('SyncDOMListeners', () => {
         ...callbacks,
         setOnlineState,
         onReconnect: onReconnectMock,
-      }, { startedOnline: true })
+      })
 
       vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(true)
       window.dispatchEvent(new Event('online'))
@@ -273,7 +271,7 @@ describe('SyncDOMListeners', () => {
         ...callbacks,
         setOnlineState,
         onReconnect: onReconnectMock,
-      }, { startedOnline: true })
+      })
 
       vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(false)
       window.dispatchEvent(new Event('offline'))
@@ -302,7 +300,7 @@ describe('SyncDOMListeners', () => {
         ...callbacks,
         setOnlineState,
         onReconnect: onReconnectMock,
-      }, { startedOnline: true })
+      })
 
       const onLineSpy = vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(true)
       window.dispatchEvent(new Event('online'))
@@ -341,7 +339,7 @@ describe('SyncDOMListeners', () => {
         ...callbacks,
         setOnlineState,
         onReconnect: onReconnectMock,
-      }, { startedOnline: true })
+      })
 
       vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(true)
       window.dispatchEvent(new Event('online'))
@@ -368,7 +366,7 @@ describe('SyncDOMListeners', () => {
         ...callbacks,
         setOnlineState,
         onReconnect: onReconnectMock,
-      }, { startedOnline: true })
+      })
 
       vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(true)
       window.dispatchEvent(new Event('online'))

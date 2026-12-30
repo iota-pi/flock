@@ -152,7 +152,7 @@ If any I/O throws and the poll still reports `'success'`, backoff resets while `
 
 **A quota 429 is not a failure.** Either quota (log bytes or storage) defers every outbound write for `outboundQuotaRetry` (10 min, `OutboundQuota`), and inbound work carries on. Otherwise every device of an account over a quota would stop pulling. Marks and dirty flags stay, and snapshots the deferral holds are due no sooner than it ends. Only a flush by the user or the page closing, or a new rewrite, lifts it sooner.
 
-**A refresh that gets no answer is an outage, not an auth failure.** Nothing restarts paused polling, so a device that paused because it couldn't reach the server would stop contacting it for good. So `handleSessionExpired` reports `unreachable` for a network or server error, and the poll returns `'failure'` and keeps retrying. The same goes for a refresh the main thread never answers, which is every refresh during startup.
+**A refresh that gets no answer is an outage, not an auth failure.** Nothing restarts paused polling, so a device that paused because it couldn't reach the server would stop contacting it for good. So `handleSessionExpired` reports `unreachable` for a network or server error, and the poll returns `'failure'` and keeps retrying. The same goes for a refresh the main thread doesn't answer within `tokenRefresh`.
 
 **When a manifest sync fails the poll.** A manifest that can't be fetched, or a snapshot request that fails as a whole (an outage, a 5xx, a rejected session, an outdated build: `isRequestFailure`), throws. The sync is then still due, so it's tried again with the poll's backoff, and fetches only what hasn't merged yet. Items that fail on their own (a snapshot that won't decrypt or hydrate, a missing key) only leave the sync incomplete, so one broken item can't block sync.
 
@@ -462,7 +462,9 @@ Inside the worker, components call each other through plain callbacks that `Sync
 
 `SyncWorkerHealthMonitor` only notices that a ready worker crashed or hung. `transitionLifecycle` (`workerLifecycleState.ts`) decides what happens next, for failed starts too, and `WorkerLifecycleManager` carries it out.
 
-**One worker runs one session.** Every start, retry, restart and account switch creates a new worker and calls `initRepo` on it once, and closing terminates it. So nothing in the worker is reset for a next session, and a second `initRepo` rejects. The page reports the tab's visibility only once the session is ready, so a tab that starts hidden counts as visible until then.
+**One worker runs one session.** Every start, retry, restart and account switch creates a new worker and calls `initRepo` on it once, and closing terminates it. So nothing in the worker is reset for a next session, and a second `initRepo` rejects.
+
+**The page can talk to a worker that is still starting.** `SyncBridgeService.initialize` starts listening (to the network, the tab's visibility, keyring changes and late logins) before anything else, and `withSyncApi` uses the worker from the moment it exists. A start reads the keyring once there's a worker, and the session token, online state and visibility as it goes, so each change is either in what it reads or passed on after it. Calls that need the session wait in the worker for `initRepo` (`SyncWorker.withContext`), but a new session token or key takes effect at once. The app's own calls still wait until the start has finished (`ensureReady`).
 
 **Noticing.** The monitor calls the worker's `ping` every 15s, except while the tab is hidden, and treats 30s of silence as a timeout. `ping` doesn't wait for the session, so only a blocked worker fails to answer. Two timeouts in a row mean the worker is hung, unless it showed other activity or the system slept. A ping that rejects, as when the worker closes, isn't a timeout.
 
@@ -481,7 +483,7 @@ A hang counts as a crash too, for the crashes that follow it. Giving up always l
 **A call ends with its worker.** Comlink settles a call only when its reply arrives, so on its own a call to a worker that is then terminated would wait forever, and so would whatever waits for it, such as locking. So `WorkerSession` rejects the calls its worker hasn't answered when it closes, with a `WorkerClosedError`:
 
 - **A change by the user is reported** as one that may not have been saved, and the app undoes what it showed. If the change was stored after all, the next worker sends the item's true state.
-- **What the bridge tells the worker is dropped** (`SyncBridgeService.withSyncApi`), because a new worker starts with the current keyring, session token and online state. The network may change while it starts, so `SyncDOMListeners.start` compares the state the worker was given with the current one, and handles a difference as the event it missed.
+- **What the bridge tells the worker is dropped** (`SyncBridgeService.withSyncApi`), because a new worker starts with the current keyring, session token, online state and visibility.
 - **A clean shutdown rarely leaves one unanswered,** because edits finish while the engine stops, and their replies arrive before the shutdown's. What's left is a batch too large to finish, or a worker that didn't stop in time, and those changes may really be lost.
 
 **A shutdown never waits for the health monitor.** Noticing a hung worker takes it over a minute, or until the tab is shown again, and locking can't leave the data on screen for that long. So `SyncBridgeService.shutdown` clears what the app shows before it waits for anything, then gives the worker `workerShutdown` (1s) to stop before terminating it:

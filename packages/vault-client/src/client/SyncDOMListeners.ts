@@ -12,8 +12,7 @@ export interface SyncDOMListenersCallbacks {
   onReconnect: () => Promise<void> | void
   onVisibilityHidden: () => void
   /**
-   * The page's visibility: reported when listening starts, when it changes, and when the window gets
-   * focus. `returned` says the user just came back to the page (it became visible or got focus).
+   * The page's visibility: reported when it changes, and when the window gets focus. `returned` says the user just came back to the page (it became visible or got focus).
    */
   onVisibilityChange: (visible: boolean, returned: boolean) => void
   onKeyringChange: () => void
@@ -31,19 +30,12 @@ export class SyncDOMListeners {
   private lastActivityReportAt = -Infinity
   private eventSequence = 0
 
-  /**
-   * Starts listening. When already listening (the worker restarted), only replaces the callbacks.
-   * `startedOnline` is the online state the worker was started with. A change since then is handled now,
-   * since its event came before anything listened, or before the worker could be told.
-   */
-  start(callbacks: SyncDOMListenersCallbacks, { startedOnline }: { startedOnline: boolean }): void {
+  /** Starts listening. When already listening, only replaces the callbacks. */
+  start(callbacks: SyncDOMListenersCallbacks): void {
     this.callbacks = callbacks
-    if (!this.listening) {
-      this.listening = new AbortController()
-      this.addListeners(this.listening.signal)
-    }
-    callbacks.onVisibilityChange(document.visibilityState !== 'hidden', false)
-    if (getOnlineState() !== startedOnline) this.reportNetworkChange()
+    if (this.listening) return
+    this.listening = new AbortController()
+    this.addListeners(this.listening.signal)
   }
 
   private reportNetworkChange(): void {

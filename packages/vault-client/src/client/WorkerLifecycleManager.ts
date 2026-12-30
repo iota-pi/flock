@@ -78,8 +78,6 @@ function untilClosed(api: SyncApi, closed: AbortSignal): SyncApi {
 class WorkerSession {
   /** Its calls reject with a `WorkerClosedError` if the session closes before the worker answers */
   readonly api: SyncApi
-  /** The online state the worker was last given as it started */
-  startedOnline = true
   private readonly closed = new AbortController()
   private readonly eventChannel = new MessageChannel()
 
@@ -115,11 +113,7 @@ export interface WorkerLifecycleCallbacks {
   createWorker: () => Worker
   telemetry?: SyncTelemetry
   onEvent: (event: ClientEvent) => void
-  /**
-   * The worker is ready. `startedOnline` is the online state it was given as it started, which the
-   * device may have left since: nothing told the worker of a change until now.
-   */
-  onReady?: (details: { startedOnline: boolean }) => void
+  onReady?: () => void
   /**
    * The worker is closing. `internalRestart` means a new one is starting in its place, for another
    * account, or that another tab displaced it: either way what the app shows stays.
@@ -182,8 +176,16 @@ export class WorkerLifecycleManager {
     this.healthMonitor.recordActivity()
   }
 
+  /**
+   * The current worker's API, even while it's starting: its calls then wait in the worker for `initRepo`
+   * (see `SyncWorker.withContext`). `ensureReady` waits for the first items to load too.
+   */
   getSyncApi(): SyncApi | null {
-    return this.state.phase.kind === 'ready' ? this.session?.api ?? null : null
+    return this.session?.api ?? null
+  }
+
+  isStarting(): boolean {
+    return this.state.phase.kind === 'starting'
   }
 
   getCurrentAccountId(): string | null {
@@ -368,13 +370,11 @@ export class WorkerLifecycleManager {
         this.callbacks.onStatusChange('connecting')
         await takeOverActiveTab(accountId)
         throwIfSuperseded(isCurrent)
-        const vaultKey = await exportKeyringData()
-        throwIfSuperseded(isCurrent)
 
         session = this.startSession()
         await untilWorkerFails(
           session.worker,
-          this.initSession(session, { accountId, vaultKey, signal, isCurrent }),
+          this.initSession(session, { accountId, signal, isCurrent }),
         )
         this.dispatch({ type: 'runSucceeded', run: id })
         return
@@ -438,30 +438,29 @@ export class WorkerLifecycleManager {
   /** Opens the account's docs in a new session's worker and loads its items */
   private async initSession(
     session: WorkerSession,
-    { accountId, vaultKey, signal, isCurrent }: {
+    { accountId, signal, isCurrent }: {
       accountId: string
-      vaultKey: Parameters<SyncApi['initRepo']>[1]
       signal: AbortSignal
       isCurrent: () => boolean
     },
   ): Promise<void> {
     const { api } = session
+    // Once there's a worker to tell, so a key that arrives after this reaches it (`updateVaultKey`)
+    const vaultKey = await exportKeyringData()
+    throwIfSuperseded(isCurrent)
     await untilAborted(
       api.initRepo(accountId, vaultKey, {
         authToken: getVaultSession() || null,
       }),
       signal,
     )
-    // The bridge only forwards tokens once the session is ready, so this delivers one refreshed while
-    // initRepo was running
-    const authToken = getVaultSession()
-    if (authToken) {
-      await untilAborted(api.updateAuthToken(authToken), signal)
-    }
     throwIfSuperseded(isCurrent)
 
-    session.startedOnline = getOnlineState()
-    await untilAborted(api.setOnlineState(session.startedOnline), signal)
+    // The page's state from here on. The bridge passes on every later change.
+    await untilAborted(Promise.all([
+      api.setOnlineState(getOnlineState()),
+      api.setVisibility(document.visibilityState !== 'hidden', false),
+    ]), signal)
     throwIfSuperseded(isCurrent)
 
     await untilAborted(api.bootstrapItems(), signal)
@@ -472,7 +471,7 @@ export class WorkerLifecycleManager {
   private onRunReady(): void {
     const { session } = this
     if (!session) return
-    this.callbacks.onReady?.({ startedOnline: session.startedOnline })
+    this.callbacks.onReady?.()
     this.callbacks.onSyncWarning?.(null)
     this.watchHealth(session)
   }

@@ -233,6 +233,81 @@ describe('SyncBridge', () => {
     })
   })
 
+  describe('other changes on the page while the worker is starting', () => {
+    /** Starts sync, and holds it once the worker is opening the account's docs or loading its items */
+    async function holdStart(during: 'initRepo' | 'bootstrapItems') {
+      const step = Promise.withResolvers<void>()
+      mockSyncApi[during].mockClear().mockReturnValueOnce(step.promise)
+      const started = SyncBridge.initialize('test-account')
+      await vi.waitFor(() => expect(mockSyncApi[during]).toHaveBeenCalled())
+      vi.mocked(mockSyncApi.updateVaultKey).mockClear()
+      mockSyncApi.updateAuthToken.mockClear()
+      return {
+        finish: async () => {
+          step.resolve()
+          await started
+        },
+        fail: async () => {
+          step.reject(new Error('could not start'))
+          await started.catch(() => {})
+        },
+      }
+    }
+
+    const rotateInAnotherTab = () => {
+      window.dispatchEvent(new StorageEvent('storage', { key: getVaultStorageNames().keyringCacheKey }))
+    }
+
+    it.each(['initRepo', 'bootstrapItems'] as const)('passes on a key rotated in another tab during %s', async during => {
+      const start = await holdStart(during)
+      rotateInAnotherTab()
+      await vi.waitFor(() => expect(mockSyncApi.updateVaultKey).toHaveBeenCalledExactlyOnceWith('reloaded-key'))
+      await start.finish()
+    })
+
+    it('reads the keyring again for a key rotated before there is a worker', async () => {
+      const started = SyncBridge.initialize('test-account')
+      rotateInAnotherTab()
+      expect(vaultModule.reloadKeyringFromStorage).toHaveBeenCalledTimes(1)
+      await started
+    })
+
+    it('fetches a key the worker lacks and passes it on', async () => {
+      const start = await holdStart('bootstrapItems')
+      vi.mocked(vaultModule.hasVaultKey).mockReturnValueOnce(false)
+      lastEventPort!.postMessage({ type: 'keyVersionMissing', kver: '3' })
+      await vi.waitFor(() => expect(mockSyncApi.updateVaultKey).toHaveBeenCalledWith('reloaded-key'))
+      expect(vaultModule.syncKeyringFromServer).toHaveBeenCalledWith('test-account')
+      await start.finish()
+    })
+
+    it('answers a request for a new session token', async () => {
+      const start = await holdStart('bootstrapItems')
+      vi.mocked(sessionModule.getVaultSession).mockReturnValue('new-session')
+      lastEventPort!.postMessage({ type: 'tokenRefreshNeeded' })
+      await vi.waitFor(() => expect(mockSyncApi.updateAuthToken).toHaveBeenCalledExactlyOnceWith('new-session'))
+      await start.finish()
+    })
+
+    it('tells the worker the page was hidden, before it loads the items', async () => {
+      vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden')
+      mockSyncApi.setVisibility.mockClear()
+      const start = await holdStart('bootstrapItems')
+      expect(mockSyncApi.setVisibility).toHaveBeenCalledWith(false, false)
+      await start.finish()
+    })
+
+    it('logs nothing for a page event that a failed start rejects', async () => {
+      const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
+      const start = await holdStart('initRepo')
+      mockSyncApi.setVisibility.mockRejectedValueOnce(new Error('could not start'))
+      window.dispatchEvent(new Event('focus'))
+      await flushPromises()
+      expect(errorSpy).not.toHaveBeenCalled()
+      await start.fail()
+    })
+  })
+
   describe('reconnect coordination', () => {
     it('coordinates session recovery, warning clearing, sync flush, and reencryption on reconnect', async () => {
       vi.mocked(attemptSessionRecovery).mockResolvedValue(true)
@@ -934,8 +1009,9 @@ describe('SyncBridge', () => {
 
     it('logs no error for a page event the worker leaves unanswered when it shuts down', async () => {
       const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
-      mockSyncApi.setVisibility.mockImplementationOnce(unanswered)
       await SyncBridge.initialize('test-account')
+      mockSyncApi.setVisibility.mockClear().mockImplementationOnce(unanswered)
+      window.dispatchEvent(new Event('focus'))
       expect(mockSyncApi.setVisibility).toHaveBeenCalled()
 
       await SyncBridge.shutdown()

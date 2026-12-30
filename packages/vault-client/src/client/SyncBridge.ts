@@ -106,37 +106,8 @@ export class SyncBridgeService<TDoc extends VaultDoc = VaultDoc, TMeta extends V
       onDisplaced: () => {
         this.sink.onDisplaced?.()
       },
-      onReady: ({ startedOnline }) => {
+      onReady: () => {
         this.localDataFailures.clear()
-        this.stopLateSessionListener ??= onLateSession(() => {
-          fireAndForget(this.handleLateSession(), 'SyncBridge:handleLateSession')
-        })
-        this.domListeners.start({
-          setOnlineState: async isOnline => {
-            this.telemetry.setTag('online', isOnline)
-            this.telemetry.addBreadcrumb({
-              category: 'network',
-              message: isOnline ? 'Network online' : 'Network offline',
-              level: isOnline ? 'info' : 'warning',
-            })
-            await this.withSyncApi(api => api.setOnlineState(isOnline))
-          },
-          onReconnect: async () => {
-            await this.handleReconnect()
-          },
-          onVisibilityHidden: () => {
-            fireAndForget(this.withSyncApi(api => api.onPageHidden()), 'SyncBridge:onPageHidden')
-          },
-          onVisibilityChange: (visible, returned) => {
-            fireAndForget(this.withSyncApi(api => api.setVisibility(visible, returned)), 'SyncBridge:setVisibility')
-          },
-          onUserActivity: () => {
-            fireAndForget(this.withSyncApi(api => api.reportActivity()), 'SyncBridge:reportActivity')
-          },
-          onKeyringChange: () => {
-            fireAndForget(this.handleKeyringUpdate(), 'SyncBridge:handleKeyringUpdate')
-          },
-        }, { startedOnline })
       },
       onShutdownCleanup: shutdownOptions => {
         if (!shutdownOptions?.internalRestart) {
@@ -151,6 +122,39 @@ export class SyncBridgeService<TDoc extends VaultDoc = VaultDoc, TMeta extends V
           this.keyringUpdateGuard.clear()
           this.pendingMissingKeyVersions.clear()
         }
+      },
+    })
+  }
+
+  /** Listens to the page and to logins from the start of sync until a shutdown, whatever the worker is doing */
+  private listen(): void {
+    this.stopLateSessionListener ??= onLateSession(() => {
+      fireAndForget(this.handleLateSession(), 'SyncBridge:handleLateSession')
+    })
+    this.domListeners.start({
+      setOnlineState: async isOnline => {
+        this.telemetry.setTag('online', isOnline)
+        this.telemetry.addBreadcrumb({
+          category: 'network',
+          message: isOnline ? 'Network online' : 'Network offline',
+          level: isOnline ? 'info' : 'warning',
+        })
+        await this.withSyncApi(api => api.setOnlineState(isOnline))
+      },
+      onReconnect: async () => {
+        await this.handleReconnect()
+      },
+      onVisibilityHidden: () => {
+        fireAndForget(this.withSyncApi(api => api.onPageHidden()), 'SyncBridge:onPageHidden')
+      },
+      onVisibilityChange: (visible, returned) => {
+        fireAndForget(this.withSyncApi(api => api.setVisibility(visible, returned)), 'SyncBridge:setVisibility')
+      },
+      onUserActivity: () => {
+        fireAndForget(this.withSyncApi(api => api.reportActivity()), 'SyncBridge:reportActivity')
+      },
+      onKeyringChange: () => {
+        fireAndForget(this.handleKeyringUpdate(), 'SyncBridge:handleKeyringUpdate')
       },
     })
   }
@@ -312,17 +316,19 @@ export class SyncBridgeService<TDoc extends VaultDoc = VaultDoc, TMeta extends V
   }
 
   /**
-   * Tells the worker something if it's running, and does nothing otherwise. A worker that closes before
-   * it answers counts as not running, because a new one gets the current keyring, session token and
-   * online state as it starts, and the page's visibility once it's ready.
+   * Tells the worker something if there is one, even while it's starting, and does nothing otherwise. A
+   * worker that closes before it answers, or that fails to start, counts as not running, because a new
+   * one gets the current keyring, session token, online state and visibility as it starts.
    */
   private async withSyncApi(fn: (api: SyncApi) => Promise<void>): Promise<void> {
     const api = this.lifecycleManager.getSyncApi()
     if (!api) return
+    const isStarting = this.lifecycleManager.isStarting()
     try {
       await fn(api)
     } catch (error) {
-      if (!(error instanceof WorkerClosedError)) throw error
+      // A start that fails rejects what was waiting for it, and is reported and retried itself
+      if (!isStarting && !(error instanceof WorkerClosedError)) throw error
     }
   }
 
@@ -349,6 +355,8 @@ export class SyncBridgeService<TDoc extends VaultDoc = VaultDoc, TMeta extends V
   initialize(accountId: string): Promise<void> {
     this.telemetry.setUser(accountId)
     this.telemetry.setTag('accountId', accountId)
+    // First, so that nothing that changes from here on is missed: the start reads the keyring and session later
+    this.listen()
     return this.lifecycleManager.initialize(accountId)
   }
 
