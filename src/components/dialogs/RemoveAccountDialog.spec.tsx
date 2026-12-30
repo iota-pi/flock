@@ -1,7 +1,6 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import type { UnsyncedChanges } from '@vault/client'
 import RemoveAccountDialog from './RemoveAccountDialog'
-import { SyncBridge } from '../../app/vault/syncBridge'
 import * as syncBridgeModule from '../../app/vault/syncBridge'
 import { spyOnExports } from '../../utils/testUtils'
 
@@ -93,9 +92,10 @@ describe('RemoveAccountDialog', () => {
 
     rerender(<RemoveAccountDialog open={false} onCancel={onCancel} onConfirm={onConfirm} onExport={onExport} />)
     await waitFor(() => expect(screen.queryByRole('checkbox')).toBeNull())
+    const checksBefore = getUnsyncedChanges.mock.calls.length
     rerender(<RemoveAccountDialog open onCancel={onCancel} onConfirm={onConfirm} onExport={onExport} />)
 
-    await waitFor(() => expect(SyncBridge.getUnsyncedChanges).toHaveBeenCalledTimes(2))
+    await waitFor(() => expect(getUnsyncedChanges.mock.calls.length).toBeGreaterThan(checksBefore))
     expect(((await screen.findByRole('checkbox')) as HTMLInputElement).checked).toBe(false)
     expect(confirmButton().disabled).toBe(true)
   })

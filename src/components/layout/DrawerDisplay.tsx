@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo } from 'react'
+import { useCallback, useEffect, useMemo, useRef } from 'react'
 import { useLocation, useNavigate } from 'react-router'
 import type { Theme } from '@mui/material/styles'
 import useMediaQuery from '@mui/material/useMediaQuery'
@@ -44,6 +44,8 @@ function useDrawerRouting(activeDrawer: DrawerData | null) {
   )
 
   const prevDrawer = usePrevious(activeDrawer)
+  // StrictMode runs the effect twice on mount, which would add two history entries
+  const routedDrawerRef = useRef<DrawerData | null>(null)
 
   useEffect(
     () => {
@@ -54,7 +56,9 @@ function useDrawerRouting(activeDrawer: DrawerData | null) {
 
       // Drawer was opened or its item changed programmatically
       if (activeDrawer && activeDrawer !== prevDrawer) {
-        if (isHashRouted && activeItemId && activeItemId !== currentHash) {
+        const isRouted = routedDrawerRef.current === activeDrawer
+        routedDrawerRef.current = activeDrawer
+        if (!isRouted && isHashRouted && activeItemId && activeItemId !== currentHash) {
           const replace = !!prevHash
           navigate(`#${activeItemId}`, {
             replace,

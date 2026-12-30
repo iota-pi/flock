@@ -1,4 +1,4 @@
-import type { CSSProperties, HTMLAttributes } from 'react'
+import type { CSSProperties, HTMLAttributes, Key } from 'react'
 import OptionComponent from './Option'
 import type { AnySearchable } from './types'
 
@@ -11,7 +11,7 @@ interface SearchableRowSettings {
   selected: boolean,
 }
 
-export type PropsAndOption = [HTMLAttributes<HTMLLIElement>, AnySearchable, SearchableRowSettings]
+export type PropsAndOption = [HTMLAttributes<HTMLLIElement> & { key?: Key }, AnySearchable, SearchableRowSettings]
 
 interface SearchableRowProps {
   itemData: PropsAndOption[],
@@ -24,11 +24,10 @@ export default function SearchableRow(
   props: SearchableRowProps,
 ) {
   const { itemData, index, measureRef, style } = props
-  const [optionProps, option, settings] = itemData[index]
+  const [{ key: _, ...optionProps }, option, settings] = itemData[index]
 
   return (
     <li
-      key={option.id}
       {...optionProps}
       style={style}
       ref={measureRef}

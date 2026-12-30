@@ -9,12 +9,15 @@ import { type RefObject, useEffect, useRef } from 'react'
  */
 export function useInitialFocus(ref: RefObject<HTMLElement | null>, enabled: boolean) {
   const enabledOnMountRef = useRef(enabled)
+  const previousRef = useRef<Element | null>(null)
 
   useEffect(
     () => {
       if (!enabledOnMountRef.current) return
 
-      const previous = document.activeElement
+      // StrictMode runs this twice, and by the second time the element itself has focus
+      if (document.activeElement !== ref.current) previousRef.current = document.activeElement
+      const previous = previousRef.current
       // A drawer may still be sliding in, and scrolling to the field would disrupt that
       ref.current?.focus({ preventScroll: true })
 

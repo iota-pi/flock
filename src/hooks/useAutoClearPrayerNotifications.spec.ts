@@ -87,7 +87,7 @@ describe('useAutoClearPrayerNotifications', () => {
 
     renderHook(() => useAutoClearPrayerNotifications())
 
-    expect(clearReminderNotifications).toHaveBeenCalledTimes(1)
+    expect(clearReminderNotifications).toHaveBeenCalled()
     expect(snoozeReminders).toHaveBeenCalledWith('test-account')
   })
 
@@ -96,7 +96,7 @@ describe('useAutoClearPrayerNotifications', () => {
 
     const { rerender } = renderHook(() => useAutoClearPrayerNotifications())
 
-    expect(clearReminderNotifications).toHaveBeenCalledTimes(1)
+    expect(clearReminderNotifications).toHaveBeenCalled()
     expect(snoozeReminders).toHaveBeenCalledTimes(1)
 
     rerender()
@@ -111,7 +111,7 @@ describe('useAutoClearPrayerNotifications', () => {
 
     renderHook(() => useAutoClearPrayerNotifications())
 
-    expect(clearReminderNotifications).toHaveBeenCalledTimes(1)
+    expect(clearReminderNotifications).toHaveBeenCalled()
     expect(snoozeReminders).not.toHaveBeenCalled()
   })
 })

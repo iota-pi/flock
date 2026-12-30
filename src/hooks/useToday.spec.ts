@@ -63,7 +63,6 @@ describe('useToday', () => {
     })
 
     it('shares the same interval across multiple hooks', () => {
-      const setIntervalSpy = vi.spyOn(global, 'setInterval')
       vi.setSystemTime(new Date('2025-12-04T10:00:00'))
       __test__.reset()
 
@@ -73,14 +72,11 @@ describe('useToday', () => {
       // Both hooks should return the same date
       expect(result1.current.getTime()).toBe(result2.current.getTime())
 
-      // Only one interval should have been created
-      expect(setIntervalSpy).toHaveBeenCalledTimes(1)
-
-      setIntervalSpy.mockRestore()
+      // Only one interval should be running
+      expect(vi.getTimerCount()).toBe(1)
     })
 
     it('cleans up interval when all hooks unmount', () => {
-      const clearIntervalSpy = vi.spyOn(global, 'clearInterval')
       vi.setSystemTime(new Date('2025-12-04T10:00:00'))
       __test__.reset()
 
@@ -89,15 +85,13 @@ describe('useToday', () => {
 
       // Interval should not be cleared when only one unmounts
       unmount1()
-      expect(clearIntervalSpy).not.toHaveBeenCalled()
+      expect(vi.getTimerCount()).toBe(1)
       expect(__test__.getListenerCount()).toBe(1)
 
       // Interval should be cleared when last hook unmounts
       unmount2()
-      expect(clearIntervalSpy).toHaveBeenCalled()
+      expect(vi.getTimerCount()).toBe(0)
       expect(__test__.getListenerCount()).toBe(0)
-
-      clearIntervalSpy.mockRestore()
     })
 
     it('all hooks update when day changes', () => {
