@@ -1,5 +1,5 @@
 import { GetCommand, PutCommand } from '@aws-sdk/lib-dynamodb'
-import { generateItemId, type ItemId } from '@vault/shared'
+import { generateItemId } from '@vault/shared'
 import DynamoDriver from './driver'
 import { generateAccountId } from '../../util'
 import { persistSnapshots } from '../../services/snapshotService'
@@ -11,38 +11,44 @@ function encrypted(content: string) {
   return { iv: `iv-${content}`, cipher: Buffer.from(content).toString('base64'), kver: '2', format: 2 as const }
 }
 
-describe('DynamoDriver version-checked writes', () => {
-  let account: string
-  let item: ItemId
+/**
+ * A new item, with what a test needs to write and read it. Each test makes its own rather than sharing
+ * variables that a `beforeEach` sets: a test that times out runs on, and would write to the next one's item.
+ */
+function newItem() {
+  const account = generateAccountId(10)
+  const item = generateItemId()
+  return {
+    account,
+    item,
 
+    live(content: string): VaultItem {
+      return { account, item, metadata: { iv: '' }, snapshot: encrypted(content), heads: encrypted(`${content}-heads`) }
+    },
+
+    /** The item's row as stored, or undefined */
+    async readRow() {
+      const { Item } = await driver.client.send(new GetCommand({
+        TableName: driver.tables.items,
+        Key: { account, item },
+        ConsistentRead: true,
+      }))
+      return Item
+    },
+
+    async writeRow(attributes: Record<string, unknown>) {
+      await driver.client.send(new PutCommand({ TableName: driver.tables.items, Item: { account, item, ...attributes } }))
+    },
+  }
+}
+
+describe('DynamoDriver version-checked writes', () => {
   beforeAll(() => {
     driver.connect()
   })
 
-  beforeEach(() => {
-    account = generateAccountId(10)
-    item = generateItemId()
-  })
-
-  function live(content: string): VaultItem {
-    return { account, item, metadata: { iv: '' }, snapshot: encrypted(content), heads: encrypted(`${content}-heads`) }
-  }
-
-  /** The item's row as stored, or undefined */
-  async function readRow() {
-    const { Item } = await driver.client.send(new GetCommand({
-      TableName: driver.tables.items,
-      Key: { account, item },
-      ConsistentRead: true,
-    }))
-    return Item
-  }
-
-  async function writeRow(attributes: Record<string, unknown>) {
-    await driver.client.send(new PutCommand({ TableName: driver.tables.items, Item: { account, item, ...attributes } }))
-  }
-
   it('leaves the row as it was when its version is newer, returning its version and heads', async () => {
+    const { item, live, readRow } = newItem()
     await driver.set(live('one'))
     await driver.set(live('two'))
     const before = await readRow()
@@ -58,6 +64,7 @@ describe('DynamoDriver version-checked writes', () => {
   })
 
   it('writes over the version it was built on', async () => {
+    const { live, readRow } = newItem()
     await driver.set(live('one'))
 
     const result = await driver.set(live('two'), { baseVersion: 1 })
@@ -67,10 +74,12 @@ describe('DynamoDriver version-checked writes', () => {
   })
 
   it('creates an item from base version 0', async () => {
+    const { live } = newItem()
     await expect(driver.set(live('one'), { baseVersion: 0 })).resolves.toMatchObject({ version: 1 })
   })
 
   it('overwrites any version without a base version', async () => {
+    const { live, readRow } = newItem()
     await driver.set(live('one'))
     await driver.set(live('two'))
 
@@ -79,6 +88,7 @@ describe('DynamoDriver version-checked writes', () => {
   })
 
   it('writes over a legacy row that has no version', async () => {
+    const { live, readRow, writeRow } = newItem()
     await writeRow({ cipher: 'legacy', metadata: { iv: 'iv-1' } })
 
     const result = await driver.set(live('one'), { baseVersion: 0 })
@@ -88,6 +98,7 @@ describe('DynamoDriver version-checked writes', () => {
   })
 
   it('reports a conflict with a legacy row that has a version but no snapshot', async () => {
+    const { item, live, writeRow } = newItem()
     await writeRow({ cipher: 'legacy', metadata: { iv: 'iv-1' }, version: 4 })
 
     const result = await driver.set(live('one'), { baseVersion: 3 })
@@ -99,6 +110,7 @@ describe('DynamoDriver version-checked writes', () => {
     ['its metadata', { metadata: { iv: '', deleted: true } }],
     ['the legacy top-level attribute', { metadata: { iv: '' }, deleted: true }],
   ])('keeps an item deleted by %s, without a conflict', async (_name, deletion) => {
+    const { live, readRow, writeRow } = newItem()
     await writeRow({ ...deletion, version: 5 })
 
     const result = await driver.set(live('late'), { baseVersion: 1 })
@@ -110,6 +122,7 @@ describe('DynamoDriver version-checked writes', () => {
   })
 
   it('deletes an item whatever version it has', async () => {
+    const { live, readRow } = newItem()
     await driver.set(live('one'))
     await driver.set(live('two'))
 
@@ -120,6 +133,7 @@ describe('DynamoDriver version-checked writes', () => {
   })
 
   it('lets exactly one of two concurrent uploads from the same version through', async () => {
+    const { item, live, readRow } = newItem()
     await driver.set(live('base'))
 
     const results = await Promise.all(['left', 'right'].map(async content => (
@@ -136,6 +150,7 @@ describe('DynamoDriver version-checked writes', () => {
   })
 
   it('adds nothing to the storage used, and logs only counts, for a conflict', async () => {
+    const { account, item } = newItem()
     await driver.createAccount({ account, authToken: 'token', salt: 'salt', iterations: 1000 })
     const logged = (['error', 'warn', 'info', 'log'] as const).map(level => vi.spyOn(console, level).mockImplementation(() => {}))
     const put = (content: string, baseVersion?: number) => persistSnapshots(driver, {
