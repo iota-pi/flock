@@ -1,4 +1,4 @@
-import { SyncWorkerContext } from './SyncWorkerContext'
+import { SyncWorkerContext, type SyncWorkerContextConfig } from './SyncWorkerContext'
 import { SyncApiClient } from './SyncApiClient'
 import { INBOUND_MESSAGE_RESOLVABLE_KINDS } from './RecoveryManager'
 import { ClientEventHub } from './SyncEventHub'
@@ -83,6 +83,18 @@ function readSnapshotFetcherDeps(ctx: SyncWorkerContext): SnapshotFetcherDeps {
 /** The cap the context gave its data version tracker */
 function readMaxDeviceVersion(ctx: SyncWorkerContext): () => Promise<number> {
   return depsOf<{ maxDeviceVersion: () => Promise<number> }>(ctx.services.dataVersionTracker).maxDeviceVersion
+}
+
+const builtContexts: SyncWorkerContext[] = []
+
+/**
+ * A context that's shut down after the test. Left running, its timers would go on opening databases
+ * in whichever spec files run next in the worker, which share its globals.
+ */
+function buildContext(config: SyncWorkerContextConfig): SyncWorkerContext {
+  const context = new SyncWorkerContext(config)
+  builtContexts.push(context)
+  return context
 }
 
 /** The dependencies the context gave one of the mocked components */
@@ -196,6 +208,10 @@ beforeEach(() => {
   })
 })
 
+afterEach(async () => {
+  await Promise.all(builtContexts.splice(0).map(context => context.shutdown()))
+})
+
 describe('SyncWorkerContext', () => {
   let context: SyncWorkerContext
   let clientEventHub: ClientEventHub
@@ -205,7 +221,7 @@ describe('SyncWorkerContext', () => {
     mockHasIndex.mockResolvedValue(false)
     clientEventHub = new ClientEventHub()
 
-    context = new SyncWorkerContext({
+    context = buildContext({
       accountId: 'test-account',
       keys: createMockKeyProvider(),
       clientEventHub,
@@ -238,7 +254,7 @@ describe('SyncWorkerContext', () => {
 
   describe('loading the item records', () => {
     function createContext() {
-      return new SyncWorkerContext({
+      return buildContext({
         accountId: 'test-account',
         keys: createMockKeyProvider(),
         clientEventHub,
@@ -407,7 +423,7 @@ describe('SyncWorkerContext', () => {
 
   describe('manual recovery event handling', () => {
     async function createContext() {
-      const ctx = new SyncWorkerContext({
+      const ctx = buildContext({
         accountId: 'test-account',
         keys: createMockKeyProvider(),
         clientEventHub: new ClientEventHub(),
@@ -633,7 +649,7 @@ describe('SyncWorkerContext', () => {
   })
 
   it('delegates initialize and shutdown to lifecycle manager', async () => {
-    const ctx = new SyncWorkerContext({
+    const ctx = buildContext({
       accountId: 'test-account-lifecycle',
       keys: createMockKeyProvider(),
       clientEventHub,
@@ -652,7 +668,7 @@ describe('SyncWorkerContext', () => {
   describe('local encryption', () => {
     function createSealingContext() {
       const localKeys = { activeVersion: '1' } as any
-      const ctx = new SyncWorkerContext({
+      const ctx = buildContext({
         accountId: 'test-account-sealed',
         keys: createMockKeyProvider(),
         localKeys,
@@ -705,7 +721,7 @@ describe('SyncWorkerContext', () => {
         context.onRetiring?.()
         return { retired: false }
       })
-      const ctx = new SyncWorkerContext({
+      const ctx = buildContext({
         accountId: 'test-account-sealed',
         keys: createMockKeyProvider(),
         localKeys: { activeVersion: '2' } as any,
@@ -752,7 +768,7 @@ describe('SyncWorkerContext', () => {
         const plaintext = new VaultIndexedDBStorageAdapter(getAutomergeDBName(accountId))
         await plaintext.save(chunkKey, chunk)
         await plaintext.close()
-        const ctx = new SyncWorkerContext({
+        const ctx = buildContext({
           accountId,
           keys: createMockKeyProvider(),
           localKeys: keyring,
@@ -793,7 +809,7 @@ describe('SyncWorkerContext', () => {
   describe('device level while local data is being sealed', () => {
     async function createTrackedContext(local: { mode: string, retired: boolean }) {
       mockOpenLocalStorage.mockResolvedValueOnce({ ...local, storage: { close: vi.fn() } })
-      const ctx = new SyncWorkerContext({
+      const ctx = buildContext({
         accountId: 'test-account-level',
         keys: createMockKeyProvider(),
         clientEventHub,
@@ -828,7 +844,7 @@ describe('SyncWorkerContext', () => {
 
     async function createContext(accountId: string, minDataVersion?: number, legacy: LegacyHooks = {}) {
       mockOpenLocalStorage.mockResolvedValueOnce({ mode: 'sealed', retired: true, storage: { close: vi.fn() } })
-      const ctx = new SyncWorkerContext({
+      const ctx = buildContext({
         accountId,
         keys: createMockKeyProvider(),
         clientEventHub,
@@ -889,7 +905,7 @@ describe('SyncWorkerContext', () => {
         }),
       }
       mockOpenLocalStorage.mockResolvedValueOnce({ mode: 'sealed', retired: true, cipher, storage })
-      const ctx = new SyncWorkerContext({
+      const ctx = buildContext({
         accountId: 'test-account-rewrap',
         keys: createMockKeyProvider(),
         localKeys: keyring,
@@ -943,7 +959,7 @@ describe('SyncWorkerContext', () => {
 
   describe('unreadable local documents', () => {
     async function createContextWithOpenFailures() {
-      const ctx = new SyncWorkerContext({
+      const ctx = buildContext({
         accountId: 'test-account-unreadable',
         keys: createMockKeyProvider(),
         clientEventHub,
@@ -993,7 +1009,7 @@ describe('SyncWorkerContext', () => {
 
   describe('migrateLocalData', () => {
     function createMigratingContext(migrateLocalData: (accountId: string) => Promise<void>) {
-      return new SyncWorkerContext({
+      return buildContext({
         accountId: 'test-account-migrate',
         keys: createMockKeyProvider(),
         clientEventHub,
@@ -1109,7 +1125,7 @@ describe('SyncWorkerContext', () => {
 
   describe('device data version gate', () => {
     function createGatedContext(options: { hasLegacyLocalData?: () => Promise<boolean> } = {}) {
-      const ctx = new SyncWorkerContext({
+      const ctx = buildContext({
         accountId: 'test-account-gated',
         keys: createMockKeyProvider(),
         clientEventHub,
@@ -1125,7 +1141,7 @@ describe('SyncWorkerContext', () => {
       mockReadDeviceDataVersion.mockResolvedValueOnce(0)
       const emitSpy = vi.spyOn(clientEventHub, 'emit')
       const migrate = vi.fn()
-      const ctx = new SyncWorkerContext({
+      const ctx = buildContext({
         accountId: 'test-account-gated',
         keys: createMockKeyProvider(),
         clientEventHub,
@@ -1172,7 +1188,7 @@ describe('SyncWorkerContext', () => {
     })
 
     it('does not check the level without a minimum', async () => {
-      const ctx = new SyncWorkerContext({
+      const ctx = buildContext({
         accountId: 'test-account-ungated',
         keys: createMockKeyProvider(),
         clientEventHub,
@@ -1190,7 +1206,7 @@ describe('SyncWorkerContext', () => {
     }
 
     async function createContext(accountId: string, legacy?: LegacyHooks) {
-      const ctx = new SyncWorkerContext({
+      const ctx = buildContext({
         accountId,
         keys: createMockKeyProvider(),
         clientEventHub,
@@ -1258,7 +1274,7 @@ describe('SyncWorkerContext', () => {
   })
 
   it('registers expected services in lifecycle manager in correct order', async () => {
-    const ctx = new SyncWorkerContext({
+    const ctx = buildContext({
       accountId: 'test-account-lifecycle',
       keys: createMockKeyProvider(),
       clientEventHub,
@@ -1300,7 +1316,7 @@ describe('SyncWorkerContext', () => {
 
   it('uses the given apiClient', async () => {
     const apiClient = new SyncApiClient()
-    const ctx = new SyncWorkerContext({
+    const ctx = buildContext({
       accountId: 'test-account-api-client',
       keys: createMockKeyProvider(),
       clientEventHub,
