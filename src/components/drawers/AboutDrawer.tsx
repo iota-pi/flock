@@ -13,6 +13,7 @@ function AboutDrawer({
         onDone: onClose,
       }}
       alwaysTemporary
+      label="About Flock"
       alwaysShowBack
       hideTypeIcon
       onBack={onClose}

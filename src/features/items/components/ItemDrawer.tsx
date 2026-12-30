@@ -190,6 +190,7 @@ function ItemDrawer({
       alwaysTemporary={alwaysTemporary}
       headerActions={headerActions}
       itemKey={itemId ?? undefined}
+      label={resolvedItem ? `${getItemTypeLabel(resolvedItem.type)} details` : 'Item details'}
       onBack={onBack}
       onClose={cleanupAndClose}
       open={open}
@@ -201,6 +202,7 @@ function ItemDrawer({
         {resolvedItem && (
           <ItemFormContent
             key={itemId}
+            focusEmptyName
             handleChange={handleChange}
             item={resolvedItem}
             fromPrayerPage={fromPrayerPage}

@@ -14,6 +14,7 @@ import ItemFormDuplicateAlertSection from './ItemFormDuplicateAlertSection'
 import ItemFormNotesSection from './ItemFormNotesSection'
 import ItemFormFrequencySection from './ItemFormFrequencySection'
 import ItemFormRelationshipsSection from './ItemFormRelationshipsSection'
+import { useInitialFocus } from 'src/hooks/useInitialFocus'
 import { ITEM_LIMITS } from 'src/shared/constants/limits'
 import type { GroupItem } from 'src/shared/schemas/items'
 
@@ -26,6 +27,8 @@ const NAME_REQUIRED_MESSAGE = 'Name is required'
 interface ItemFormContentProps {
   item: Item,
   handleChange: (data: Partial<Item> | ((prev: Item) => Item)) => void,
+  /** Focus the name field on mount if the item has no name yet, as when it was just created */
+  focusEmptyName?: boolean,
   fromPrayerPage?: boolean,
   hideHeaderFields?: boolean,
   hideRelationships?: boolean,
@@ -34,6 +37,7 @@ interface ItemFormContentProps {
 function ItemFormContent({
   item,
   handleChange,
+  focusEmptyName = false,
   fromPrayerPage = false,
   hideHeaderFields = false,
   hideRelationships = false,
@@ -42,6 +46,9 @@ function ItemFormContent({
   const [nameValue, setNameValue] = useState(item.name || '')
   const [descriptionValue, setDescriptionValue] = useState(item.description || '')
   const descriptionDebounceControlsRef = useRef<DebouncedTextFieldControls | null>(null)
+
+  const nameInputRef = useRef<HTMLInputElement>(null)
+  useInitialFocus(nameInputRef, focusEmptyName && !item.name)
 
   const handleNameCommit = useCallback(
     (nextName: string) => {
@@ -145,6 +152,7 @@ function ItemFormContent({
           error={nameError}
           fullWidth
           helperText={nameHelperText}
+          inputRef={nameInputRef}
           label="Name"
           onCommit={handleNameCommit}
           onValueChange={setNameValue}
