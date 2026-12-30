@@ -7,13 +7,17 @@ export {
   clearVaultDeviceData,
   confirmAccountPassword,
   createVaultAccount,
-  exportData,
   getActiveKeyVersion,
-  importData,
-  IncorrectPasswordError,
   loginVault,
   upgradeKeyDerivation,
 } from './keys/vault'
+export { IncorrectPasswordError } from './keys/passwordErrors'
+export {
+  BackupPasswordRequiredError,
+  createBackupFile,
+  InvalidBackupFileError,
+  openBackupFile,
+} from './keys/backupFile'
 export { lockVaultKeys } from './keys/session'
 export { enableBiometrics, unlockWithBiometrics, StaleBiometricKeyError } from './keys/biometrics'
 export {

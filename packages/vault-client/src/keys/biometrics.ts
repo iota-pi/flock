@@ -10,7 +10,7 @@ import {
   establishSessionFromKeyHash,
   notifyLateSession,
 } from './session'
-import { isStoredAsPbkdf2, rememberKeyVersion, writeStoredMetadata } from './storedMetadata'
+import { isStoredAsPbkdf2, readStoredMetadata, rememberKeyVersion, writeStoredMetadata } from './storedMetadata'
 import { ApiHttpError } from './trackedFetch'
 import { pinKnownKeyVersions, rotateOffKeyV1, syncKeyringFromServer } from './vault'
 import { getHostHooks } from './vaultHost'
@@ -81,7 +81,7 @@ export async function unlockWithBiometrics(account: string): Promise<void> {
   const derivedKey = await importVaultKey(exportedMasterKey)
   // Only metadata that says outright this account is PBKDF2 makes the master key its data key v1.
   // Otherwise its keys come from the cache or the server, never the master key.
-  vaultKeys.setMasterKey(derivedKey, isStoredAsPbkdf2(account))
+  vaultKeys.setMasterKey(derivedKey, isStoredAsPbkdf2(account), readStoredMetadata(account))
   vaultKeys.keyHash = await hashVaultKey(derivedKey)
   pinKnownKeyVersions(account)
 

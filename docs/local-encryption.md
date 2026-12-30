@@ -94,7 +94,7 @@ Blockers: `legacyKeyDerivation` when `kdf?.algorithm !== 'argon2id'`, and `passw
 
 **Deferral** is offered only once step 2 has completed. Before that, the main app can't log the account in, so deferring would loop straight back to `/migrate/`.
 
-**v1 stays in the keyring permanently.** It's wrapped under the Argon2id master key, and it's still needed for log rows until their TTL, backup files made before the migration (`importData` decrypts by `kver`) and any device-key wrap that predates Part 2's guard. Removing it would need every account's password, because the server can't edit an encrypted keyring.
+**v1 stays in the keyring permanently.** It's wrapped under the Argon2id master key, and it's still needed for log rows until their TTL, backup files made before the migration (`openBackupFile` decrypts by `kver`) and any device-key wrap that predates Part 2's guard. Removing it would need every account's password, because the server can't edit an encrypted keyring.
 
 ### Keyring rollback
 
@@ -106,6 +106,20 @@ Step 2 uploads a keyring with v1 active, and step 3 replaces it, both under the 
 - **A stale keyring doesn't encrypt with v1.** `Keyring` also learns of newer versions from the `kver` of ciphertexts and from the DSK wrap. While the active key is v1 and a newer version is known, `encrypt`, `encryptBytes` and `wrapLocalKey` throw `StaleKeyringError`. Pushes keep their marks and retry once the keyring loads. Rotation refuses to run while the keyring is stale, and the DSK is never rewrapped under an older key.
 
 A device that has never logged in has no pin. It detects a rollback only once it sees a newer `kver` on a ciphertext.
+
+## Backup files
+
+A backup has to outlive its account, so it can't depend on the account's keyring, which goes when the account is deleted. `createBackupFile` (`keys/backupFile.ts`) encrypts each file with a random key of its own, and stores that key twice:
+
+- **`accountKey`:** wrapped with the active data key. The account that made the file opens it without a password, even after a password change.
+- **`passwordKey`:** wrapped with the master key, beside the salt and Argon2id parameters that derive it. Any account opens the file with the password its account had **when the file was made**.
+
+- **Every backup is portable; there's no option.** An account-only file fails only once the account is gone, when it's too late to make another.
+- **The cost is offline guessing.** Whoever has a file can try passwords against it at Argon2id cost, as they can against a device's keyring cache. A later password change doesn't protect files already made. The keyring itself is never in the file, so a file and its password open nothing newer.
+- **The parameters are kept in memory with the master key** (`VaultKeyState.keyDerivation`), not read from stored metadata at export: another tab may have just stored a new password's, and the file would then open with neither password. If a biometric unlock has none, they come from the server, and without them the export fails rather than make a file that can't be opened elsewhere.
+- **A file never tells the keyring about key versions.** `openBackupFile` checks `hasKey` before decrypting, since another account's `kver` would mark this account's keyring stale.
+- **Older files** (a bare `{ iv, cipher, kver }`) still open, but only in the account that made them.
+- **Restoring into another account** keeps item IDs and histories, but skips the old account's settings document, whose ID names that account ([sync-design.md](sync-design.md), "Account settings document").
 
 ## Part 2: local encryption
 

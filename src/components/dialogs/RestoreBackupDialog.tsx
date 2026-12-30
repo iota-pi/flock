@@ -8,14 +8,23 @@ import Alert from '@mui/material/Alert'
 import Box from '@mui/material/Box'
 import Checkbox from '@mui/material/Checkbox'
 import FormControlLabel from '@mui/material/FormControlLabel'
+import TextField from '@mui/material/TextField'
 import Tooltip from '@mui/material/Tooltip'
 
 import { DropzoneArea } from 'mui2-file-dropzone'
-import { useCallback, useMemo, useState } from 'react'
+import { useCallback, useMemo, useState, type SyntheticEvent } from 'react'
 import { UploadIcon } from '../Icons'
 import InlineText from '../ui/InlineText'
-import { importData, type CryptoResult } from '@vault/client'
+import {
+  BackupPasswordRequiredError,
+  IncorrectPasswordError,
+  InvalidBackupFileError,
+  openBackupFile,
+} from '@vault/client'
+import { createLogger } from '../../utils/logger'
 import type { BackupPayloadV2 } from '../../types/backup'
+
+const log = createLogger('RestoreBackupDialog')
 
 
 function isBackupPayloadV2(payload: unknown): payload is BackupPayloadV2 {
@@ -33,15 +42,6 @@ function isBackupPayloadV2(payload: unknown): payload is BackupPayloadV2 {
   }
 
   return true
-}
-
-function isEncryptedBackupPayload(payload: unknown): payload is CryptoResult {
-  if (!payload || typeof payload !== 'object') {
-    return false
-  }
-
-  const candidate = payload as Partial<CryptoResult>
-  return typeof candidate.iv === 'string' && typeof candidate.cipher === 'string'
 }
 
 function sanitizeDocuments(input: BackupPayloadV2['documents']): BackupPayloadV2['documents'] {
@@ -80,6 +80,11 @@ function RestoreBackupDialog({
   const [hasSettingsMetadata, setHasSettingsMetadata] = useState(false)
   const [restoreSettings, setRestoreSettings] = useState(false)
   const [restoredPayload, setRestoredPayload] = useState<BackupPayloadV2>(EMPTY_RESTORE_PAYLOAD)
+  /** A chosen backup that this account's keys don't open, waiting for its password */
+  const [lockedFile, setLockedFile] = useState<{ contents: unknown } | null>(null)
+  const [password, setPassword] = useState('')
+  const [passwordError, setPasswordError] = useState('')
+  const [unlocking, setUnlocking] = useState(false)
 
   const binaryDocumentCount = useMemo(
     () => Object.keys(restoredPayload.documents || {}).length,
@@ -97,12 +102,47 @@ function RestoreBackupDialog({
     [binaryDocumentCount],
   )
 
-  const resetDialogState = useCallback(() => {
-    setErrorMessage('')
+  const resetDialogState = useCallback((nextError = '') => {
+    setErrorMessage(nextError)
+    setLockedFile(null)
+    setPassword('')
+    setPasswordError('')
     setHasSettingsMetadata(false)
     setRestoreSettings(false)
     setRestoredPayload(EMPTY_RESTORE_PAYLOAD)
   }, [])
+
+  const loadBackup = useCallback(
+    async (contents: unknown, backupPassword?: string) => {
+      let imported: unknown
+      try {
+        imported = await openBackupFile(contents, backupPassword)
+      } catch (error) {
+        if (error instanceof BackupPasswordRequiredError) {
+          resetDialogState()
+          setLockedFile({ contents })
+        } else if (error instanceof IncorrectPasswordError) {
+          setPasswordError('Incorrect password for this backup')
+        } else if (error instanceof InvalidBackupFileError) {
+          resetDialogState('Invalid backup file format')
+        } else {
+          log.warn('Could not open the backup', error)
+          resetDialogState('Could not decrypt file successfully')
+        }
+        return
+      }
+
+      if (!isBackupPayloadV2(imported)) {
+        resetDialogState('Deprecated backup format. Please restore from a CRDT binary backup (v2+).')
+        return
+      }
+
+      resetDialogState()
+      setHasSettingsMetadata(Object.prototype.hasOwnProperty.call(imported, 'metadata'))
+      setRestoredPayload(normalizeBackupPayload(imported))
+    },
+    [resetDialogState],
+  )
 
   const handleChange = useCallback(
     async (files: File[]) => {
@@ -111,53 +151,38 @@ function RestoreBackupDialog({
         return
       }
 
-      const file = files[0]
-      let encryptedPayload: unknown
-
+      let contents: unknown
       try {
-        encryptedPayload = JSON.parse(await file.text())
+        contents = JSON.parse(await files[0].text())
       } catch {
-        setErrorMessage('Invalid backup file format')
-        setRestoredPayload(EMPTY_RESTORE_PAYLOAD)
-        setHasSettingsMetadata(false)
-        setRestoreSettings(false)
+        resetDialogState('Invalid backup file format')
         return
       }
-
-      if (!isEncryptedBackupPayload(encryptedPayload)) {
-        setErrorMessage('Invalid backup file format')
-        setRestoredPayload(EMPTY_RESTORE_PAYLOAD)
-        setHasSettingsMetadata(false)
-        setRestoreSettings(false)
-        return
-      }
-
-      const imported = await importData<unknown>(encryptedPayload).catch(() => {
-        setErrorMessage('Could not decrypt file successfully')
-        return null
-      })
-
-      if (!imported) {
-        setRestoredPayload(EMPTY_RESTORE_PAYLOAD)
-        setHasSettingsMetadata(false)
-        setRestoreSettings(false)
-        return
-      }
-
-      if (!isBackupPayloadV2(imported)) {
-        setErrorMessage('Deprecated backup format. Please restore from a CRDT binary backup (v2+).')
-        setRestoredPayload(EMPTY_RESTORE_PAYLOAD)
-        setHasSettingsMetadata(false)
-        setRestoreSettings(false)
-        return
-      }
-
-      setErrorMessage('')
-      setHasSettingsMetadata(Object.prototype.hasOwnProperty.call(imported, 'metadata'))
-      setRestoredPayload(normalizeBackupPayload(imported))
+      await loadBackup(contents)
     },
-    [resetDialogState],
+    [loadBackup, resetDialogState],
   )
+
+  const handleUnlock = useCallback(
+    async (event: SyntheticEvent) => {
+      event.preventDefault()
+      if (!lockedFile || !password || unlocking) return
+      setUnlocking(true)
+      try {
+        await loadBackup(lockedFile.contents, password)
+      } finally {
+        setUnlocking(false)
+      }
+    },
+    [loadBackup, lockedFile, password, unlocking],
+  )
+
+  const handleClose = useCallback(() => {
+    if (unlocking) return
+    setPassword('')
+    setPasswordError('')
+    onClose()
+  }, [onClose, unlocking])
 
   const handleConfirmRestore = useCallback(
     async () => {
@@ -177,7 +202,7 @@ function RestoreBackupDialog({
 
   return (
     <Dialog
-      onClose={onClose}
+      onClose={handleClose}
       open={open}
       fullWidth
       maxWidth="sm"
@@ -205,12 +230,45 @@ function RestoreBackupDialog({
             </Alert>
           )}
 
-          {!errorMessage && (
+          {!errorMessage && !lockedFile && (
             <Alert
               severity={binaryDocumentCount > 0 ? 'success' : 'info'}
             >
               {backupLoadMessage}
             </Alert>
+          )}
+          {lockedFile && (
+            <Box component="form" onSubmit={handleUnlock}>
+              <Alert severity="info" sx={{ mb: 2 }}>
+                This backup was made by another account. Enter the password that account had when the backup
+                was made.
+              </Alert>
+              <TextField
+                autoComplete="off"
+                disabled={unlocking}
+                error={!!passwordError}
+                fullWidth
+                helperText={passwordError}
+                label="Backup password"
+                onChange={event => {
+                  setPassword(event.target.value)
+                  setPasswordError('')
+                }}
+                slotProps={{ htmlInput: { 'data-cy': 'backup-password' } }}
+                type="password"
+                value={password}
+              />
+              <Button
+                data-cy="backup-unlock"
+                disabled={!password}
+                loading={unlocking}
+                sx={{ mt: 1 }}
+                type="submit"
+                variant="contained"
+              >
+                Open backup
+              </Button>
+            </Box>
           )}
         </Box>
 
@@ -251,9 +309,9 @@ function RestoreBackupDialog({
         <Button
           data-cy="import-cancel"
           fullWidth
-          onClick={onClose}
+          onClick={handleClose}
           variant="outlined"
-          disabled={loading}
+          disabled={loading || unlocking}
         >
           Cancel
         </Button>

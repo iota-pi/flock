@@ -1,5 +1,5 @@
 import * as Automerge from '@automerge/automerge/slim'
-import { type ItemId, ItemIdSchema } from '@vault/shared'
+import { type ItemId, ItemIdSchema, settingsDocId } from '@vault/shared'
 import { ACCOUNT_INDEX_DOCUMENT_ID, type BackupDocId } from '../utils/automerge'
 import type { AutomergeDocStore, AutomergeIndexDocument } from './AutomergeDocStore'
 import type { AutomergeIndexManager } from './AutomergeIndexManager'
@@ -65,12 +65,24 @@ async function hasStoredDoc(docStore: AutomergeDocStore, itemId: ItemId): Promis
 }
 
 /**
+ * The settings document of the account that made the backup, if that's another account. Its ID names
+ * that account, so here it would be an ordinary item that the app can't read.
+ */
+function findForeignSettingsId(backupIndex: AutomergeIndexDocument | null, accountId: string): ItemId | null {
+  const source = backupIndex?.accountId
+  return source && source !== accountId ? settingsDocId(source) : null
+}
+
+/**
  * Merges a backup into this device's docs and index. A crash at any point leaves no item listed without
  * its doc: each doc is changed, marked pending and stored, in the order an edit is, and the index is
  * written last. One item's failure doesn't stop the rest.
  *
  * Items with no stored doc are left out of the index. Listing one the server lacks would leave an
  * empty item that can never be pushed, and manifest sync fetches one the server has.
+ *
+ * A backup from another account restores every item, with its ID and history, but not that account's
+ * settings document. The app restores settings itself, if the user asks, from the backup's metadata.
  *
  * @param markPending Marks an item pending, resolving once the mark is stored
  */
@@ -82,12 +94,16 @@ export async function restoreFromBinaries(
 ): Promise<RestoreResult> {
   const restored: ItemId[] = []
   const failed: ItemId[] = []
+  const backupIndex = parseIndex(items[ACCOUNT_INDEX_DOCUMENT_ID])
+  const { accountId } = await indexManager.getIndexSnapshot()
+  const foreignSettingsId = findForeignSettingsId(backupIndex, accountId)
 
   for (const [rawItemId, encodedBinary] of Object.entries(items)) {
     if (rawItemId === ACCOUNT_INDEX_DOCUMENT_ID) continue
     const parsedItemId = ItemIdSchema.safeParse(rawItemId)
     if (!parsedItemId.success) continue
     const itemId = parsedItemId.data
+    if (itemId === foreignSettingsId) continue
 
     try {
       await docStore.hydrateAutomergeDocumentBinary(itemId, Uint8Array.fromBase64(encodedBinary ?? ''))
@@ -102,10 +118,10 @@ export async function restoreFromBinaries(
     }
   }
 
-  const backupIndex = parseIndex(items[ACCOUNT_INDEX_DOCUMENT_ID])
   const restoredIds = new Set(restored)
   const leftOut: ItemId[] = []
   for (const itemId of backupIndex?.itemIds ?? []) {
+    if (itemId === foreignSettingsId) continue
     if (!restoredIds.has(itemId) && !await hasStoredDoc(docStore, itemId)) leftOut.push(itemId)
   }
 
@@ -118,7 +134,7 @@ export async function restoreFromBinaries(
   // Last, since what the index has by now wins: the merge can't list an item just found to be deleted,
   // or tombstone one that's live
   if (backupIndex) {
-    const excluded = new Set(leftOut)
+    const excluded = new Set<ItemId | null>([...leftOut, foreignSettingsId])
     await indexManager.mergeIndex({
       ...backupIndex,
       itemIds: backupIndex.itemIds?.filter(itemId => !excluded.has(itemId)),

@@ -11,7 +11,6 @@ import {
   hashVaultKey,
   generateSalt,
   generateVaultKey,
-  type CryptoResult,
 } from './crypto'
 import type { KdfParams } from './kdf'
 import { broadcastVaultEvent } from './vaultEvents'
@@ -19,6 +18,7 @@ import { retryTransientFailures } from './requestRetry'
 import { clearBiometricData, hasBiometricData } from './biometricStore'
 import { CURRENT_SALT_VERSION, getDefaultKdf, isRateLimitedError } from '@vault/shared'
 import { Keyring } from './Keyring'
+import { IncorrectPasswordError } from './passwordErrors'
 import { createLogger } from '../utils/logger'
 import { errorMessage } from '../utils/errorMessage'
 import { clearCachedKeyring, loadCachedKeyring, readCachedKeyring, writeCachedKeyring } from './keyringCache'
@@ -97,7 +97,7 @@ export async function initialiseVault({
   saltVersion?: number,
 }) {
   const derivedKey = await deriveMasterKey({ password, salt, kdf, iterations, saltVersion })
-  vaultKeys.setMasterKey(derivedKey, !kdf)
+  vaultKeys.setMasterKey(derivedKey, !kdf, { salt, kdf, iterations, saltVersion })
   vaultKeys.keyHash = await hashVaultKey(derivedKey)
   return vaultKeys.keyHash
 }
@@ -356,23 +356,6 @@ export async function clearVaultDeviceData(account?: string) {
   if (firstError) throw firstError
 }
 
-export function exportData<T>(payload: T): Promise<CryptoResult> {
-  return keyring.encrypt(JSON.stringify(payload))
-}
-
-export async function importData<T = unknown>(data: CryptoResult): Promise<T> {
-  const plainData = await keyring.decrypt(data)
-  return JSON.parse(plainData) as T
-}
-
-/** The password given isn't the account's */
-export class IncorrectPasswordError extends Error {
-  constructor() {
-    super('Incorrect password')
-    this.name = 'IncorrectPasswordError'
-  }
-}
-
 /**
  * Checks the password of the unlocked account and returns the auth token that proves it to the server,
  * for requests that need the password as well as the session (such as deleting the account). It checks
@@ -428,7 +411,7 @@ async function rewrapMasterKey({
   })
 
   // The keyring keeps every data key, including a PBKDF2 account's v1, so only the master key changes
-  vaultKeys.rewrapMasterKey(masterKey)
+  vaultKeys.rewrapMasterKey(masterKey, { salt, kdf, saltVersion })
   clearBiometricData()
   writeCachedKeyring(encryptedKeyring)
   writeStoredMetadata(account, { salt, kdf, saltVersion })

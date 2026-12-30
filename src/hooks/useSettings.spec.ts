@@ -14,7 +14,7 @@ import { spyOnExports } from '../utils/testUtils'
 import { BackupPayloadV2Schema } from '../shared/schemas/backup'
 
 const mocks = {
-  exportData: vi.fn(),
+  createBackupFile: vi.fn(),
   lockVaultEverywhere: vi.fn(),
   removeVaultFromDevice: vi.fn(),
   storeItems: vi.fn(),
@@ -50,7 +50,7 @@ beforeEach(() => {
     removeVaultFromDevice: mocks.removeVaultFromDevice,
   })
   spyOnExports(clientModule, {
-    exportData: mocks.exportData,
+    createBackupFile: mocks.createBackupFile,
     hasBiometricData: mocks.hasBiometricData,
     subscribeBiometrics: mocks.subscribeBiometrics,
     isWebAuthnPrfSupported: vi.fn(async () => true),
@@ -96,7 +96,7 @@ describe('useSettings backup portability', () => {
   })
 
   it('exports metadata and items in a v2 payload, without sync state', async () => {
-    mocks.exportData.mockImplementation(async (payload: unknown) => payload)
+    mocks.createBackupFile.mockImplementation(async (_account: string, payload: unknown) => payload)
 
     const { result } = renderHook(() => useSettings(mockItems))
 
@@ -110,13 +110,14 @@ describe('useSettings backup portability', () => {
       version: 2,
       documents: { i1: 'base64-doc' },
     })
+    expect(mocks.createBackupFile).toHaveBeenCalledWith('acct-1', expect.anything())
     expect(parsed).not.toHaveProperty('cursors')
     expect(parsed).not.toHaveProperty('pendingSync')
     expect(parsed).not.toHaveProperty('lastModified')
   })
 
   it('warns about unsent changes from the unsynced count', async () => {
-    mocks.exportData.mockImplementation(async (payload: unknown) => payload)
+    mocks.createBackupFile.mockImplementation(async (_account: string, payload: unknown) => payload)
     mocks.getUnsyncedChanges.mockResolvedValueOnce({ pendingItems: 2, quarantinedItems: 0 })
 
     const { result } = renderHook(() => useSettings(mockItems))
@@ -133,7 +134,7 @@ describe('useSettings backup portability', () => {
 
   it('warns the user when items were skipped during export', async () => {
     clearBackupReminder('acct-1')
-    mocks.exportData.mockImplementation(async (payload: unknown) => payload)
+    mocks.createBackupFile.mockImplementation(async (_account: string, payload: unknown) => payload)
     mocks.exportAllBinaries.mockResolvedValueOnce({
       documents: { i1: 'base64-doc' },
       skipped: ['i2'],
@@ -153,7 +154,7 @@ describe('useSettings backup portability', () => {
   })
 
   it('quiets the backup reminder after a complete backup', async () => {
-    mocks.exportData.mockImplementation(async (payload: unknown) => payload)
+    mocks.createBackupFile.mockImplementation(async (_account: string, payload: unknown) => payload)
     const { result } = renderHook(() => useSettings(mockItems))
 
     await act(async () => {
