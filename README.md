@@ -111,6 +111,9 @@ yarn dev:vault
 # Lint
 yarn lint
 
+# Unused files, exports and dependencies
+yarn knip
+
 # Unit tests (single run)
 yarn test run
 

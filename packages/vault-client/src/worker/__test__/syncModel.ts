@@ -1674,7 +1674,7 @@ export async function assertConverged(world: World, model: Model, observers: Dev
  * and lose nothing. Only once everything else has been checked, since the snapshots a run uploads could
  * hide that another device never uploaded what it owed.
  */
-export async function finishReencryptions(world: World): Promise<void> {
+async function finishReencryptions(world: World): Promise<void> {
   const stillOwed = Array.from(world.owedReencryptions).filter(([itemId, version]) => itemsBelowKey(world, version).includes(itemId))
   expect(stillOwed, 'items a re-encryption left to later polls').toEqual([])
 

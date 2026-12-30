@@ -13,7 +13,7 @@ const log = createLogger('brokenBuild')
  * How long the site may take to answer before it counts as unreachable. It's shorter than the sync
  * worker's second retry delay, so a worker that recovers by itself isn't followed by a late reload.
  */
-export const SITE_CHECK_TIMEOUT_MS = 4000
+const SITE_CHECK_TIMEOUT_MS = 4000
 
 /** Whether an error says a lazily loaded script couldn't be loaded */
 export function isChunkLoadError(error: unknown): boolean {

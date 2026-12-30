@@ -72,7 +72,7 @@ const LOCALHOST_ORIGIN = /^https?:\/\/localhost(:[0-9]+)?$/
  * localhost or another stage's site. Without SITE_ORIGIN a deployed API allows no origins, so
  * browsers can't call it.
  */
-export function getAllowedOrigins(devMode: boolean): (string | RegExp)[] {
+function getAllowedOrigins(devMode: boolean): (string | RegExp)[] {
   const origins: (string | RegExp)[] = []
   const siteOrigin = process.env.SITE_ORIGIN
   if (siteOrigin) {
@@ -87,7 +87,7 @@ export function getAllowedOrigins(devMode: boolean): (string | RegExp)[] {
   return origins
 }
 
-export interface CreateServerOptions {
+interface CreateServerOptions {
   /** Fastify's log level, which is otherwise `info` for a local server and `warn` when deployed */
   logLevel?: 'silent' | 'warn' | 'info'
 }
