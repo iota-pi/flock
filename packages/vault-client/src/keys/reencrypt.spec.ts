@@ -25,6 +25,7 @@ beforeEach(() => {
     rotateVaultKey: vi.fn().mockImplementation(async () => { activeVersion = '3' }),
     getActiveKeyVersion: vi.fn(() => activeVersion),
     exportKeyringData: vi.fn().mockResolvedValue('mock-keyring-data'),
+    reloadKeyringFromStorage: vi.fn().mockResolvedValue({ success: true, keyringData: 'mock-keyring-data' }),
   })
 })
 
@@ -129,6 +130,26 @@ describe('reencryptAllItems coordinator', () => {
       expect(SyncBridge.updateVaultKey).toHaveBeenCalledWith('mock-keyring-data')
       expect(SyncBridge.reencryptAllItems).toHaveBeenCalledWith(onProgress, { belowKeyVersion: '2' })
       expect(localStorage.getItem(PENDING_KEY)).toBeNull()
+    })
+
+    it('loads a key another tab rotated to before looking for what is below it', async () => {
+      vi.mocked(vaultModule.reloadKeyringFromStorage).mockImplementationOnce(async () => {
+        activeVersion = '3'
+        return { success: true }
+      })
+
+      await resumeReencryption(SyncBridge, 'test-account')
+
+      expect(SyncBridge.reencryptAllItems).toHaveBeenCalledWith(expect.any(Function), { belowKeyVersion: '3' })
+    })
+
+    it('keeps the mark and rewrites nothing if another tab changed the password', async () => {
+      vi.mocked(vaultModule.reloadKeyringFromStorage).mockResolvedValueOnce({ success: false, passwordChanged: true })
+
+      await expect(resumeReencryption(SyncBridge, 'test-account')).rejects.toThrow('password was changed')
+
+      expect(SyncBridge.reencryptAllItems).not.toHaveBeenCalled()
+      expect(localStorage.getItem(PENDING_KEY)).toBe('true')
     })
 
     it('marks the run as pending until it finishes', async () => {

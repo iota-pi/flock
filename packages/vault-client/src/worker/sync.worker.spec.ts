@@ -460,6 +460,23 @@ describe('SyncWorker readiness and queueing before initialization', () => {
     expect(recoveryItemsResult).toEqual([{ entryId: 'rec-1' }])
   })
 
+  it('loads new keys at once during initRepo, and tells the session once it has started', async () => {
+    const opening = Promise.withResolvers<void>()
+    mockContextInitialize.mockReturnValueOnce(opening.promise)
+    const worker = new SyncWorker(workerConfig)
+    const started = worker.initRepo('test-account', 'keyring')
+    await vi.waitFor(() => expect(mockContextInitialize).toHaveBeenCalled())
+
+    await worker.updateVaultKey('new-keyring')
+
+    const { keyring: keys, _context: context } = worker as any
+    expect(keys.load).toHaveBeenLastCalledWith('new-keyring')
+    expect(context.onKeyringUpdated).not.toHaveBeenCalled()
+    opening.resolve()
+    await started
+    expect(context.onKeyringUpdated).toHaveBeenCalledTimes(1)
+  })
+
   it('answers pings before and during initRepo', async () => {
     const initDeferred = createDeferred<void>()
     mockContextInitialize.mockImplementation(() => initDeferred.promise)
@@ -575,7 +592,7 @@ describe('SyncWorker readiness and queueing before initialization', () => {
       expect(await second).toBe(await first)
     })
 
-    it('fails a refresh the main thread never answers as a network error, as it does during startup', async () => {
+    it('fails a refresh the main thread never answers as a network error', async () => {
       const worker = new SyncWorker(workerConfig)
       await worker.initRepo('account-1', 'vault-key-1')
 

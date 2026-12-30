@@ -19,6 +19,7 @@ import { configureVaultStorageNames, type VaultStorageNames } from '../shared/st
 import { getTrackedFetch } from '../keys/trackedFetch'
 import { createLogger } from '../utils/logger'
 import { AbortError, withTimeout } from '../utils/abort'
+import { fireAndForget } from '../utils/fireAndForget'
 import { SYNC_TIMEOUTS } from '../shared/syncConfig'
 import { automergeWasmUrl } from '../shared/automergeWasm'
 
@@ -135,8 +136,7 @@ export class SyncWorker implements SyncApi {
 
   /**
    * Fails the refresh in flight with a network error, because nothing has been said about the session.
-   * Requests then retry as they do in any outage, where a missing token would pause polling. A refresh
-   * during startup always ends here: the bridge can't answer until the session is ready.
+   * Requests then retry as they do in any outage, where a missing token would pause polling.
    */
   private failTokenRefresh(message: string): void {
     const error = new Error(message)
@@ -374,9 +374,16 @@ export class SyncWorker implements SyncApi {
   listRecoveryItems = () =>
     this.withContext(ctx => ctx.services.recoveryManager.listRecoveryItems())
 
+  /**
+   * Loads the keys, which are in use once this resolves. It doesn't wait for a session that is starting,
+   * since the main thread handles no other keyring change until it gets the answer. That session is told
+   * once it can be; one that fails to start has nothing to retry.
+   */
   updateVaultKey = async (vaultKey: string) => {
     await this.keyring.load(vaultKey)
-    return this.withContext(ctx => ctx.onKeyringUpdated())
+    fireAndForget(this.withContext(ctx => ctx.onKeyringUpdated()), 'SyncWorker:onKeyringUpdated', error => {
+      log.debug('No session to tell about the new keys', error)
+    })
   }
 
   /**

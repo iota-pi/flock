@@ -1,4 +1,4 @@
-import { rotateVaultKey, exportKeyringData, getActiveKeyVersion } from './vault'
+import { rotateVaultKey, exportKeyringData, getActiveKeyVersion, reloadKeyringFromStorage } from './vault'
 import { createLogger } from '../utils/logger'
 import type { ReencryptCallOptions, ReencryptResult, ReencryptScope } from '../shared/types'
 import { isReencryptionPending, reencryptPendingKey } from './reencryptPending'
@@ -58,6 +58,10 @@ export async function resumeReencryption(
   // Again after a rotation, as an earlier run finishing during it may have cleared the mark
   localStorage.setItem(pendingKey, 'true')
 
+  // Another tab may have rotated the key. With an older version, this would find nothing to do and clear the mark.
+  if ((await reloadKeyringFromStorage()).passwordChanged) {
+    throw new Error('The password was changed in another tab')
+  }
   const belowKeyVersion = getActiveKeyVersion()
   const keyring = await exportKeyringData()
   if (!keyring) {

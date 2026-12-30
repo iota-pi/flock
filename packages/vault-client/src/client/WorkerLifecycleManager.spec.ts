@@ -13,6 +13,7 @@ import { installFakeLocks, type FakeLockManager } from '../../test/fakeLocks'
 
 const mockSyncApi = {
   setOnlineState: vi.fn().mockResolvedValue(undefined),
+  setVisibility: vi.fn().mockResolvedValue(undefined),
   initRepo: vi.fn().mockResolvedValue(undefined),
   updateAuthToken: vi.fn().mockResolvedValue(undefined),
   bootstrapItems: vi.fn().mockResolvedValue(undefined),
