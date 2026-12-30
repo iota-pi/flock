@@ -113,7 +113,7 @@ An entry that can't be applied yet (a failed decryption, a missing key, missing 
 - **A row that waited for its key** may turn out to lack earlier changes, or not apply, once it decrypts. The next poll then fetches the item's snapshot, before the user is told anything. The item may have been deleted meanwhile, and a manifest sync only records the version of a deleted item this device doesn't have.
 - **After a day** (`missingChangesQuarantine`) of missing dependencies or failing to apply, the item is quarantined as `missingChanges`. It stays usable and keeps retrying, and a heal clears the quarantine. The day counts from when it started waiting for changes, not from an earlier fetch that failed.
 - **A row that won't decrypt** quarantines its item as `pullDecryption` after `MAX_PULL_RETRIES` (5), and is dropped once the quarantine is recorded. **A row waiting for a key** is never quarantined.
-- **A fetch asked for while its item is healing** (the user's Retry, say) keeps the item tracked, so the next poll makes it.
+- **A fetch asked for while its item is being fetched or healed** (the user's Retry, say, or a new key) is made at the next poll, whatever came of the first.
 - **A keyring update** also re-fetches every item quarantined for its server copy (`isServerCopyQuarantine`).
 - **Replace from server** (`replaceFromServer`) rewinds the log, removes the local copy, makes the item's fetch due and polls. See "Replacing an item" below.
 
