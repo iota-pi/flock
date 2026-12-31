@@ -367,6 +367,7 @@ Account settings the app syncs (`SyncDomain.syncedMetadataKeys`) live in an encr
 - **Fixed ID** (`settingsDocId(account)`), so every device agrees on it. This is the one exception to "never recreate a doc under an existing ID": two devices can create it concurrently, and their histories merge because each setting is a top-level key. If they create the same nested object concurrently, only one survives, so prefer flat values.
 - **Created lazily, never deleted.** It's created on the first write of a synced key and never seeded with defaults, which would overwrite real values from other devices.
 - **Writes are diffs.** `AccountSettings` skips unchanged keys and edits nested maps and lists in place, because replacing a map would discard a concurrent edit to another field.
+- **Left out when a backup is restored into another account.** Its ID names the old account, so it would arrive as an ordinary item the app can't read. The backup's own metadata holds the settings, for the user to restore if they choose.
 - **Otherwise an ordinary document** to the log, snapshots, rotation and backups. The worker hides it from the app's `indexUpdated` and `itemUpdated` events, and `withSettingsDocPassthrough` keeps it away from the app's codec.
 
 ## Doc-bound ciphertexts

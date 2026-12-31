@@ -3,7 +3,7 @@ import {
   setMetadata,
   storeItems,
 } from '../features/items/mutations/itemMutations'
-import { exportData } from '@vault/client'
+import { createBackupFile } from '@vault/client'
 import { createLogger } from 'src/utils/logger'
 import type { BackupPayloadV2 } from '../types/backup'
 import type { Item } from '../state/items'
@@ -44,7 +44,7 @@ export default function useBackupAndRestore({
           documents,
         }
 
-        const data = await exportData(backupPayload)
+        const data = await createBackupFile(account, backupPayload)
         const json = JSON.stringify(data)
         const unsynced = await SyncBridge.getUnsyncedChanges().catch((e: unknown) => {
           log.error('Failed to count unsynced changes', e)
@@ -65,7 +65,9 @@ export default function useBackupAndRestore({
             severity: 'warning',
           })
         } else {
-          setMessage({ message: 'Backup created' })
+          setMessage({
+            message: 'Backup created. To restore it to another account, you\'ll need your current password.',
+          })
         }
 
         return json

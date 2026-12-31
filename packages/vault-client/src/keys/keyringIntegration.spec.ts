@@ -9,8 +9,8 @@ import {
   clearVaultDeviceData,
   syncKeyringFromServer,
   confirmAccountPassword,
-  IncorrectPasswordError,
 } from './vault'
+import { IncorrectPasswordError } from './passwordErrors'
 import { getVaultSession, handleSessionExpired, lockVaultKeys, onLateSession } from './session'
 import { clearCachedKeyring, readCachedKeyring } from './keyringCache'
 import { readStoredMetadata } from './storedMetadata'

@@ -2,6 +2,7 @@ import type { ItemId } from '@vault/shared'
 import type { Keyring } from '../keys/Keyring'
 import { getVaultStorageNames } from '../shared/storageNames'
 import { exportAllBinaries } from './docStore'
+import { DEFAULT_SYNC_DOMAIN } from './domain'
 import { SyncWorker } from './sync.worker'
 import { fence } from './__test__/crashFence'
 import { FakeVaultServer } from './__test__/FakeVaultServer'
@@ -157,6 +158,27 @@ describe('restoring a backup', () => {
 
     expect((await device.pending()).sort()).toEqual(ITEM_IDS)
     await expectFullyRestored(device)
+  })
+
+  it('restores a backup of synced items into a new account, without the old account\'s settings', async () => {
+    const config = { domain: { ...DEFAULT_SYNC_DOMAIN, syncedMetadataKeys: ['prayerGoal'] } }
+    const author = new Device('author', server, keys, { config })
+    devices.push(author)
+    await author.start()
+    for (const id of ITEM_IDS) await author.create(id, { title: id })
+    await author.changeSettings({ prayerGoal: 7 })
+    await syncFully(author)
+    const backup = await takeBackup(author)
+    expect(backup).toHaveProperty(author.settingsId)
+    await author.stop()
+
+    server = new FakeVaultServer()
+    keys = await createAccountKeys()
+    const device = await startDevice('restorer')
+    await restore(device, backup)
+
+    await expectFullyRestored(device)
+    expect([...server.items.keys()].sort()).toEqual(ITEM_IDS)
   })
 
   it('restores the rest when one doc can\'t be stored, says so, and repairs it when run again', async () => {

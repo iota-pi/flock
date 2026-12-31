@@ -262,7 +262,9 @@ function DeleteAccountContent({ onClose }: { onClose: () => void }) {
             </Button>
           )}
         >
-          To keep a copy of your data, export a backup first.
+          To keep a copy of your data, export a backup first. You can restore it to a new account with your
+          current password. Once this account is deleted, backups made with older versions of Flock can&apos;t
+          be opened, so export a new one even if you already have a backup.
         </Alert>
 
         <TextField
