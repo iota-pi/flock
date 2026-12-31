@@ -43,6 +43,7 @@ export default function PrayerPageContent({
             <PrayerOverviewPanel
               completed={progress.completed}
               goal={progress.goal}
+              isFinished={progress.isFinished}
               naturalGoal={progress.naturalGoal}
               visibleScheduleIds={schedule.visibleItemsIds}
               isPrayedForToday={schedule.isPrayedForToday}

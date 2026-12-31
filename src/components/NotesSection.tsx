@@ -20,6 +20,7 @@ import {
   NotesIcon,
   UnarchiveIcon,
 } from './Icons'
+import FollowUpControl from './FollowUpControl'
 import DelayedRender from './ui/DelayedRender'
 import DateLocalization from './ui/DateLocalization'
 import type { Note } from '../shared/schemas/items'
@@ -37,12 +38,14 @@ function NoteItem({
   note,
   onUpdate,
   onUpdateDate,
+  onUpdateFollowUp,
   onArchive,
   onDelete,
 }: {
   note: Note
   onUpdate?: (id: string, text: string) => void
   onUpdateDate?: (id: string, date: number) => void
+  onUpdateFollowUp?: (note: Note) => void
   onArchive: (id: string, archived: boolean) => void
   onDelete: (id: string) => void
 }) {
@@ -86,6 +89,11 @@ function NoteItem({
             sx: { color: noteWarning ? 'warning.main' : undefined },
           },
           input: {
+            startAdornment: onUpdateFollowUp && (
+              <Box sx={{ position: 'absolute', bottom: 2, left: 8 }}>
+                <FollowUpControl note={note} onChange={onUpdateFollowUp} />
+              </Box>
+            ),
             endAdornment: (
               <Box sx={{ position: 'absolute', bottom: 2, right: 8 }}>
                 <Typography
@@ -191,6 +199,10 @@ function NotesSection({
     onChange(notes.map(n => n.id === id ? { ...n, time } : n))
   }, [notes, onChange])
 
+  const handleUpdateFollowUp = useCallback((note: Note) => {
+    onChange(notes.map(n => n.id === note.id ? note : n))
+  }, [notes, onChange])
+
   const handleArchiveNote = useCallback((id: string, archived: boolean) => {
     onChange(notes.map(n => n.id === id ? { ...n, archived } : n))
   }, [notes, onChange])
@@ -234,6 +246,7 @@ function NotesSection({
             note={note}
             onUpdate={handleUpdateNote}
             onUpdateDate={handleUpdateNoteDate}
+            onUpdateFollowUp={handleUpdateFollowUp}
             onArchive={handleArchiveNote}
             onDelete={handleDeleteNote}
           />

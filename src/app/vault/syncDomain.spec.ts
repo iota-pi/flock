@@ -51,6 +51,20 @@ describe('flockItemCodec', () => {
     expect((decoded as Record<string, unknown>).members).toEqual(['b', 'a', 'c'])
   })
 
+  it('drops an invalid follow-up without losing any notes', () => {
+    const note = { id: 'n1', text: 'Surgery', archived: false, time: 1 }
+    const plain = { ...note, id: 'n2' }
+    const person = {
+      ...getBlankPerson('person-1' as ItemId, false),
+      notes: [{ ...note, followUpDate: '2027-02-31', followUpDone: 'yes' }, plain],
+    }
+    const decoded = flockItemCodec.decode(person.id, person) as Item
+
+    expect(decoded.notes).toEqual([note, plain])
+    // Automerge refuses undefined values, so a note without a follow-up mustn't gain the keys
+    expect(Object.keys(decoded.notes[1])).toEqual(Object.keys(plain))
+  })
+
   it('turns an unparseable document into a corrupt error item that keeps the raw snapshot', () => {
     const raw = { id: 'bad-1', type: 'group', name: 42 }
     const decoded = flockItemCodec.decode('bad-1' as ItemId, raw) as ErrorItem

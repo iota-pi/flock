@@ -16,6 +16,7 @@ import EditIcon from '@mui/icons-material/Edit'
 import ExpandIcon from '@mui/icons-material/ExpandMore'
 import FilterIcon from '@mui/icons-material/FilterAlt'
 import FingerprintIcon from '@mui/icons-material/Fingerprint'
+import FollowUpIcon from '@mui/icons-material/EventOutlined'
 import FrequencyIcon from '@mui/icons-material/Schedule'
 import GroupIcon from '@mui/icons-material/Groups'
 import HomeIcon from '@mui/icons-material/Home'
@@ -72,6 +73,7 @@ export {
   ExpandIcon,
   FilterIcon,
   FingerprintIcon,
+  FollowUpIcon,
   FrequencyIcon,
   GroupIcon,
   HomeIcon,

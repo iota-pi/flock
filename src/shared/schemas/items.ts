@@ -26,6 +26,11 @@ const noteSchema = z.looseObject({
   text: z.string().max(ITEM_LIMITS.NOTE_MAX),
   archived: z.boolean(),
   time: z.number().int().positive(),
+  // One invalid note empties the whole list (see `notes` below), so a bad follow-up is dropped instead
+  /** The calendar day to follow the note up on, as YYYY-MM-DD */
+  followUpDate: z.iso.date().optional().catch(undefined),
+  /** When the follow-up was marked done */
+  followUpDone: z.number().int().positive().optional().catch(undefined),
 })
 
 const baseItemSchema = z.looseObject({

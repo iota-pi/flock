@@ -19,6 +19,8 @@ type PrayerFlowProgressSlice = {
   canKeepPraying: boolean
   completed: number
   goal: number
+  /** Whether the day's prayer is done, which it still is while praying for more */
+  isFinished: boolean
   naturalGoal: number
 }
 
@@ -208,6 +210,7 @@ export default function usePrayerFlow(): PrayerFlowController {
       canKeepPraying,
       completed,
       goal,
+      isFinished: allVisiblePrayed || (goal > 0 && completed >= goal),
       naturalGoal,
     },
     schedule: {
