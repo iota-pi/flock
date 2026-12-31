@@ -47,7 +47,7 @@ export const WebPushSubscriptionSchema = z.object({
 })
 
 /** Most reminders an account's schedule holds */
-const MAX_REMINDERS = 8
+export const MAX_REMINDERS = 8
 
 const allDiffer = (values: unknown[]) => new Set(values).size === values.length
 

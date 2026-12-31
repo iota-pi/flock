@@ -27,6 +27,7 @@ import DeleteAccountDialog from './components/dialogs/DeleteAccountDialog'
 import AppUpdateSnackbar from './components/AppUpdateSnackbar'
 import AppUpdatedSnackbar from './components/AppUpdatedSnackbar'
 import BackupReminderSnackbar from './components/BackupReminderSnackbar'
+import PrayerReminderSnackbar from './components/PrayerReminderSnackbar'
 import StoragePersistenceNotice from './components/StoragePersistenceNotice'
 
 
@@ -126,6 +127,7 @@ function RootLayout() {
       <QuotaWarningSnackbar onOpenDetails={() => setIsQuotaDialogOpen(true)} />
       <AppUpdateSnackbar />
       <AppUpdatedSnackbar />
+      <PrayerReminderSnackbar />
       {loggedIn && <BackupReminderSnackbar />}
       <QuotaExceededDialog
         open={isQuotaDialogOpen}

@@ -3,7 +3,6 @@ import { loadAccount } from './vault/session'
 import { useAppStore } from '../state/store'
 import { useLoggedIn } from '../state/selectors'
 import useSyncCoordinatorLifecycle from './vault/useSyncCoordinatorLifecycle'
-import { SyncBridge } from './vault/syncBridge'
 import useAccountLevelCheck from './vault/useAccountLevelCheck'
 import { prefetchSyncWorker } from './vault/prefetchSyncWorker'
 import { failCypressTestOnRequestError, isCypress } from './vault/cypress'
@@ -14,7 +13,7 @@ import { useNavigate } from 'react-router'
 import { refreshPushSubscription, syncReminderTimezone } from '../utils/pushNotifications'
 import { useAutoClearPrayerNotifications } from '../hooks/useAutoClearPrayerNotifications'
 import { getLaunchRoute, type LaunchQueue } from './launchRoute'
-import { getNotificationTarget } from '../utils/notificationTarget'
+import { handleNotificationMessage } from './notificationMessages'
 
 const log = createLogger('AppInitializer')
 
@@ -56,17 +55,7 @@ export default function AppInitializer() {
       return
     }
 
-    const handleMessage = (event: MessageEvent) => {
-      if (event.data?.type === 'NOTIFICATION_CLICK_NAVIGATE') {
-        // The user chose this tab, so it takes the account back from whichever tab has it
-        const { displaced, account: current, setDisplaced } = useAppStore.getState()
-        if (displaced && current) {
-          setDisplaced(false)
-          void SyncBridge.takeOverHere(current).catch(log.error)
-        }
-        navigate(getNotificationTarget(event.data.url, window.location.origin))
-      }
-    }
+    const handleMessage = (event: MessageEvent) => handleNotificationMessage(event.data, navigate)
 
     navigator.serviceWorker.addEventListener('message', handleMessage)
     return () => {

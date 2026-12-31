@@ -83,12 +83,14 @@ describe('useAutoClearPrayerNotifications', () => {
   })
 
   it('clears notifications and snoozes reminders when prayer is completed', () => {
+    useAppStore.setState({ prayerReminderTarget: '/' })
     vi.mocked(isPrayerCompletedForToday).mockReturnValue(true)
 
     renderHook(() => useAutoClearPrayerNotifications())
 
     expect(clearReminderNotifications).toHaveBeenCalled()
     expect(snoozeReminders).toHaveBeenCalledWith('test-account')
+    expect(useAppStore.getState().prayerReminderTarget).toBeNull()
   })
 
   it('only snoozes reminders once per day across multiple renders', () => {

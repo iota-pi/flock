@@ -4,7 +4,7 @@ import { addPlugins, createHandlerBoundToURL, precacheAndRoute } from 'workbox-p
 import { NavigationRoute, registerRoute } from 'workbox-routing'
 import { CacheFirst, NetworkOnly } from 'workbox-strategies'
 import { isPageInPlaceOfFile } from './utils/builtAssets'
-import { getNotificationTarget } from './utils/notificationTarget'
+import { canShowReminderInApp, getNotificationTarget } from './utils/notificationTarget'
 
 declare const self: ServiceWorkerGlobalScope
 
@@ -128,18 +128,10 @@ self.addEventListener('push', event => {
         type: 'window',
       })
 
-      const hasVisibleFocusedClient = clientList.some(client => {
-        const focused = 'focused' in client ? Boolean(client.focused) : true
-        return client.visibilityState === 'visible' && focused
-      })
-
-      if (hasVisibleFocusedClient) {
-        for (const client of clientList) {
-          client.postMessage({
-            type: 'PASSIVE_PUSH_NOTIFICATION',
-            payload: { title: NOTIFICATION_TITLE, body: NOTIFICATION_BODY, url },
-          })
-        }
+      const focusedClient = clientList.find(canShowReminderInApp)
+      if (focusedClient) {
+        // Shown by PrayerReminderSnackbar
+        focusedClient.postMessage({ type: 'PASSIVE_PUSH_NOTIFICATION', url })
         return
       }
 
@@ -148,8 +140,10 @@ self.addEventListener('push', event => {
         icon: new URL(NOTIFICATION_ICON, self.location.origin).href,
         badge: new URL(NOTIFICATION_BADGE, self.location.origin).href,
         tag: NOTIFICATION_TAG,
+        // Alerts again when an earlier reminder is still showing, which the shared tag makes this replace
+        renotify: true,
         data: { url },
-      })
+      } as NotificationOptions)
     })(),
   )
 })

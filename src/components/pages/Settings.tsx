@@ -9,6 +9,7 @@ import BasePage from './BasePage'
 import type { Item } from 'src/state/items'
 import useSettings from 'src/hooks/useSettings'
 import { BACKUP_FILE_NAME } from 'src/hooks/useBackupAndRestore'
+import type { SubscriptionChange } from 'src/hooks/useSubscriptionSettings'
 import { useDialogState } from 'src/hooks/useDialogState'
 import type { BackupPayloadV2 } from 'src/types/backup'
 import SettingsItemsList from './settings/SettingsItemsList'
@@ -106,8 +107,8 @@ function SettingsPage() {
     }
   }, [actions, importDialog])
 
-  const handleSubscriptionSave = useCallback(async (hours: Parameters<typeof actions.handleSubscribe>[0]) => {
-    const saved = await actions.handleSubscribe(hours)
+  const handleSubscriptionSave = useCallback(async (change: SubscriptionChange) => {
+    const saved = await actions.handleSubscribe(change)
     if (saved) {
       subscriptionDialog.closeDialog()
     }

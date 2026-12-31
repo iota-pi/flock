@@ -1,9 +1,10 @@
 import {
-  checkSubscription,
+  isDeviceSubscribed,
   syncReminderTimezone,
   clearReminderNotifications,
   refreshPushSubscription,
   subscribe,
+  turnOffReminders,
   unsubscribe,
 } from './pushNotifications'
 import {
@@ -24,55 +25,11 @@ beforeEach(() => {
   })
 })
 
+const morning = { time: '09:15', days: [1, 3] }
+
 describe('pushNotifications utility', () => {
   beforeEach(() => {
     vi.clearAllMocks()
-  })
-
-  describe('checkSubscription', () => {
-    it('returns null when notification permission is not granted', async () => {
-      Object.defineProperty(globalThis, 'Notification', {
-        value: { permission: 'denied' },
-        writable: true,
-      })
-
-      const result = await checkSubscription('user-1')
-      expect(result).toBeNull()
-    })
-
-    it('returns hours when notifications granted and enabled', async () => {
-      Object.defineProperty(globalThis, 'Notification', {
-        value: { permission: 'granted' },
-        writable: true,
-      })
-
-      const mockGet = getReminderSettings as unknown as ReturnType<typeof vi.fn>
-      mockGet.mockResolvedValue({
-        reminderEnabled: true,
-        reminderTime: '09:00',
-        reminderTimezone: 'UTC',
-      })
-
-      const result = await checkSubscription('user-1')
-      expect(result).toEqual({ hours: [9] })
-    })
-
-    it('returns null when reminder is disabled', async () => {
-      Object.defineProperty(globalThis, 'Notification', {
-        value: { permission: 'granted' },
-        writable: true,
-      })
-
-      const mockGet = getReminderSettings as unknown as ReturnType<typeof vi.fn>
-      mockGet.mockResolvedValue({
-        reminderEnabled: false,
-        reminderTime: '09:00',
-        reminderTimezone: 'UTC',
-      })
-
-      const result = await checkSubscription('user-1')
-      expect(result).toBeNull()
-    })
   })
 
   describe('syncReminderTimezone', () => {
@@ -103,7 +60,6 @@ describe('pushNotifications utility', () => {
       expect(updated).toBe(true)
       expect(updateReminderSettings).toHaveBeenCalledWith('user-1', {
         reminderEnabled: true,
-        reminderTime: '08:00',
         reminderTimezone: currentLocalTz,
       })
     })
@@ -204,6 +160,7 @@ describe('pushNotifications utility', () => {
 
     afterEach(() => {
       Object.defineProperty(navigator, 'serviceWorker', { value: originalServiceWorker, configurable: true })
+      localStorage.removeItem('FlockPushSubscriptionOwner')
     })
 
     it('replaces a subscription made with another key', async () => {
@@ -280,7 +237,7 @@ describe('pushNotifications utility', () => {
       ownedBy('user-1', current.endpoint)
       const pushManager = stubPushManager(current)
 
-      await subscribe('user-1', [9], key)
+      await subscribe('user-1', [morning], key)
 
       expect(pushManager.subscribe).not.toHaveBeenCalled()
       expect(current.unsubscribe).not.toHaveBeenCalled()
@@ -295,7 +252,7 @@ describe('pushNotifications utility', () => {
       ownedBy('user-2', others.endpoint)
       stubPushManager(others)
 
-      await subscribe('user-1', [9], key)
+      await subscribe('user-1', [morning], key)
 
       expect(deletePushSubscription).not.toHaveBeenCalled()
       expect(others.unsubscribe).toHaveBeenCalled()
@@ -313,7 +270,7 @@ describe('pushNotifications utility', () => {
       const unknown = browserSubscription('https://push.example.com/unknown', [1, 2, 3])
       stubPushManager(unknown)
 
-      await subscribe('user-1', [9], key)
+      await subscribe('user-1', [morning], key)
 
       expect(unknown.unsubscribe).toHaveBeenCalled()
       expect(addPushSubscription).toHaveBeenCalledWith('user-1', expect.objectContaining({
@@ -326,7 +283,7 @@ describe('pushNotifications utility', () => {
       ownedBy('user-1', 'https://push.example.com/replaced-by-browser')
       const pushManager = stubPushManager(current)
 
-      await subscribe('user-1', [9], key)
+      await subscribe('user-1', [morning], key)
 
       expect(pushManager.subscribe).toHaveBeenCalled()
     })
@@ -343,6 +300,65 @@ describe('pushNotifications utility', () => {
       expect(deletePushSubscription).not.toHaveBeenCalled()
     })
 
+    it('subscribing sends the schedule, without the time older apps used', async () => {
+      stubPushManager(null)
+
+      await subscribe('user-1', [morning], key)
+
+      expect(updateReminderSettings).toHaveBeenCalledWith('user-1', {
+        reminderEnabled: true,
+        reminders: [morning],
+        reminderTimezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+      })
+    })
+
+    it('subscribing changes nothing if permission is refused', async () => {
+      const pushManager = stubPushManager(null)
+      vi.mocked(Notification.requestPermission).mockResolvedValue('denied')
+
+      await expect(subscribe('user-1', [morning], key)).rejects.toThrow('permission')
+
+      expect(pushManager.subscribe).not.toHaveBeenCalled()
+      expect(updateReminderSettings).not.toHaveBeenCalled()
+    })
+
+    describe('isDeviceSubscribed', () => {
+      it("is true for this account's subscription, or one from before owners were recorded", async () => {
+        const current = browserSubscription('https://push.example.com/current', [1, 2, 3])
+        stubPushManager(current)
+        await expect(isDeviceSubscribed('user-1')).resolves.toBe(true)
+
+        ownedBy('user-1', current.endpoint)
+        await expect(isDeviceSubscribed('user-1')).resolves.toBe(true)
+      })
+
+      it("is false without a subscription, or with another account's", async () => {
+        stubPushManager(null)
+        await expect(isDeviceSubscribed('user-1')).resolves.toBe(false)
+
+        const others = browserSubscription('https://push.example.com/other', [1, 2, 3])
+        ownedBy('user-2', others.endpoint)
+        stubPushManager(others)
+        await expect(isDeviceSubscribed('user-1')).resolves.toBe(false)
+      })
+
+      it('is false without permission to notify', async () => {
+        stubPushManager(browserSubscription('https://push.example.com/current', [1, 2, 3]))
+        Object.defineProperty(globalThis, 'Notification', { value: { permission: 'denied' }, writable: true })
+
+        await expect(isDeviceSubscribed('user-1')).resolves.toBe(false)
+      })
+    })
+
+    it('turning reminders off for the account keeps the schedule', async () => {
+      await turnOffReminders('user-1')
+
+      expect(updateReminderSettings).toHaveBeenCalledWith('user-1', {
+        reminderEnabled: false,
+        reminderTimezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+      })
+    })
+
     it("unsubscribing leaves another account's subscription alone", async () => {
       const others = browserSubscription('https://push.example.com/other', [1, 2, 3])
       ownedBy('user-2', others.endpoint)
@@ -352,7 +368,6 @@ describe('pushNotifications utility', () => {
 
       expect(others.unsubscribe).not.toHaveBeenCalled()
       expect(deletePushSubscription).not.toHaveBeenCalled()
-      expect(updateReminderSettings).toHaveBeenCalledWith('user-1', expect.objectContaining({ reminderEnabled: false }))
       expect(localStorage.getItem(OWNER_KEY)).not.toBeNull()
     })
 
@@ -366,13 +381,15 @@ describe('pushNotifications utility', () => {
       expect(deletePushSubscription).toHaveBeenCalledWith('user-1', current.endpoint)
       expect(current.unsubscribe).toHaveBeenCalled()
       expect(localStorage.getItem(OWNER_KEY)).toBeNull()
+      // Other devices keep their reminders
+      expect(updateReminderSettings).not.toHaveBeenCalled()
     })
 
     it('subscribing replaces a subscription made with another key', async () => {
       const stale = browserSubscription('https://push.example.com/old', [9, 9, 9])
       stubPushManager(stale)
 
-      await subscribe('user-1', [9], key)
+      await subscribe('user-1', [morning], key)
 
       expect(stale.unsubscribe).toHaveBeenCalled()
       expect(addPushSubscription).toHaveBeenCalledWith('user-1', {

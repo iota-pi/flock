@@ -31,6 +31,7 @@ export function useAutoClearPrayerNotifications(): void {
     }
 
     void clearReminderNotifications()
+    useAppStore.getState().setUi({ prayerReminderTarget: null })
 
     const todayStr = formatDate(today)
     if (autoSnoozeWhenCompleted && lastSnoozedDateRef.current !== todayStr) {

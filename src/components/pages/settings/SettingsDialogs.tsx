@@ -3,6 +3,7 @@ import { lazy } from 'src/utils/lazy'
 import type { Frequency } from 'src/utils/frequencies'
 import type { Item } from 'src/state/items'
 import type { BackupPayloadV2 } from 'src/types/backup'
+import type { SubscriptionChange } from 'src/hooks/useSubscriptionSettings'
 import type { AutoLockSettings } from 'src/app/vault/autoLockStore'
 
 const GoalDialog = lazy(() => import('../../dialogs/GoalDialog'))
@@ -41,7 +42,7 @@ type SettingsDialogsProps = {
     onRestoreConfirm: (payload: BackupPayloadV2) => Promise<void>
     onSaveAutoLockSettings: (settings: AutoLockSettings) => void
     onSaveDefaultFrequencies: (defaults: Partial<Record<'person' | 'group' | 'topic', Frequency>>) => Promise<void>
-    onSubscriptionSave: (hours: number[] | null) => Promise<void>
+    onSubscriptionSave: (change: SubscriptionChange) => Promise<void>
   }
   naturalGoal: number
 }
