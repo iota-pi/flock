@@ -6,6 +6,7 @@ import { clearReminderNotifications } from 'src/utils/pushNotifications'
 import { isSameDay } from 'src/utils'
 import { mutateItem } from 'src/features/items/mutations/itemMutations'
 import type { FlowState } from 'src/state/slices/prayerFlowSlice'
+import type { ItemId } from '@vault/shared'
 import { SyncBridge } from 'src/app/vault/syncBridge'
 import { useAppStore } from 'src/state/store'
 import { useMetadata } from 'src/state/selectors'
@@ -27,14 +28,17 @@ export type PrayerFlowActions = {
 
 export interface UsePrayerFlowActionsParams {
   flow: FlowState
+  /** The active item's index in `sessionItems`, during a session */
+  activeIndex: number
+  /** The items being stepped through, or the visible schedule outside of a session */
+  sessionItems: Item[]
   visibleSchedule: Item[]
   schedule: Item[]
   isPrayedForToday: (item: Item) => boolean
   showUntil: (count: number) => void
-  setActiveIndex: (index: number) => void
   showOverview: () => void
   recordPrayerFor: (item: Item, checked: boolean) => void
-  startAt: (index: number) => void
+  showItem: (itemId: ItemId, order: ItemId[]) => void
   completed: number
   finish: (completed: number) => void
   allVisiblePrayed: boolean
@@ -57,14 +61,15 @@ function addPrayerForToday(item: Item, timestamp: number): { addedPrayer: boolea
 export function usePrayerFlowActions(params: UsePrayerFlowActionsParams): PrayerFlowActions {
   const {
     flow,
+    activeIndex,
+    sessionItems,
     visibleSchedule,
     schedule,
     isPrayedForToday,
     showUntil,
-    setActiveIndex,
     showOverview,
     recordPrayerFor,
-    startAt,
+    showItem,
     completed,
     finish,
     allVisiblePrayed,
@@ -75,11 +80,11 @@ export function usePrayerFlowActions(params: UsePrayerFlowActionsParams): Prayer
   const account = useAppStore(state => state.account)
   const [autoSnoozeWhenCompleted = true] = useMetadata('autoSnoozeWhenCompleted', true)
 
-  const startAtIndex = (fromIndex: number) => {
-    if (!visibleSchedule[fromIndex]) {
-      return
+  const showItemAt = (index: number, items: Item[]) => {
+    const item = items[index]
+    if (item) {
+      showItem(item.id, items.map(i => i.id))
     }
-    startAt(fromIndex)
   }
 
   const handleKeepPraying = useEventCallback(() => {
@@ -105,7 +110,7 @@ export function usePrayerFlowActions(params: UsePrayerFlowActionsParams): Prayer
     const newVisibleCount = nextUnprayed[nextUnprayed.length - 1] + 1
 
     showUntil(newVisibleCount)
-    setActiveIndex(firstNewIndex)
+    showItemAt(firstNewIndex, currentSchedule.slice(0, newVisibleCount))
   })
 
   const handleBack = useEventCallback(() => {
@@ -113,12 +118,12 @@ export function usePrayerFlowActions(params: UsePrayerFlowActionsParams): Prayer
       return
     }
 
-    if (flow.index === 0) {
+    if (activeIndex === 0) {
       showOverview()
       return
     }
 
-    setActiveIndex(flow.index - 1)
+    showItemAt(activeIndex - 1, sessionItems)
   })
 
   const handleChange = useEventCallback((data: Partial<Item> | ((prev: Item) => Item)) => {
@@ -126,7 +131,7 @@ export function usePrayerFlowActions(params: UsePrayerFlowActionsParams): Prayer
       return
     }
 
-    const currentItem = visibleSchedule[flow.index]
+    const currentItem = sessionItems[activeIndex]
     if (!currentItem) {
       return
     }
@@ -149,10 +154,7 @@ export function usePrayerFlowActions(params: UsePrayerFlowActionsParams): Prayer
   })
 
   const handleItemClick = useEventCallback((item: Item) => {
-    const index = visibleSchedule.findIndex(i => i.id === item.id)
-    if (index !== -1) {
-      startAtIndex(index)
-    }
+    showItemAt(visibleSchedule.findIndex(i => i.id === item.id), visibleSchedule)
   })
 
   const handleNext = useEventCallback(() => {
@@ -160,7 +162,7 @@ export function usePrayerFlowActions(params: UsePrayerFlowActionsParams): Prayer
       return
     }
 
-    const currentItem = visibleSchedule[flow.index]
+    const currentItem = sessionItems[activeIndex]
     if (!currentItem) {
       return
     }
@@ -171,8 +173,8 @@ export function usePrayerFlowActions(params: UsePrayerFlowActionsParams): Prayer
       void mutateItem(currentItem.id, { prayedFor: prayerUpdate.prayedFor })
     }
 
-    const nextIndex = flow.index + 1
-    if (nextIndex >= visibleSchedule.length) {
+    const nextIndex = activeIndex + 1
+    if (nextIndex >= sessionItems.length) {
       if (autoSnoozeWhenCompleted && account) {
         void snoozeReminders(account).catch(() => {})
       }
@@ -184,7 +186,7 @@ export function usePrayerFlowActions(params: UsePrayerFlowActionsParams): Prayer
       return
     }
 
-    setActiveIndex(nextIndex)
+    showItemAt(nextIndex, sessionItems)
   })
 
   const handleStartFirst = useEventCallback(() => {
@@ -193,11 +195,11 @@ export function usePrayerFlowActions(params: UsePrayerFlowActionsParams): Prayer
       return
     }
 
-    startAtIndex(firstUnprayedIndex)
+    showItemAt(firstUnprayedIndex, visibleSchedule)
   })
 
   const handleStepClick = useEventCallback((index: number) => {
-    setActiveIndex(index)
+    showItemAt(index, sessionItems)
   })
 
   return useMemo<PrayerFlowActions>(

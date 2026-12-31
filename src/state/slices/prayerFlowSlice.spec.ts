@@ -1,4 +1,8 @@
+import type { ItemId } from '@vault/shared'
 import { useAppStore } from 'src/state/store'
+
+const ORDER = ['a', 'b', 'c'] as ItemId[]
+const [A, B] = ORDER
 
 const flow = () => {
   const { current, lastOverlay } = useAppStore.getState()
@@ -14,17 +18,17 @@ describe('prayerFlowSlice', () => {
     expect(flow()).toEqual({ current: { type: 'overview' }, lastOverlay: null })
   })
 
-  it.each(['startAt', 'setActiveIndex'] as const)('%s shows the item at an index', action => {
-    useAppStore.getState()[action](2)
+  it('showItem shows an item, with the order of the session', () => {
+    useAppStore.getState().showItem(B, ORDER)
 
     expect(flow()).toEqual({
-      current: { type: 'active', index: 2 },
-      lastOverlay: { type: 'active', index: 2 },
+      current: { type: 'active', itemId: B, order: ORDER },
+      lastOverlay: { type: 'active', itemId: B, order: ORDER },
     })
   })
 
   it('finish records how many items were prayed for', () => {
-    useAppStore.getState().startAt(0)
+    useAppStore.getState().showItem(A, ORDER)
     useAppStore.getState().finish(4)
 
     expect(flow()).toEqual({
@@ -35,36 +39,38 @@ describe('prayerFlowSlice', () => {
 
   // The page keeps drawing the last overlay while it slides out of view
   it('showOverview keeps the last overlay', () => {
-    useAppStore.getState().startAt(1)
+    useAppStore.getState().showItem(B, ORDER)
     useAppStore.getState().showOverview()
 
     expect(flow()).toEqual({
       current: { type: 'overview' },
-      lastOverlay: { type: 'active', index: 1 },
+      lastOverlay: { type: 'active', itemId: B, order: ORDER },
     })
   })
 
   it('returns to an item after the overview, even the one that was last shown', () => {
-    useAppStore.getState().startAt(1)
+    useAppStore.getState().showItem(B, ORDER)
     useAppStore.getState().showOverview()
-    useAppStore.getState().startAt(1)
+    useAppStore.getState().showItem(B, ORDER)
 
-    expect(flow().current).toEqual({ type: 'active', index: 1 })
+    expect(flow().current).toEqual({ type: 'active', itemId: B, order: ORDER })
   })
 
   it('leaves the state alone when nothing would change', () => {
-    const { finish, setActiveIndex, showOverview, startAt } = useAppStore.getState()
+    const { finish, showItem, showOverview } = useAppStore.getState()
 
     const overview = flow()
     showOverview()
     expect(flow().current).toBe(overview.current)
 
-    startAt(1)
+    showItem(B, ORDER)
     const active = flow()
-    startAt(1)
-    setActiveIndex(1)
+    showItem(B, [...ORDER])
     expect(flow().current).toBe(active.current)
     expect(flow().lastOverlay).toBe(active.lastOverlay)
+
+    showItem(B, [...ORDER].reverse())
+    expect(flow().current).toEqual({ type: 'active', itemId: B, order: [...ORDER].reverse() })
 
     finish(2)
     const finished = flow()

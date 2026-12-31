@@ -67,7 +67,7 @@ export default function PrayerPageContent({
                 >
                   <PrayerActiveView
                     activeIndex={view.activeIndex}
-                    items={schedule.visibleItems}
+                    items={schedule.sessionItems}
                     onBack={actions.handleBack}
                     onItemChange={actions.handleChange}
                     onNext={actions.handleNext}

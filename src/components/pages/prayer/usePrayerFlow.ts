@@ -9,6 +9,7 @@ import { usePrayerSchedule } from 'src/hooks/usePrayerSchedule'
 import { useToday } from 'src/hooks/useToday'
 import type { FlowState } from 'src/state/slices/prayerFlowSlice'
 import { useAppStore } from 'src/state/store'
+import { getPrayerSession } from './prayerSession'
 import { type PrayerFlowActions, usePrayerFlowActions } from './usePrayerFlowActions'
 import type { ItemId } from '@vault/shared'
 
@@ -23,7 +24,8 @@ type PrayerFlowProgressSlice = {
 
 type PrayerFlowScheduleSlice = {
   isPrayedForToday: (item: Item) => boolean
-  visibleItems: Item[]
+  /** The items to step through, which can differ from the overview's during a session */
+  sessionItems: Item[]
   visibleItemsIds: ItemId[]
 }
 
@@ -60,14 +62,11 @@ export default function usePrayerFlow(): PrayerFlowController {
   const todayTime = today.getTime()
   const prevTodayTimeRef = useRef(todayTime)
 
-  const flow = useAppStore(state => state.current)
+  const storedFlow = useAppStore(state => state.current)
   const lastOverlay = useAppStore(state => state.lastOverlay)
   const showOverview = useAppStore(state => state.showOverview)
-  const startAt = useAppStore(state => state.startAt)
-  const setActiveIndex = useAppStore(state => state.setActiveIndex)
+  const showItem = useAppStore(state => state.showItem)
   const finish = useAppStore(state => state.finish)
-
-  const overlayFlow = flow.type !== 'overview' ? flow : lastOverlay
 
   const {
     completed,
@@ -124,35 +123,77 @@ export default function usePrayerFlow(): PrayerFlowController {
     [isPrayedForToday, visibleSchedule],
   )
 
+  const session = useMemo(
+    () => (storedFlow.type === 'active' ? getPrayerSession(storedFlow, schedule, visibleSchedule) : null),
+    [schedule, storedFlow, visibleSchedule],
+  )
+  const sessionItems = session?.items ?? visibleSchedule
+
+  // If the active item has left the schedule (e.g. it was archived), move on to the one after it
+  const flow = useMemo<FlowState>(
+    () => {
+      if (storedFlow.type !== 'active' || !session) {
+        return storedFlow
+      }
+      const item = session.items[session.activeIndex]
+      if (item) {
+        return item.id === storedFlow.itemId
+          ? storedFlow
+          : { type: 'active', itemId: item.id, order: session.items.map(i => i.id) }
+      }
+      return allVisiblePrayed ? { type: 'finished', prayedCount: completed } : { type: 'overview' }
+    },
+    [allVisiblePrayed, completed, session, storedFlow],
+  )
+
+  useEffect(
+    () => {
+      if (flow === storedFlow) {
+        return
+      }
+      if (flow.type === 'active') {
+        showItem(flow.itemId, flow.order)
+      } else if (flow.type === 'finished') {
+        finish(flow.prayedCount)
+      } else {
+        showOverview()
+      }
+    },
+    [finish, flow, showItem, showOverview, storedFlow],
+  )
+
+  const overlayFlow = flow.type !== 'overview' ? flow : lastOverlay
+
   const startButtonLabel = allVisiblePrayed ? 'Keep Praying' : (hasPrayedItems ? 'Continue' : 'Start')
 
-  const overlayActiveItem = overlayFlow?.type === 'active'
-    ? visibleSchedule[overlayFlow.index]
-    : undefined
+  const overlayActiveIndex = overlayFlow?.type === 'active'
+    ? sessionItems.findIndex(item => item.id === overlayFlow.itemId)
+    : -1
+  const hasOverlayItem = overlayActiveIndex >= 0
   const showOverlay = flow.type !== 'overview'
   const viewTrackTransform = showOverlay ? 'translateX(-50%)' : 'translateX(0%)'
   const transitionDurationMs = 320
   const shouldPreRenderActive = !overlayFlow && flow.type === 'overview'
-  const activeViewIndex = overlayFlow?.type === 'active' ? overlayFlow.index : firstUnprayedIndex
-  const activeViewItem = visibleSchedule[activeViewIndex]
-  const shouldRenderActiveView = !!overlayActiveItem || (shouldPreRenderActive && !!activeViewItem)
-  const hideActiveView = !overlayActiveItem
+  const activeViewIndex = hasOverlayItem ? overlayActiveIndex : firstUnprayedIndex
+  const shouldRenderActiveView = hasOverlayItem || (shouldPreRenderActive && !!sessionItems[activeViewIndex])
+  const hideActiveView = !hasOverlayItem
   const isActiveFlow = flow.type === 'active'
-  const stepperSteps = visibleSchedule.length
-  const stepperActiveStep = isActiveFlow ? flow.index : undefined
+  const stepperSteps = sessionItems.length
+  const stepperActiveStep = isActiveFlow ? overlayActiveIndex : undefined
   const showActiveNavButtons = isActiveFlow
-  const isLastActiveStep = isActiveFlow && flow.index >= visibleSchedule.length - 1
+  const isLastActiveStep = isActiveFlow && overlayActiveIndex >= sessionItems.length - 1
 
   const actions = usePrayerFlowActions({
     flow,
+    activeIndex: overlayActiveIndex,
+    sessionItems,
     visibleSchedule,
     schedule,
     isPrayedForToday,
     showUntil,
-    setActiveIndex,
     showOverview,
     recordPrayerFor,
-    startAt,
+    showItem,
     completed,
     finish,
     allVisiblePrayed,
@@ -171,7 +212,7 @@ export default function usePrayerFlow(): PrayerFlowController {
     },
     schedule: {
       isPrayedForToday,
-      visibleItems: visibleSchedule,
+      sessionItems,
       visibleItemsIds: visibleScheduleIds,
     },
     stepper: {
