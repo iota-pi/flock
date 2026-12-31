@@ -13,6 +13,7 @@ const initialState: UIState = {
   deleteAccountOpen: false,
   filters: useAppStore.getState().filters,
   justCreatedAccount: false,
+  prayerReminderTarget: null,
   showArchived: false,
 }
 

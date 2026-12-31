@@ -1,5 +1,5 @@
 import type { z } from 'zod'
-import type { WebPushSubscription } from '../vault/types'
+import type { Reminder, WebPushSubscription } from '../vault/types'
 import type { ReminderSettingsResponseSchema } from '../shared/schemas/notifications'
 import { getTrpcClient } from './trpcClient'
 import { assertSuccess } from './util'
@@ -37,9 +37,10 @@ export async function getReminderSettings(account: string): Promise<ReminderSett
   return response
 }
 
+/** Without `reminders`, the stored schedule is kept */
 export async function updateReminderSettings(
   account: string,
-  settings: { reminderEnabled: boolean; reminderTime: string; reminderTimezone: string },
+  settings: { reminderEnabled: boolean; reminderTimezone: string; reminders?: Reminder[] },
 ): Promise<void> {
   const response = await getTrpcClient().accounts.updateReminderSettings.mutate({
     account,

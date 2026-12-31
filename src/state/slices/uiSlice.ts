@@ -26,6 +26,8 @@ export interface UIState {
   deleteAccountOpen: boolean
   filters: FilterCriterion[]
   justCreatedAccount: boolean
+  /** The page to open from a prayer reminder that came while Flock was focused, until it's dismissed */
+  prayerReminderTarget: string | null
   showArchived: boolean
 }
 
@@ -61,6 +63,7 @@ const initialUiState: UIState = {
   deleteAccountOpen: false,
   filters: DEFAULT_FILTER_CRITERIA,
   justCreatedAccount: false,
+  prayerReminderTarget: null,
   showArchived: false,
 }
 

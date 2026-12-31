@@ -5,6 +5,7 @@ import {
   getReminderSettings,
 } from '../api/notificationClient'
 import env from '../env'
+import type { Reminder } from '../vault/types'
 import { createLogger } from 'src/utils/logger'
 
 const log = createLogger('pushNotifications')
@@ -171,7 +172,12 @@ export async function refreshPushSubscription(account: string, key = env.VAPID_P
   return true
 }
 
-export async function subscribe(account: string, hours: number[], key = env.VAPID_PUBLIC_KEY) {
+function getTimezone() {
+  return Intl.DateTimeFormat().resolvedOptions().timeZone
+}
+
+/** Subscribes this device, and turns on the account's reminders with this schedule */
+export async function subscribe(account: string, reminders: Reminder[], key = env.VAPID_PUBLIC_KEY) {
   if (!('Notification' in window) || !('serviceWorker' in navigator)) {
     throw new Error('Push notifications are not supported in this browser')
   }
@@ -183,16 +189,15 @@ export async function subscribe(account: string, hours: number[], key = env.VAPI
 
   await registerSubscription(account, await getPushSubscription(account, key))
 
-  const firstHour = hours[0] ?? 8
   await updateReminderSettings(account, {
     reminderEnabled: true,
-    reminderTime: `${String(firstHour).padStart(2, '0')}:00`,
-    reminderTimezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+    reminders,
+    reminderTimezone: getTimezone(),
   })
 }
 
 /**
- * Turns reminders off for this device. The browser unsubscribes even when the server can't be
+ * Turns reminders off for this device only. The browser unsubscribes even when the server can't be
  * reached, so the device stops receiving pushes either way; the server drops the endpoint the next
  * time the push service rejects it.
  *
@@ -201,46 +206,42 @@ export async function subscribe(account: string, hours: number[], key = env.VAPI
  * account it no longer has would be taken for an expired session.
  */
 export async function unsubscribe(account: string, { serverGone = false } = {}) {
-  const registration = await navigator.serviceWorker.getRegistration()
-  if (registration && 'pushManager' in registration && registration.pushManager) {
-    const existing = await registration.pushManager.getSubscription()
-    // Another account's subscription is left alone, so its reminders keep arriving
-    if (existing && getOwnership(account, existing) !== 'other') {
-      try {
-        if (!serverGone) {
-          await deletePushSubscription(account, existing.endpoint)
-        }
-      } finally {
-        clearOwner()
-        await existing.unsubscribe()
-      }
+  const existing = await getOwnSubscription(account)
+  if (!existing) return
+  try {
+    if (!serverGone) {
+      await deletePushSubscription(account, existing.endpoint)
     }
+  } finally {
+    clearOwner()
+    await existing.unsubscribe()
   }
+}
 
-  if (serverGone) return
+/** Turns the account's reminders off for every device, keeping the schedule for when they're next on */
+export async function turnOffReminders(account: string) {
   await updateReminderSettings(account, {
     reminderEnabled: false,
-    reminderTime: '08:00',
-    reminderTimezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+    reminderTimezone: getTimezone(),
   })
 }
 
-export async function checkSubscription(account: string) {
-  const authorized = Notification.permission === 'granted'
-  if (!authorized) {
+/** This browser's push subscription, unless it is known to be another account's */
+async function getOwnSubscription(account: string): Promise<PushSubscription | null> {
+  if (!('serviceWorker' in navigator)) {
     return null
   }
+  const pushManager = (await navigator.serviceWorker.getRegistration())?.pushManager
+  const existing = await pushManager?.getSubscription()
+  return existing && getOwnership(account, existing) !== 'other' ? existing : null
+}
 
-  const settings = await getReminderSettings(account)
-  if (!settings.reminderEnabled) {
-    return null
+/** Whether this device can show the reminders sent to this account */
+export async function isDeviceSubscribed(account: string): Promise<boolean> {
+  if (!('Notification' in window) || Notification.permission !== 'granted') {
+    return false
   }
-
-  const [hour] = settings.reminderTime.split(':')
-  const parsedHour = Number(hour)
-  return {
-    hours: Number.isInteger(parsedHour) ? [parsedHour] : [8],
-  }
+  return await getOwnSubscription(account) !== null
 }
 
 export async function syncReminderTimezone(account: string): Promise<boolean> {
@@ -250,11 +251,10 @@ export async function syncReminderTimezone(account: string): Promise<boolean> {
       return false
     }
 
-    const currentTz = Intl.DateTimeFormat().resolvedOptions().timeZone
+    const currentTz = getTimezone()
     if (currentTz && settings.reminderTimezone !== currentTz) {
       await updateReminderSettings(account, {
         reminderEnabled: true,
-        reminderTime: settings.reminderTime,
         reminderTimezone: currentTz,
       })
       return true
