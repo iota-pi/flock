@@ -10,19 +10,17 @@ import {
 import {
   toZonedTime,
 } from 'date-fns-tz'
-import type { WebPushSubscription } from '../types'
-import { isAllowedPushEndpoint, MAX_PUSH_SUBSCRIPTIONS } from 'src/shared/schemas/notifications'
+import type { FlockAccountFields, Reminder } from '../types'
+import { isAllowedPushEndpoint, MAX_PUSH_SUBSCRIPTIONS, RemindersSchema } from 'src/shared/schemas/notifications'
 import { getConnectionParams } from '@vault/server/dynamo'
-import { FLOCK_TABLES, REMINDER_INDEX, REMINDERS_ON } from '../flockDriver'
+import { FLOCK_TABLES, REMINDER_SCHEDULE_INDEX, REMINDERS_ON } from '../flockDriver'
+import { getReminders } from '../reminders'
 import { getReminderTopic, type ReminderMessage } from './messages'
 
-type ReminderAccount = {
-  account: string,
-  pushSubscriptions?: WebPushSubscription[],
-  reminderTime?: string,
-  reminderTimezone?: string,
-  snoozeRemindersUntil?: string,
-}
+type ReminderAccount = { account: string } & Pick<
+  FlockAccountFields,
+  'pushSubscriptions' | 'reminders' | 'reminderTime' | 'reminderTimezone' | 'snoozeRemindersUntil'
+>
 
 const ddb = new DynamoDBClient(getConnectionParams())
 const docClient = DynamoDBDocumentClient.from(ddb)
@@ -30,14 +28,18 @@ const sqs = new SQSClient({})
 
 const utcToZonedTime = toZonedTime
 
-export function isReminderTimeMatch(
+/**
+ * Whether the reminder fell due in the window ending now. Its day is the one it was scheduled on in
+ * `timezone`, so just after midnight a reminder from late the evening before counts as that day's.
+ */
+export function isReminderDue(
   nowUtc: Date,
-  reminderTime: string,
+  { time, days }: Reminder,
   timezone: string,
   windowMinutes: number = parseInt(process.env.NOTIFIER_CRON_INTERVAL_MINUTES || '15', 10),
 ): boolean {
   try {
-    const [targetHourStr, targetMinuteStr] = reminderTime.split(':')
+    const [targetHourStr, targetMinuteStr] = time.split(':')
     const targetHour = Number(targetHourStr)
     const targetMinute = Number(targetMinuteStr)
 
@@ -50,7 +52,11 @@ export function isReminderTimeMatch(
     const localMinutesNow = zoned.getHours() * 60 + zoned.getMinutes()
 
     const diffMinutes = ((localMinutesNow - targetMinutes) % 1440 + 1440) % 1440
-    return diffMinutes >= 0 && diffMinutes < windowMinutes
+    if (!(diffMinutes < windowMinutes)) {
+      return false
+    }
+    const crossedMidnight = localMinutesNow < targetMinutes
+    return days.includes((zoned.getDay() + (crossedMidnight ? 6 : 0)) % 7)
   } catch {
     return false
   }
@@ -68,7 +74,7 @@ export function getLocalDateString(nowUtc: Date, timezone: string) {
 export function isReminderSnoozed(
   nowUtc: Date,
   timezone: string,
-  snoozeRemindersUntil?: string,
+  snoozeRemindersUntil?: string | null,
 ): boolean {
   if (!snoozeRemindersUntil) {
     return false
@@ -98,10 +104,10 @@ async function getEnabledReminderAccounts() {
   do {
     const response = await docClient.send(new QueryCommand({
       TableName: FLOCK_TABLES.accounts,
-      IndexName: REMINDER_INDEX.name,
+      IndexName: REMINDER_SCHEDULE_INDEX.name,
       ExclusiveStartKey: lastEvaluatedKey,
       KeyConditionExpression: '#index = :on',
-      ExpressionAttributeNames: { '#index': REMINDER_INDEX.partitionKey },
+      ExpressionAttributeNames: { '#index': REMINDER_SCHEDULE_INDEX.partitionKey },
       ExpressionAttributeValues: { ':on': REMINDERS_ON },
     }))
 
@@ -115,6 +121,31 @@ async function getEnabledReminderAccounts() {
   return accounts
 }
 
+/**
+ * The messages for an account's reminders due now: at most one per subscription, however many of its
+ * reminders match. Throws if the account's stored data is malformed.
+ */
+function getDueMessages(account: ReminderAccount, nowUtc: Date, intervalMinutes: number): ReminderMessage[] {
+  const timezone = account.reminderTimezone ?? 'UTC'
+  if (account.reminders) {
+    RemindersSchema.parse(account.reminders)
+  }
+  if (!getReminders(account).some(reminder => isReminderDue(nowUtc, reminder, timezone, intervalMinutes))) {
+    return []
+  }
+  if (isReminderSnoozed(nowUtc, timezone, account.snoozeRemindersUntil)) {
+    return []
+  }
+
+  // Shared by the day's reminders, so a later one replaces an earlier one that wasn't delivered
+  const topic = getReminderTopic(getLocalDateString(nowUtc, timezone))
+  // Endpoints stored before they were validated could point anywhere, or be too many
+  return (account.pushSubscriptions ?? [])
+    .filter(subscription => isAllowedPushEndpoint(subscription.endpoint))
+    .slice(-MAX_PUSH_SUBSCRIPTIONS)
+    .map(subscription => ({ accountId: account.account, subscription, topic }))
+}
+
 export const handler = async () => {
   const queueUrl = process.env.PUSH_NOTIFICATIONS_QUEUE_URL
   if (!queueUrl) {
@@ -125,30 +156,15 @@ export const handler = async () => {
   const nowUtc = new Date()
   const accounts = await getEnabledReminderAccounts()
 
-  const payloads: ReminderMessage[] = accounts
-    .flatMap(account => {
-      const reminderTime = account.reminderTime ?? '08:00'
-      const timezone = account.reminderTimezone ?? 'UTC'
-      // Endpoints stored before they were validated could point anywhere, or be too many
-      const subscriptions = (account.pushSubscriptions ?? [])
-        .filter(subscription => isAllowedPushEndpoint(subscription.endpoint))
-        .slice(-MAX_PUSH_SUBSCRIPTIONS)
-
-      if (!isReminderTimeMatch(nowUtc, reminderTime, timezone, intervalMinutes)) {
-        return []
-      }
-
-      if (isReminderSnoozed(nowUtc, timezone, account.snoozeRemindersUntil)) {
-        return []
-      }
-
-      const topic = getReminderTopic(getLocalDateString(nowUtc, timezone))
-      return subscriptions.map(subscription => ({
-        accountId: account.account,
-        subscription,
-        topic,
-      }))
-    })
+  const payloads: ReminderMessage[] = accounts.flatMap(account => {
+    try {
+      return getDueMessages(account, nowUtc, intervalMinutes)
+    } catch (error) {
+      // One bad record mustn't stop everyone else's reminders
+      console.error('Skipped an account whose stored reminder data is malformed', error)
+      return []
+    }
+  })
 
   for (let i = 0; i < payloads.length; i += 10) {
     const batch = payloads.slice(i, i + 10)

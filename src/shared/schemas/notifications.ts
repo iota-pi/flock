@@ -45,14 +45,33 @@ export const WebPushSubscriptionSchema = z.object({
   endpoint: z.string(),
   keys: WebPushSubscriptionKeysSchema,
 })
+
+/** Most reminders an account's schedule holds */
+const MAX_REMINDERS = 8
+
+const allDiffer = (values: unknown[]) => new Set(values).size === values.length
+
+export const ReminderSchema = z.object({
+  /** 24-hour HH:MM, on the 15-minute steps that the notifier runs at */
+  time: z.string().regex(/^([01]\d|2[0-3]):(00|15|30|45)$/),
+  /** Days of the week, from 0 (Sunday) to 6 */
+  days: z.array(z.number().int().min(0).max(6)).min(1).max(7).refine(allDiffer, 'Days must be different'),
+})
+
+export const RemindersSchema = z.array(ReminderSchema).min(1).max(MAX_REMINDERS)
+  .refine(reminders => allDiffer(reminders.map(({ time }) => time)), 'Reminder times must be different')
+
 /** Account fields Flock stores alongside the vault's own account data. */
 export const FlockAccountFieldsSchema = z.object({
   pushSubscriptions: z.array(WebPushSubscriptionSchema).optional(),
   reminderEnabled: z.boolean().optional(),
+  /** The reminder schedule. Without it there's one reminder, every day at `reminderTime` (see getReminders). */
+  reminders: RemindersSchema.optional(),
+  /** With `reminders`, the first one's time, for older apps that know of only one */
   reminderTime: z.string().optional(),
   reminderTimezone: z.string().optional(),
   snoozeRemindersUntil: z.string().nullable().optional(),
-  /** Puts the account in the notifier's index while its reminders are on (see REMINDER_INDEX) */
+  /** Puts the account in the notifier's index while its reminders are on (see REMINDER_SCHEDULE_INDEX) */
   reminderIndex: z.literal('on').optional(),
   /** Plaintext settings from before the encrypted settings document. Cleared once a client migrates them. */
   metadata: z.record(z.string(), z.unknown()).optional(),
@@ -61,8 +80,11 @@ export const FlockAccountFieldsSchema = z.object({
 export const ReminderSettingsResponseSchema = z.object({
   success: z.boolean(),
   reminderEnabled: z.boolean(),
+  reminders: z.array(ReminderSchema),
+  /** The first reminder's time, for older apps that know of only one */
   reminderTime: z.string(),
   reminderTimezone: z.string(),
+  snoozeRemindersUntil: z.string().nullable().optional(),
 })
 
 export const PushSubscriptionBodySchema = z.object({
@@ -99,8 +121,9 @@ export function isKnownTimeZone(timeZone: string): boolean {
 export const ReminderSettingsBodySchema = z.object({
   account: AccountIdInputSchema,
   reminderEnabled: z.boolean(),
-  /** 24-hour HH:MM */
-  reminderTime: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/),
+  reminders: RemindersSchema.optional(),
+  /** 24-hour HH:MM. Older apps send this rather than `reminders`, which wins if both are sent. */
+  reminderTime: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/).optional(),
   reminderTimezone: z.string().min(1).max(MAX_TIMEZONE_LENGTH).refine(isKnownTimeZone, 'Unknown time zone'),
 })
 

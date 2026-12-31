@@ -10,7 +10,7 @@ import {
 import { DEFAULT_ACCOUNT_QUOTAS, type VaultAccount } from '@vault/server'
 import { getConnectionParams } from '@vault/server/dynamo'
 import { flockDataVersionPolicy } from '../flockDataVersion'
-import { createFlockDriver, FLOCK_TABLES, REMINDER_INDEX, REMINDERS_ON } from '../flockDriver'
+import { createFlockDriver, FLOCK_TABLES, REMINDER_SCHEDULE_INDEX, REMINDERS_ON } from '../flockDriver'
 import { dropDeletedItemPayloads } from './deletedItemPayloads'
 
 const ddb = new DynamoDBClient(getConnectionParams())
@@ -116,13 +116,13 @@ const migrations: { [name: string]: () => Promise<void> } = {
     console.info(`Dropped the payloads of ${dropped} deleted items`)
   },
   async indexReminderAccounts () {
-    // Puts every account with reminders on in the notifier's index (REMINDER_INDEX), which only
+    // Puts every account with reminders on in the notifier's index (REMINDER_SCHEDULE_INDEX), which only
     // updateReminderSettings maintains. Run it as soon as the index exists: the notifier reads only
     // the index, so until then accounts that turned reminders on before it get none. Safe to run again.
     let indexed = 0
     for await (const { account } of scanAccounts({
       FilterExpression: 'reminderEnabled = :true AND attribute_not_exists(#index)',
-      ExpressionAttributeNames: { '#index': REMINDER_INDEX.partitionKey },
+      ExpressionAttributeNames: { '#index': REMINDER_SCHEDULE_INDEX.partitionKey },
       ExpressionAttributeValues: { ':true': true },
       ProjectionExpression: 'account',
     })) {
@@ -133,7 +133,7 @@ const migrations: { [name: string]: () => Promise<void> } = {
           UpdateExpression: 'SET #index = :on',
           // Unless the user turned reminders off since the scan read the account
           ConditionExpression: 'reminderEnabled = :true',
-          ExpressionAttributeNames: { '#index': REMINDER_INDEX.partitionKey },
+          ExpressionAttributeNames: { '#index': REMINDER_SCHEDULE_INDEX.partitionKey },
           ExpressionAttributeValues: { ':on': REMINDERS_ON, ':true': true },
         }))
         indexed += 1
@@ -141,7 +141,7 @@ const migrations: { [name: string]: () => Promise<void> } = {
         if (!isConditionalCheckFailure(error)) throw error
       }
     }
-    console.info(`Added ${indexed} accounts to ${REMINDER_INDEX.name}`)
+    console.info(`Added ${indexed} accounts to ${REMINDER_SCHEDULE_INDEX.name}`)
   },
   async recountStorageUsage () {
     // Counts each account's storage from its items, for the storage quota. Accounts from before the
