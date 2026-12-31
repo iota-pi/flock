@@ -42,6 +42,8 @@ export function getVaultTableDefinitions(
   tables: VaultTableNames,
   accountIndexes: readonly AccountIndex[] = [],
 ): VaultTableDefinition[] {
+  // DynamoDB rejects an attribute defined twice, and indexes can share a partition key
+  const accountIndexKeys = [...new Set(accountIndexes.map(index => index.partitionKey))]
   return [
     {
       TableName: tables.items,
@@ -69,7 +71,7 @@ export function getVaultTableDefinitions(
       ],
       AttributeDefinitions: [
         { AttributeName: 'account', AttributeType: 'S' },
-        ...accountIndexes.map(index => ({ AttributeName: index.partitionKey, AttributeType: 'S' as const })),
+        ...accountIndexKeys.map(key => ({ AttributeName: key, AttributeType: 'S' as const })),
       ],
       ...(accountIndexes.length > 0 ? { GlobalSecondaryIndexes: accountIndexes.map(toGlobalSecondaryIndex) } : {}),
     },
