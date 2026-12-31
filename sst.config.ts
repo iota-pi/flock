@@ -50,6 +50,18 @@ export default $config({
           hashKey: "reminderIndex",
           projection: ["pushSubscriptions", "reminderTime", "reminderTimezone", "snoozeRemindersUntil"],
         },
+        // Replaces ReminderIndex, as DynamoDB can't add `reminders` to an existing index's projection.
+        // Remove ReminderIndex once the notifier's switch to this one has been deployed.
+        ReminderScheduleIndex: {
+          hashKey: "reminderIndex",
+          projection: [
+            "pushSubscriptions",
+            "reminders",
+            "reminderTime",
+            "reminderTimezone",
+            "snoozeRemindersUntil",
+          ],
+        },
       },
       transform: {
         table: (args) => {

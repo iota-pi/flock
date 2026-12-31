@@ -181,10 +181,11 @@ describe('init with account indexes', () => {
     loginThrottle: `IndexTestLoginThrottle-${suffix}`,
   }
   const index = { name: 'ReminderIndex', partitionKey: 'reminderIndex', attributes: ['reminderTime'] }
+  const extraTables: string[] = []
 
   afterAll(async () => {
     const cleanup = new DynamoDriver({ tables }).connect()
-    for (const TableName of Object.values(tables)) {
+    for (const TableName of [...Object.values(tables), ...extraTables]) {
       await cleanup.client.send(new DeleteTableCommand({ TableName })).catch(() => undefined)
     }
   })
@@ -204,6 +205,23 @@ describe('init with account indexes', () => {
       ProjectionType: 'INCLUDE',
       NonKeyAttributes: ['reminderTime'],
     })
+  })
+
+  it('creates an accounts table whose indexes share a partition key, or adds the one it lacks', async () => {
+    vi.spyOn(console, 'info').mockImplementation(() => {})
+    const second = { ...index, name: 'SecondIndex', attributes: ['reminderTime', 'reminders'] }
+    const created = { ...tables, accounts: `${tables.accounts}-created` }
+    const updated = { ...tables, accounts: `${tables.accounts}-updated` }
+    extraTables.push(created.accounts, updated.accounts)
+    await new DynamoDriver({ tables: updated, accountIndexes: [index] }).connect().init()
+
+    for (const names of [created, updated]) {
+      const indexed = new DynamoDriver({ tables: names, accountIndexes: [index, second] }).connect()
+      await indexed.init()
+
+      const { Table } = await indexed.client.send(new DescribeTableCommand({ TableName: names.accounts }))
+      expect(Table?.GlobalSecondaryIndexes?.map(gsi => gsi.IndexName).sort()).toEqual(['ReminderIndex', 'SecondIndex'])
+    }
   })
 
   it('gives the items table an index holding only what the manifest reads', async () => {

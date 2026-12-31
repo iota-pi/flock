@@ -29,6 +29,17 @@ export const REMINDER_INDEX = {
   attributes: ['pushSubscriptions', 'reminderTime', 'reminderTimezone', 'snoozeRemindersUntil'],
 } as const satisfies AccountIndex
 
+/**
+ * Replaces REMINDER_INDEX, as DynamoDB can't add `reminders` to an existing index's projection. It
+ * has the same key, so DynamoDB fills it from the accounts already in the old one. Remove the old
+ * index once the notifier's switch to this one has been deployed.
+ */
+const REMINDER_SCHEDULE_INDEX: AccountIndex = {
+  name: 'ReminderScheduleIndex',
+  partitionKey: REMINDER_INDEX.partitionKey,
+  attributes: ['pushSubscriptions', 'reminders', 'reminderTime', 'reminderTimezone', 'snoozeRemindersUntil'],
+}
+
 /** The `reminderIndex` of an account with reminders on. Accounts with them off have none. */
 export const REMINDERS_ON = 'on'
 
@@ -36,6 +47,9 @@ export function createFlockDriver(devMode = false) {
   return new DynamoDriver({
     tables: FLOCK_TABLES,
     accountDefaults: FLOCK_ACCOUNT_DEFAULTS,
-    accountIndexes: [{ ...REMINDER_INDEX, attributes: [...REMINDER_INDEX.attributes] }],
+    accountIndexes: [
+      { ...REMINDER_INDEX, attributes: [...REMINDER_INDEX.attributes] },
+      REMINDER_SCHEDULE_INDEX,
+    ],
   }).connect(undefined, devMode)
 }

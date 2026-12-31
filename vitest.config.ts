@@ -46,8 +46,6 @@ export default defineConfig({
           // Its ESM build imports files without their extensions, which only Vite resolves
           server: { deps: { inline: ['mui2-file-dropzone'] } },
           exclude: ['src/vault/**'],
-          // Its imports have no file extensions, which Node can't resolve
-          server: { deps: { inline: ['mui2-file-dropzone'] } },
         },
       },
       {
