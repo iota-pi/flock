@@ -76,6 +76,7 @@ Paths starting `worker/`, `keys/` or `shared/` are in `packages/vault-client/src
 | `deleteStoredSessionToken` | `shared/workerAuthStore.ts` | Session tokens that earlier builds stored in `authDatabase` | As for `parseLegacyRecord` |
 | `success`, `persisted` and `total` in the `items.putSnapshots` response | `packages/vault-server/src/services/snapshotService.ts` | Builds from before 2026-12-19, which read the first two to tell whether a whole batch was stored. Now `results` says it. | `MIN_PROTOCOL_VERSION` has been raised past such builds |
 | GET queries, and the API's Function URL (`legacyVaultEndpoint`) | `src/vault/api/index.ts`, `sst.config.ts` | Builds from before POST queries and the API's own domain, which have to reach a mutation to get `CLIENT_OUTDATED` and update | The Function URL has had no requests for 30 days (the API Lambda's `UrlRequestCount` metric in CloudWatch, which leaves out requests through API Gateway) |
+| Taking `reminderTime` without `reminders` in `updateReminderSettings`, and storing and returning the first reminder's time as `reminderTime` | `src/vault/trpc/routers/flockAccounts.ts` | Builds that know of only one daily reminder | 180 days after production first ships the build whose app sends `reminders`, which it hasn't yet. Put the date here once it has (see "Dates" above). `getReminders` still needs a stored `reminderTime` for accounts that have no `reminders`. |
 
 ## Levels
 

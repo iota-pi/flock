@@ -43,15 +43,16 @@ export default $config({
         reminderIndex: "string",
       },
       primaryIndex: { hashKey: "account" },
-      // The notifier's index of accounts with reminders on (REMINDER_INDEX in src/vault/flockDriver.ts).
-      // After first deploying it, run the indexReminderAccounts migration.
+      // The notifier's index of accounts with reminders on (REMINDER_SCHEDULE_INDEX in
+      // src/vault/flockDriver.ts). After first deploying it, run the indexReminderAccounts migration.
       globalIndexes: {
+        // Replaced by ReminderScheduleIndex, as DynamoDB can't add `reminders` to an existing index's
+        // projection. The notifier already running reads this one until a deploy replaces it, so remove
+        // it in a deploy after the one that ships the notifier's switch.
         ReminderIndex: {
           hashKey: "reminderIndex",
           projection: ["pushSubscriptions", "reminderTime", "reminderTimezone", "snoozeRemindersUntil"],
         },
-        // Replaces ReminderIndex, as DynamoDB can't add `reminders` to an existing index's projection.
-        // Remove ReminderIndex once the notifier's switch to this one has been deployed.
         ReminderScheduleIndex: {
           hashKey: "reminderIndex",
           projection: [
@@ -301,7 +302,7 @@ export default $config({
             NOTIFIER_CRON_INTERVAL_MINUTES: cronMinutes,
           },
           link: [pushNotificationsQueue],
-          // Reads only ReminderIndex
+          // Reads only ReminderScheduleIndex
           permissions: [dynamoAccess(accountsTable, ["Query"], { indexes: true })],
         },
       });

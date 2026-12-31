@@ -1,5 +1,6 @@
 import DynamoDriver, { resolveVaultTableNames, type AccountIndex } from '@vault/server/dynamo'
 import { FLOCK_DATA_VERSION } from '../shared/flockDataVersion'
+import { DEFAULT_REMINDER_TIME } from './reminders'
 import type { FlockAccountFields } from './types'
 
 export const FLOCK_TABLES = resolveVaultTableNames({}, {
@@ -14,7 +15,7 @@ const FLOCK_ACCOUNT_DEFAULTS: FlockAccountFields & { dataVersion: number } = {
   dataVersion: FLOCK_DATA_VERSION,
   pushSubscriptions: [],
   reminderEnabled: false,
-  reminderTime: '08:00',
+  reminderTime: DEFAULT_REMINDER_TIME,
   reminderTimezone: 'UTC',
 }
 
@@ -23,21 +24,21 @@ const FLOCK_ACCOUNT_DEFAULTS: FlockAccountFields & { dataVersion: number } = {
  * accounts that have `reminderIndex` are in it, and they all have the same value, so one query
  * returns them all with just what the notifier needs. sst.config.ts declares the same index.
  */
-export const REMINDER_INDEX = {
-  name: 'ReminderIndex',
+export const REMINDER_SCHEDULE_INDEX: AccountIndex = {
+  name: 'ReminderScheduleIndex',
   partitionKey: 'reminderIndex',
-  attributes: ['pushSubscriptions', 'reminderTime', 'reminderTimezone', 'snoozeRemindersUntil'],
-} as const satisfies AccountIndex
+  attributes: ['pushSubscriptions', 'reminders', 'reminderTime', 'reminderTimezone', 'snoozeRemindersUntil'],
+}
 
 /**
- * Replaces REMINDER_INDEX, as DynamoDB can't add `reminders` to an existing index's projection. It
- * has the same key, so DynamoDB fills it from the accounts already in the old one. Remove the old
- * index once the notifier's switch to this one has been deployed.
+ * The index the notifier read before REMINDER_SCHEDULE_INDEX, without `reminders`. Nothing reads it
+ * now, but the notifier already running does until a deploy replaces it. Remove it, here and in
+ * sst.config.ts, in a deploy after the one that ships the notifier's switch.
  */
-const REMINDER_SCHEDULE_INDEX: AccountIndex = {
-  name: 'ReminderScheduleIndex',
-  partitionKey: REMINDER_INDEX.partitionKey,
-  attributes: ['pushSubscriptions', 'reminders', 'reminderTime', 'reminderTimezone', 'snoozeRemindersUntil'],
+const OLD_REMINDER_INDEX: AccountIndex = {
+  name: 'ReminderIndex',
+  partitionKey: REMINDER_SCHEDULE_INDEX.partitionKey,
+  attributes: ['pushSubscriptions', 'reminderTime', 'reminderTimezone', 'snoozeRemindersUntil'],
 }
 
 /** The `reminderIndex` of an account with reminders on. Accounts with them off have none. */
@@ -47,9 +48,6 @@ export function createFlockDriver(devMode = false) {
   return new DynamoDriver({
     tables: FLOCK_TABLES,
     accountDefaults: FLOCK_ACCOUNT_DEFAULTS,
-    accountIndexes: [
-      { ...REMINDER_INDEX, attributes: [...REMINDER_INDEX.attributes] },
-      REMINDER_SCHEDULE_INDEX,
-    ],
+    accountIndexes: [OLD_REMINDER_INDEX, REMINDER_SCHEDULE_INDEX],
   }).connect(undefined, devMode)
 }
