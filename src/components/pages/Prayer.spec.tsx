@@ -140,6 +140,33 @@ describe('PrayerPage overview', () => {
     expect(isOnOverview()).toBe(true)
   })
 
+  it('shows follow-ups below the prayer list', () => {
+    const note = { id: 'n1', text: 'Exam', archived: false, time: 1, followUpDate: '2026-03-10' }
+    renderPrayerPage([person('Alice', { notes: [note] })])
+
+    const position = listRow('Alice').compareDocumentPosition(getCy('follow-ups'))
+    expect(position & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+  })
+
+  it('gives follow-ups more room once prayer is finished', () => {
+    const note = { id: 'n1', text: 'Exam', archived: false, time: 1, followUpDate: '2026-03-10' }
+    renderPrayerPage([person('Alice', { notes: [note] })])
+    expect(getComputedStyle(getCy('follow-ups')).maxHeight).toBe('33%')
+
+    fireEvent.click(checkboxFor('Alice'))
+    expect(getComputedStyle(getCy('follow-ups')).maxHeight).toBe('50%')
+  })
+
+  it('shows follow-ups on the finished page', () => {
+    const note = { id: 'n1', text: 'Exam', archived: false, time: 1, followUpDate: '2026-03-10' }
+    renderPrayerPage([person('Alice', { notes: [note] })])
+    click('Start')
+    click('Finish prayer')
+
+    const finishedPage = screen.getByText('All done!').parentElement!.parentElement!
+    expect(within(finishedPage).getByRole('checkbox', { name: 'Followed up: Alice, Exam' })).toBeTruthy()
+  })
+
   it('opens the goal dialog', () => {
     renderPrayerPage([person('Alice')])
 

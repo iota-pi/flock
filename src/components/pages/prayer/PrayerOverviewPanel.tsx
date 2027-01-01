@@ -4,6 +4,7 @@ import Box from '@mui/material/Box'
 
 import type { Item } from 'src/state/items'
 import ItemList from 'src/features/items/components/ItemList'
+import FollowUpsSection from './FollowUpsSection'
 import PrayerOverviewHeader from './PrayerOverviewHeader'
 import type { ItemId } from '@vault/shared'
 
@@ -11,6 +12,7 @@ import type { ItemId } from '@vault/shared'
 type Props = {
   completed: number,
   goal: number,
+  isFinished: boolean,
   naturalGoal: number,
   visibleScheduleIds: ItemId[],
   startLabel: string,
@@ -25,6 +27,7 @@ type Props = {
 const PrayerOverviewPanel = memo(function PrayerOverviewPanel({
   completed,
   goal,
+  isFinished,
   naturalGoal,
   visibleScheduleIds,
   startLabel,
@@ -78,6 +81,8 @@ const PrayerOverviewPanel = memo(function PrayerOverviewPanel({
           showTags={false}
         />
       </Box>
+
+      <FollowUpsSection roomy={isFinished} />
     </Box>
   )
 })
