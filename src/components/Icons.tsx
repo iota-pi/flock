@@ -4,6 +4,7 @@ import type { OverridableComponent } from '@mui/material/OverridableComponent'
 import AddIcon from '@mui/icons-material/Add'
 import ArchiveIcon from '@mui/icons-material/Archive'
 import BackIcon from '@mui/icons-material/ChevronLeft'
+import BirthdayIcon from '@mui/icons-material/CakeOutlined'
 import CloudIcon from '@mui/icons-material/Cloud'
 import CloudDoneIcon from '@mui/icons-material/CloudDone'
 import CloudOffIcon from '@mui/icons-material/CloudOff'
@@ -61,6 +62,7 @@ export {
   ArchiveIcon,
   BackIcon,
   BackIcon as ContractMenuIcon,
+  BirthdayIcon,
   CloudDoneIcon,
   CloudIcon,
   CloudOffIcon,

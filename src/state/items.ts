@@ -36,6 +36,8 @@ function getBlankBaseItem(id?: ItemId): BaseItem {
     id: id || generateItemId(),
     name: '',
     notes: [],
+    // Present from the start, as two devices each adding the list to an item would keep only one of them
+    occasions: [],
     prayedFor: [],
     prayerFrequency: 'none',
     type: 'person',

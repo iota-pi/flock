@@ -33,6 +33,22 @@ const noteSchema = z.looseObject({
   followUpDone: z.number().int().positive().optional().catch(undefined),
 })
 
+/**
+ * A date to remember each year, or once, such as a birthday. One invalid entry would hide the whole
+ * list, so the fields are loose enough for kinds and repeats added by later versions, and a date that
+ * can't be read is skipped where it's used (see utils/occasions.ts).
+ */
+const occasionSchema = z.looseObject({
+  id: z.string(),
+  /** One of OCCASION_KINDS, or a kind this version doesn't know */
+  kind: z.string(),
+  label: z.string().optional(),
+  /** YYYY-MM-DD, or --MM-DD if the year isn't known. One string, so that merging never mixes two dates */
+  date: z.string(),
+  /** 'once', or anything else for yearly */
+  repeats: z.string(),
+})
+
 const baseItemSchema = z.looseObject({
   archived: z.boolean(),
   created: z.number().int().positive(),
@@ -42,6 +58,8 @@ const baseItemSchema = z.looseObject({
   isNew: z.literal(true).optional(),
   name: z.string().max(ITEM_LIMITS.NAME_MAX),
   notes: z.array(noteSchema).catch([]),
+  /** Missing from items created before occasions were added */
+  occasions: z.array(occasionSchema).optional().catch(undefined),
   prayedFor: z.array(z.number()).catch([]),
   prayerFrequency: frequencySchema,
   type: z.enum(ITEM_TYPES),
@@ -83,6 +101,7 @@ export const standardItemSchema = z.discriminatedUnion('type', [
 ])
 
 export type Note = z.infer<typeof noteSchema>
+export type Occasion = z.infer<typeof occasionSchema>
 export type BaseItem = z.infer<typeof baseItemSchema>
 export type PersonItem = z.infer<typeof personItemSchema>
 export type GroupItem = z.infer<typeof groupItemSchema>
