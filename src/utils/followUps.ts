@@ -4,7 +4,7 @@ import type { Note } from '../shared/schemas/items'
 import { isSameDay } from './index'
 
 /** How many days ahead a follow-up shows as coming up */
-export const UPCOMING_DAYS = 7
+const UPCOMING_DAYS = 7
 
 export type FollowUpNote = Note & { followUpDate: string }
 
