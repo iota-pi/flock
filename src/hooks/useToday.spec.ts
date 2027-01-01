@@ -46,6 +46,17 @@ describe('useToday', () => {
       expect(result.current.getDate()).toBe(5)
     })
 
+    it('returns the current day when the day changed while nothing was using it', () => {
+      vi.setSystemTime(new Date('2025-12-04T23:59:30'))
+      __test__.reset()
+      renderHook(() => useToday()).unmount()
+
+      vi.setSystemTime(new Date('2025-12-05T00:00:30'))
+      const { result } = renderHook(() => useToday())
+
+      expect(result.current.getDate()).toBe(5)
+    })
+
     it('does not update if day has not changed', () => {
       vi.setSystemTime(new Date('2025-12-04T10:00:00'))
       __test__.reset()
