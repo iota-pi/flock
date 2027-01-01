@@ -1,10 +1,8 @@
 import { frequencyToDays, frequencyToMilliseconds } from './frequencies'
-import { getStartOfDay, isSameDay } from './index'
+import { getStartOfDay } from './index'
 import { compareItems, filterArchived, type Item } from '../state/items'
 import type { GroupItem } from '../shared/schemas/items'
 import type { ItemId } from '@vault/shared'
-
-const ONE_DAY_IN_MS = 24 * 60 * 60 * 1000
 
 type PrayerCandidate = {
   id: ItemId
@@ -165,35 +163,56 @@ export function getActiveItems(
   return items.filter(i => freqMap.has(i.id)).sort(compareItems)
 }
 
-export function getLastPrayedFor(
-  item: Item,
-  excludeToday = false,
-) {
-  const prayedFor = item.prayedFor
-  if (prayedFor.length === 0) {
-    return 0
-  }
-
-  if (!excludeToday) {
-    return prayedFor[prayedFor.length - 1] || 0
-  }
-
-  const startOfTodayMs = getStartOfDay().getTime()
-  const endOfTodayMs = startOfTodayMs + ONE_DAY_IN_MS
-
-  for (let index = prayedFor.length - 1; index >= 0; index -= 1) {
-    const timestamp = prayedFor[index] || 0
-    if (timestamp < startOfTodayMs || timestamp >= endOfTodayMs) {
-      return timestamp
-    }
-  }
-
-  return 0
+function getDayBounds(date?: Date): { start: number, end: number } {
+  const start = getStartOfDay(date)
+  const end = new Date(start)
+  // A calendar day on, since a day isn't always 24 hours long
+  end.setDate(end.getDate() + 1)
+  return { start: start.getTime(), end: end.getTime() }
 }
 
-/** Whether the item was last prayed for on the same day as `today` */
+/** The latest time the item was prayed for, or 0 if never. Merging devices' lists can leave them out of order. */
+export function getLastPrayedFor(
+  item: Pick<Item, 'prayedFor'>,
+  excludeToday = false,
+) {
+  const today = excludeToday ? getDayBounds() : undefined
+  let latest = 0
+  for (const time of item.prayedFor) {
+    if (time > latest && !(today && time >= today.start && time < today.end)) {
+      latest = time
+    }
+  }
+  return latest
+}
+
+/** Whether the item was prayed for on the same day as `today` */
 export function isPrayedForToday(item: Item, today = new Date()): boolean {
-  return isSameDay(today, new Date(getLastPrayedFor(item)))
+  const { start, end } = getDayBounds(today)
+  return item.prayedFor.some(time => time >= start && time < end)
+}
+
+export type PrayerHistoryMonth = {
+  /** The start of the month */
+  month: Date
+  /** The days of the month prayed on, in order and without duplicates */
+  days: number[]
+}
+
+/** Prayer times as the days prayed on in each month, latest month first */
+export function getPrayerHistory(prayedFor: number[]): PrayerHistoryMonth[] {
+  const months: PrayerHistoryMonth[] = []
+  for (const time of [...prayedFor].sort((a, b) => a - b)) {
+    const date = new Date(time)
+    const month = new Date(date.getFullYear(), date.getMonth(), 1)
+    const current = months.at(-1)
+    if (current?.month.getTime() !== month.getTime()) {
+      months.push({ month, days: [date.getDate()] })
+    } else if (current.days.at(-1) !== date.getDate()) {
+      current.days.push(date.getDate())
+    }
+  }
+  return months.reverse()
 }
 
 /** The item's prayer times with today's removed if it was prayed for today, or with now added if not */

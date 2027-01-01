@@ -1,4 +1,4 @@
-import { render, screen } from '@testing-library/react'
+import { render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import FrequencyControls from './FrequencyControls'
 import { ThemeProvider } from '@mui/material/styles'
@@ -50,19 +50,46 @@ describe('FrequencyControls', () => {
     expect(screen.getByText('Prayer Frequency')).toBeTruthy()
   })
 
-  it('displays last prayed information', () => {
-    const lastPrayer = new Date('2024-01-01T12:00:00').getTime()
+  it('opens the prayer history from the last prayed date', async () => {
+    const user = userEvent.setup()
+    // Out of order, as after merging two devices' changes
+    const prayedFor = [new Date(2024, 0, 5, 12).getTime(), new Date(2024, 0, 1, 12).getTime()]
     renderWithTheme(
       <FrequencyControls
         id={personId}
         prayerFrequency="weekly"
-        lastPrayer={lastPrayer}
+        prayedFor={prayedFor}
         partOfGroups={[]}
         onChange={mockOnChange}
       />
     )
 
     expect(screen.getByText('Last prayed for:')).toBeTruthy()
+    expect(screen.queryByRole('dialog')).toBeNull()
+
+    const date = new Date(prayedFor[0]).toLocaleDateString()
+    await user.click(screen.getByRole('button', { name: `${date}, show prayer history` }))
+
+    expect(screen.getByRole('dialog', { name: 'Prayer History' })).toBeTruthy()
+    expect(screen.getAllByRole('listitem').map(day => day.textContent)).toEqual(['1', '5'])
+
+    await user.click(screen.getByRole('button', { name: 'Close' }))
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+  })
+
+  it('has no history to open when never prayed for', () => {
+    renderWithTheme(
+      <FrequencyControls
+        id={personId}
+        prayerFrequency="weekly"
+        prayedFor={[]}
+        partOfGroups={[]}
+        onChange={mockOnChange}
+      />
+    )
+
+    expect(screen.getByText('never')).toBeTruthy()
+    expect(screen.queryByRole('button', { name: /prayer history/ })).toBeNull()
   })
 
   it('shows inherited frequency message when group frequency is higher', () => {
