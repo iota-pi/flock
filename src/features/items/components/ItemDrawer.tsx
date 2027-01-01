@@ -44,6 +44,8 @@ const ItemFormContent = lazy(() => import('./ItemFormContent'))
 interface Props extends BaseDrawerProps {
   fromPrayerPage?: boolean,
   itemId: ItemId | null,
+  /** Archives the item and closes the drawer */
+  onArchive: (itemId: ItemId) => void,
 }
 
 
@@ -51,6 +53,7 @@ function ItemDrawer({
   alwaysTemporary,
   fromPrayerPage = false,
   itemId,
+  onArchive,
   onBack,
   onClose,
   open,
@@ -172,13 +175,18 @@ function ItemDrawer({
         menuItems={[
           <MarkPrayedMenuItem key="mark-prayed" item={resolvedItem} onChange={handleChange} />,
           ...(!fromPrayerPage ? changeTypeMenuItems : []),
-          <ArchiveMenuItem key="archive" item={resolvedItem} onChange={handleChange} />,
+          <ArchiveMenuItem
+            key="archive"
+            item={resolvedItem}
+            onArchive={() => onArchive(resolvedItem.id)}
+            onUnarchive={() => handleChange({ archived: false })}
+          />,
           deleteMenuItem,
         ]}
         showEditButton={false}
       />
     ) : undefined,
-    [changeTypeMenuItems, deleteMenuItem, fromPrayerPage, handleChange, resolvedItem],
+    [changeTypeMenuItems, deleteMenuItem, fromPrayerPage, handleChange, onArchive, resolvedItem],
   )
 
   return (

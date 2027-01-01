@@ -6,6 +6,7 @@ import type { Item } from 'src/state/items'
 import ItemFormContent from 'src/features/items/components/ItemFormContent'
 import ItemViewTopBar from 'src/features/items/components/ItemViewTopBar'
 import { ArchiveMenuItem, MarkPrayedMenuItem } from 'src/features/items/components/ItemMenuItems'
+import { archiveWithUndo } from 'src/features/items/archive'
 import SwipeableCarousel from '../../ui/SwipeableCarousel'
 import { useAppStore } from 'src/state/store'
 
@@ -75,7 +76,12 @@ function PrayerActiveView({
         menuButtonDataCy="active-item-menu-button"
         menuItems={[
           <MarkPrayedMenuItem key="mark-prayed" item={activeItem} onChange={onItemChange} />,
-          <ArchiveMenuItem key="archive" item={activeItem} onChange={onItemChange} />,
+          <ArchiveMenuItem
+            key="archive"
+            item={activeItem}
+            onArchive={() => archiveWithUndo([activeItem.id])}
+            onUnarchive={() => onItemChange({ archived: false })}
+          />,
         ]}
         onEdit={handleOpenEditDrawer}
       />

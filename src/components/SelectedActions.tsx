@@ -20,6 +20,7 @@ import {
 import { useItemsByIds } from '../state/selectors'
 import type { Item } from '../state/items'
 import { usePrevious } from '../utils'
+import { archiveWithUndo } from '../features/items/archive'
 import { deleteItems, storeItems } from '../features/items/mutations/itemMutations'
 import { useAppStore } from '../state/store'
 import { ERROR_ITEM_TYPE } from 'src/shared/schemas/items'
@@ -73,19 +74,21 @@ function SelectedActions() {
   const handleHideGroup = useCallback(() => setShowGroup(false), [])
   const handleShowFrequency = useCallback(() => setShowFrequency(true), [])
   const handleHideFrequency = useCallback(() => setShowFrequency(false), [])
-  const handleSetArchived = useCallback(
-    (archived: boolean) => {
+  const handleArchive = useCallback(
+    () => archiveWithUndo(selectedStandardItems.map(item => item.id)),
+    [selectedStandardItems],
+  )
+  const handleUnarchive = useCallback(
+    () => {
       if (selectedStandardItems.length === 0) {
         return
       }
 
-      const newItems: Item[] = selectedStandardItems.map(item => ({ ...item, archived }))
+      const newItems: Item[] = selectedStandardItems.map(item => ({ ...item, archived: false }))
       void storeItems(newItems).catch(log.error)
     },
     [selectedStandardItems],
   )
-  const handleArchive = useCallback(() => handleSetArchived(true), [handleSetArchived])
-  const handleUnarchive = useCallback(() => handleSetArchived(false), [handleSetArchived])
   const handleInitialDelete = useCallback(() => setShowConfirm(true), [])
   const handleConfirmDelete = useCallback(
     () => {

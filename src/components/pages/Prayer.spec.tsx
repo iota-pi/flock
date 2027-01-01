@@ -545,4 +545,17 @@ describe('PrayerPage after Keep Praying', () => {
     expect(activeName()).toBe('Bob')
     expect(listedNames()).toEqual(['Alice', 'Bob', 'Carol'])
   })
+
+  it('offers to undo archiving the active item, without moving the session', async () => {
+    renderPrayerPage([person('Alice'), person('Bob'), person('Carol')])
+    fireEvent.click(listRow('Bob'))
+
+    await archiveActiveItem()
+    const { message } = useAppStore.getState()
+    expect(message?.message).toBe('Bob archived')
+
+    act(() => message?.action?.onClick())
+    expect(useAppStore.getState().items.bob.archived).toBe(false)
+    expect(activeName()).toBe('Carol')
+  })
 })
