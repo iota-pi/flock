@@ -12,11 +12,12 @@ import {
 } from 'src/components/Icons'
 import ItemFormDuplicateAlertSection from './ItemFormDuplicateAlertSection'
 import ItemFormNotesSection from './ItemFormNotesSection'
+import ItemFormOccasionsSection from './ItemFormOccasionsSection'
 import ItemFormFrequencySection from './ItemFormFrequencySection'
 import ItemFormRelationshipsSection from './ItemFormRelationshipsSection'
 import { useInitialFocus } from 'src/hooks/useInitialFocus'
 import { ITEM_LIMITS } from 'src/shared/constants/limits'
-import type { GroupItem } from 'src/shared/schemas/items'
+import type { GroupItem, Occasion } from 'src/shared/schemas/items'
 
 
 type FrequencyUpdate = Partial<Pick<Item, 'prayerFrequency'>>
@@ -88,6 +89,13 @@ function ItemFormContent({
   const handleNotesChange = useCallback(
     (notes: Item['notes']) => {
       handleChange({ notes })
+    },
+    [handleChange],
+  )
+
+  const handleOccasionsChange = useCallback(
+    (occasions: Occasion[]) => {
+      handleChange({ occasions })
     },
     [handleChange],
   )
@@ -233,6 +241,12 @@ function ItemFormContent({
         itemId={item.id}
         notes={notesValue}
         onChange={handleNotesChange}
+      />
+      <ItemFormOccasionsSection
+        defaultExpandAccordions={defaultExpandAccordions}
+        disabled={isArchivedInPrayer}
+        item={item}
+        onChange={handleOccasionsChange}
       />
       <ItemFormFrequencySection
         defaultExpandAccordions={defaultExpandAccordions}

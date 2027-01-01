@@ -3,7 +3,7 @@ import { fireEvent, render, screen } from '@testing-library/react'
 import type { ItemId } from '@vault/shared'
 import { SyncBridge } from 'src/app/vault/syncBridge'
 import { __test__ as todayInternals } from 'src/hooks/useToday'
-import type { Note } from 'src/shared/schemas/items'
+import type { Note, Occasion } from 'src/shared/schemas/items'
 import { getBlankPerson } from 'src/state/items'
 import { useAppStore } from 'src/state/store'
 import FollowUpsSection from './FollowUpsSection'
@@ -14,8 +14,8 @@ const note = (text: string, followUpDate?: string): Note => (
   { id: text, text, archived: false, time: 1, ...(followUpDate && { followUpDate }) }
 )
 
-function renderSection(notes: Note[]) {
-  const alice = { ...getBlankPerson('alice' as ItemId, false), name: 'Alice', notes }
+function renderSection(notes: Note[], occasions?: Occasion[]) {
+  const alice = { ...getBlankPerson('alice' as ItemId, false), name: 'Alice', notes, occasions }
   useAppStore.setState({ items: { [alice.id]: alice }, itemIds: [alice.id] })
   return render(<FollowUpsSection />)
 }
@@ -75,6 +75,34 @@ describe('FollowUpsSection', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Show all (5)' }))
     expect(rows()).toHaveLength(5)
+  })
+
+  it('shows occasions before follow-ups, and mixes those coming up by date', () => {
+    renderSection(
+      [note('Exam', '2026-03-10'), note('Trip', '2026-03-12')],
+      [
+        { id: 'a', kind: 'birthday', date: '1986-03-10', repeats: 'yearly' },
+        { id: 'b', kind: 'other', label: 'Baptism', date: '--03-11', repeats: 'yearly' },
+        { id: 'c', kind: 'anniversary', date: '2016-03-13', repeats: 'yearly' },
+      ],
+    )
+    fireEvent.click(screen.getByRole('button', { name: 'Coming up (3)' }))
+
+    const allRows = [...document.querySelectorAll('[data-cy="occasion"], [data-cy="follow-up"]')]
+    expect(allRows.map(row => row.textContent)).toEqual([
+      'AliceBirthday · turns 40Today',
+      'AliceExamToday',
+      'AliceBaptismTomorrow',
+      expect.stringContaining('AliceTrip'),
+      expect.stringContaining('AliceAnniversary · 10 years'),
+    ])
+  })
+
+  it('shows an occasion when there is nothing to follow up', () => {
+    renderSection([], [{ id: 'a', kind: 'birthday', date: '--03-10', repeats: 'yearly' }])
+    fireEvent.click(screen.getByText('Birthday'))
+
+    expect(useAppStore.getState().drawer).toMatchObject({ item: 'alice', open: true, fromPrayerPage: true })
   })
 
   it('opens the item', () => {

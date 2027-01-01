@@ -65,6 +65,21 @@ describe('flockItemCodec', () => {
     expect(Object.keys(decoded.notes[1])).toEqual(Object.keys(plain))
   })
 
+  it('keeps occasions of a kind this version does not know', () => {
+    const occasions = [{ id: 'o1', kind: 'graduation', date: '2020-12-01', repeats: 'monthly', extra: 1 }]
+    const person = { ...getBlankPerson('person-1' as ItemId, false), occasions }
+
+    expect((flockItemCodec.decode(person.id, person) as Item).occasions).toEqual(occasions)
+  })
+
+  it('accepts an item without occasions, without adding the key', () => {
+    const { occasions: _occasions, ...person } = getBlankPerson('person-1' as ItemId, false)
+    const decoded = flockItemCodec.decode(person.id, person) as Item
+
+    expect(flockItemCodec.isCorrupt(decoded)).toBe(false)
+    expect(decoded).not.toHaveProperty('occasions')
+  })
+
   it('turns an unparseable document into a corrupt error item that keeps the raw snapshot', () => {
     const raw = { id: 'bad-1', type: 'group', name: 42 }
     const decoded = flockItemCodec.decode('bad-1' as ItemId, raw) as ErrorItem

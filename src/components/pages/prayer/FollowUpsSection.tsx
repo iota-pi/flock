@@ -21,8 +21,15 @@ import {
   formatFollowUpDate,
   getDaysLate,
   getFollowUps,
+  toFollowUpDate,
   toggleFollowUpDone,
 } from 'src/utils/followUps'
+import {
+  describeOccasion,
+  formatOccurrence,
+  getOccurrences,
+  type Occurrence,
+} from 'src/utils/occasions'
 import { CollapseIcon, ExpandIcon } from '../../Icons'
 
 
@@ -46,19 +53,43 @@ function toggleDone(itemId: ItemId, noteId: string) {
   })
 }
 
-function FollowUpRow({ followUp: { item, note }, today }: { followUp: FollowUp, today: Date }) {
+function useOpenItem(itemId: ItemId) {
   const setDrawer = useAppStore(state => state.setDrawer)
 
-  const handleClick = useCallback(
+  return useCallback(
     () => setDrawer({
-      item: item.id,
+      item: itemId,
       fromPrayerPage: true,
       alwaysTemporary: true,
       disableRouting: true,
       open: true,
     }),
-    [item.id, setDrawer],
+    [itemId, setDrawer],
   )
+}
+
+function OccasionRow({ occurrence, today }: { occurrence: Occurrence, today: Date }) {
+  const { item } = occurrence
+  const handleClick = useOpenItem(item.id)
+
+  return (
+    <ListItem data-cy="occasion" disablePadding>
+      <ListItemButton dense onClick={handleClick}>
+        <ListItemText
+          primary={getItemName(item)}
+          secondary={describeOccasion(occurrence, today)}
+          slotProps={{ primary: { noWrap: true }, secondary: { noWrap: true } }}
+        />
+        <Typography sx={{ color: 'text.secondary', flexShrink: 0, ml: 2 }} variant="body2">
+          {formatOccurrence(occurrence, today)}
+        </Typography>
+      </ListItemButton>
+    </ListItem>
+  )
+}
+
+function FollowUpRow({ followUp: { item, note }, today }: { followUp: FollowUp, today: Date }) {
+  const handleClick = useOpenItem(item.id)
 
   const done = note.followUpDone !== undefined
   const daysLate = getDaysLate(note, today)
@@ -100,7 +131,10 @@ interface Props {
   roomy?: boolean,
 }
 
-/** Notes to follow up on: those due by today, with the next week's folded away. Nothing if there are none. */
+/**
+ * Occasions and notes to follow up on: those around or due by today, with the ones coming up folded
+ * away. Nothing if there are none.
+ */
 function FollowUpsSection({ roomy = false }: Props) {
   const items = useVisibleItems()
   const today = useToday()
@@ -108,7 +142,9 @@ function FollowUpsSection({ roomy = false }: Props) {
   const [showUpcoming, setShowUpcoming] = useState(false)
 
   const { due, upcoming } = useMemo(() => getFollowUps(items, today), [items, today])
-  if (due.length === 0 && upcoming.length === 0) {
+  const occasions = useMemo(() => getOccurrences(items, today), [items, today])
+  const upcomingCount = upcoming.length + occasions.upcoming.length
+  if (due.length + occasions.current.length + upcomingCount === 0) {
     return null
   }
 
@@ -120,12 +156,27 @@ function FollowUpsSection({ roomy = false }: Props) {
       today={today}
     />
   )
+  const renderOccasion = (occurrence: Occurrence) => (
+    <OccasionRow
+      key={`${occurrence.item.id}-${occurrence.occasion.id}`}
+      occurrence={occurrence}
+      today={today}
+    />
+  )
+  const renderUpcoming = () => [
+    ...occasions.upcoming.map(occurrence => (
+      { date: toFollowUpDate(occurrence.date), row: renderOccasion(occurrence) }
+    )),
+    ...upcoming.map(followUp => ({ date: followUp.note.followUpDate, row: renderRow(followUp) })),
+  ]
+    .sort((a, b) => a.date.localeCompare(b.date))
+    .map(({ row }) => row)
 
   return (
     <>
       <Divider />
       <Box
-        aria-label="Follow-ups"
+        aria-label="Dates and follow-ups"
         component="section"
         data-cy="follow-ups"
         sx={{
@@ -137,9 +188,14 @@ function FollowUpsSection({ roomy = false }: Props) {
         }}
       >
         <Typography color="textSecondary" component="h2" sx={{ px: 2 }} variant="subtitle2">
-          Follow up
+          Dates and follow-ups
         </Typography>
 
+        {occasions.current.length > 0 && (
+          <List disablePadding>
+            {occasions.current.map(renderOccasion)}
+          </List>
+        )}
         {due.length > 0 && (
           <List disablePadding>
             {shownDue.map(renderRow)}
@@ -151,7 +207,7 @@ function FollowUpsSection({ roomy = false }: Props) {
           </Button>
         )}
 
-        {upcoming.length > 0 && (
+        {upcomingCount > 0 && (
           <>
             <Button
               aria-expanded={showUpcoming}
@@ -161,11 +217,11 @@ function FollowUpsSection({ roomy = false }: Props) {
               startIcon={showUpcoming ? <CollapseIcon /> : <ExpandIcon />}
               sx={{ color: 'text.secondary', ml: 1, textTransform: 'none' }}
             >
-              {`Coming up (${upcoming.length})`}
+              {`Coming up (${upcomingCount})`}
             </Button>
             <Collapse in={showUpcoming} unmountOnExit>
               <List disablePadding>
-                {upcoming.map(renderRow)}
+                {renderUpcoming()}
               </List>
             </Collapse>
           </>
