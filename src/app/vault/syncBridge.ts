@@ -46,7 +46,10 @@ export const storeSink: SyncStateSink<Item, AccountMetadata> = {
   startRequest: () => useAppStore.getState().startRequest(),
   finishRequest: () => useAppStore.getState().finishRequest(),
   reset: () => {
-    useAppStore.getState().reset()
+    const { clearMessage, message, reset } = useAppStore.getState()
+    reset()
+    // What it offers, such as undoing an archive, is for data that's gone, and it can name an item
+    if (message?.action) clearMessage()
     // The next session may be another account's
     useAppStore.getState().setSyncProgress(null)
     useAppStore.getState().setDisplaced(false)

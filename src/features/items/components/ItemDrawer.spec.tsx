@@ -24,6 +24,7 @@ function Harness() {
         {drawer && (
           <ItemDrawer
             itemId={drawer.item ?? null}
+            onArchive={() => {}}
             onBack={removeDrawer}
             onClose={removeDrawer}
             open

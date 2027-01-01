@@ -1,19 +1,28 @@
-import { useCallback, useEffect, useMemo, useRef } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useLocation, useNavigate } from 'react-router'
 import type { Theme } from '@mui/material/styles'
 import useMediaQuery from '@mui/material/useMediaQuery'
 
 import { useAppStore } from 'src/state/store'
 import type { DrawerData } from 'src/state/slices/navigationSlice'
-import { useLoggedIn } from 'src/state/selectors'
+import { useItem, useLoggedIn } from 'src/state/selectors'
 import { usePrevious } from 'src/utils'
 import { usePage } from '../pages'
+import { archiveItems, archiveWithUndo } from 'src/features/items/archive'
 import ItemDrawer from 'src/features/items/components/ItemDrawer'
 import PlaceholderDrawer from '../drawers/Placeholder'
 import type { ItemId } from '@vault/shared'
 
 
 const noop = () => {}
+
+/** An item just archived from the docked drawer, which the placeholder offers to bring back */
+interface ArchiveOffer {
+  drawerId: string | undefined
+  itemId: ItemId
+  pageId: string | undefined
+  undo: () => void
+}
 
 function getDrawerItemId(drawer?: DrawerData | null): ItemId | null {
   return drawer?.item ?? null
@@ -109,6 +118,7 @@ function DrawerDisplay() {
   const drawer = useAppStore(state => state.drawer)
   const loggedIn = useLoggedIn()
   const page = usePage()
+  const setDrawer = useAppStore(state => state.setDrawer)
 
   const baseDrawerIsPermanent = useMediaQuery<Theme>(theme => theme.breakpoints.up('lg'))
 
@@ -130,14 +140,43 @@ function DrawerDisplay() {
 
   useDrawerRouting(drawer)
 
+  const [archiveOffer, setArchiveOffer] = useState<ArchiveOffer | null>(null)
+  const offeredItem = useItem(archiveOffer?.itemId ?? '' as ItemId)
+  // It lasts until another item is opened, the page changes or the item is unarchived or deleted
+  if (archiveOffer && (
+    (drawer && drawer.id !== archiveOffer.drawerId)
+    || page?.id !== archiveOffer.pageId
+    || !offeredItem?.archived
+  )) {
+    setArchiveOffer(null)
+  }
+
   const open = drawer ? (drawer.open ?? true) : false
 
-  const showPlaceholder = (
-    loggedIn
-    && !drawer
-    && baseDrawerIsPermanent
-    && !page?.noPlaceholderDrawer
+  const pageHasPlaceholder = baseDrawerIsPermanent && !page?.noPlaceholderDrawer
+  const showPlaceholder = loggedIn && !drawer && pageHasPlaceholder
+
+  const handleArchive = useCallback(
+    (itemId: ItemId) => {
+      if (pageHasPlaceholder) {
+        const { undo } = archiveItems([itemId])
+        setArchiveOffer({ drawerId: drawer?.id, itemId, pageId: page?.id, undo })
+      } else {
+        archiveWithUndo([itemId])
+      }
+      removeActive()
+    },
+    [drawer?.id, page?.id, pageHasPlaceholder, removeActive],
   )
+  const handleUndoArchive = useCallback(
+    () => {
+      if (!archiveOffer) return
+      archiveOffer.undo()
+      setDrawer({ item: archiveOffer.itemId })
+    },
+    [archiveOffer, setDrawer],
+  )
+
   const showDrawer = loggedIn && (
     !!drawer || showPlaceholder
   )
@@ -149,14 +188,17 @@ function DrawerDisplay() {
   return (
     showPlaceholder ? (
       <PlaceholderDrawer
+        archivedItem={archiveOffer ? offeredItem : undefined}
         open
         onClose={noop}
+        onUndoArchive={handleUndoArchive}
       />
     ) : (
       <ItemDrawer
         alwaysTemporary={drawer?.alwaysTemporary}
         fromPrayerPage={drawer?.fromPrayerPage}
         itemId={lookupItemId}
+        onArchive={handleArchive}
         onBack={handleClose}
         onClose={handleClose}
         open={open}
