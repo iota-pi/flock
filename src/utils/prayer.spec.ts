@@ -1,15 +1,18 @@
 import {
   buildPrayerFreqMap,
   getActiveItems,
+  getLastPrayedFor,
+  getPrayerHistory,
   getPrayerSchedule,
   getNaturalPrayerGoal,
+  isPrayedForToday,
   isPrayerCompletedForToday,
   togglePrayedForToday,
 } from './prayer'
 import type { Item } from '../state/items'
 import type { GroupItem } from 'src/shared/schemas/items'
 import type { ItemId } from '@vault/shared'
-import { subDays } from 'date-fns'
+import { addDays, subDays } from 'date-fns'
 
 function makePerson(id: string, prayerFrequency: Item['prayerFrequency'], prayedFor: number[] = []): Item {
   return {
@@ -267,6 +270,70 @@ describe('prayer utilities', () => {
     expect(schedule.slice(0, 2)).toContain('c1')
     expect(schedule[2]).toBe('p2')
     expect(schedule[3]).toBe('p3')
+  })
+
+  describe('getLastPrayedFor', () => {
+    it('returns 0 when never prayed for', () => {
+      expect(getLastPrayedFor({ prayedFor: [] })).toBe(0)
+    })
+
+    it('finds the latest time when the list is out of order', () => {
+      expect(getLastPrayedFor({ prayedFor: [100, 300, 200] })).toBe(300)
+    })
+
+    it("leaves out today's prayers wherever they are in the list", () => {
+      const now = Date.now()
+      const yesterday = subDays(now, 1).getTime()
+      const lastWeek = subDays(now, 7).getTime()
+
+      expect(getLastPrayedFor({ prayedFor: [now, yesterday, lastWeek] }, true)).toBe(yesterday)
+      expect(getLastPrayedFor({ prayedFor: [now] }, true)).toBe(0)
+    })
+  })
+
+  describe('isPrayedForToday', () => {
+    it("finds today's prayer when it isn't the last or latest in the list", () => {
+      const now = new Date()
+      const yesterday = subDays(now, 1).getTime()
+      // A device with a wrong clock can record a future time
+      const nextWeek = addDays(now, 7).getTime()
+
+      expect(isPrayedForToday(makePerson('p1', 'daily', [nextWeek, now.getTime(), yesterday]))).toBe(true)
+      expect(isPrayedForToday(makePerson('p1', 'daily', [nextWeek, yesterday]))).toBe(false)
+    })
+  })
+
+  describe('getPrayerHistory', () => {
+    it('is empty when never prayed for', () => {
+      expect(getPrayerHistory([])).toEqual([])
+    })
+
+    it('groups days by month, latest month first, across years', () => {
+      const prayedFor = [
+        new Date(2025, 11, 31, 23, 59).getTime(),
+        new Date(2026, 11, 3).getTime(),
+        new Date(2026, 0, 1).getTime(),
+        new Date(2026, 11, 10).getTime(),
+      ]
+
+      expect(getPrayerHistory(prayedFor)).toEqual([
+        { month: new Date(2026, 11, 1), days: [3, 10] },
+        { month: new Date(2026, 0, 1), days: [1] },
+        { month: new Date(2025, 11, 1), days: [31] },
+      ])
+    })
+
+    it('sorts times and counts each day once, without changing the list', () => {
+      const prayedFor = [
+        new Date(2026, 4, 9, 20).getTime(),
+        new Date(2026, 4, 2, 8).getTime(),
+        new Date(2026, 4, 9, 7).getTime(),
+      ]
+      const original = [...prayedFor]
+
+      expect(getPrayerHistory(prayedFor)).toEqual([{ month: new Date(2026, 4, 1), days: [2, 9] }])
+      expect(prayedFor).toEqual(original)
+    })
   })
 
   describe('togglePrayedForToday', () => {

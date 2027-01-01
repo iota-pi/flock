@@ -5,7 +5,6 @@ import type { Item } from 'src/state/items'
 import FrequencyControls from 'src/components/FrequencyControls'
 import CollapsibleSection from 'src/components/drawers/utils/CollapsibleSection'
 import { FrequencyIcon } from 'src/components/Icons'
-import { getLastPrayedFor } from 'src/utils/prayer'
 import type { GroupItem } from 'src/shared/schemas/items'
 import { useGroupLookupMap } from 'src/state/selectors'
 
@@ -32,7 +31,6 @@ export default function ItemFormFrequencySection({
   )
   const groupLookup = useGroupLookupMap()
 
-  const lastPrayer = getLastPrayedFor(item)
   const memberFrequency = item.type === 'group'
     ? item.memberPrayerFrequency
     : undefined
@@ -49,7 +47,7 @@ export default function ItemFormFrequencySection({
         content={item.type === 'group' ? (
           <FrequencyControls
             id={item.id}
-            lastPrayer={lastPrayer}
+            prayedFor={item.prayedFor}
             onChange={handleChange}
             prayerFrequency={item.prayerFrequency}
             memberPrayerFrequency={memberFrequency!}
@@ -58,7 +56,7 @@ export default function ItemFormFrequencySection({
         ) : (
           <FrequencyControls
             id={item.id}
-            lastPrayer={lastPrayer}
+            prayedFor={item.prayedFor}
             onChange={handleChange}
             prayerFrequency={item.prayerFrequency}
             partOfGroups={partOfGroups!}

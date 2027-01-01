@@ -1,13 +1,14 @@
-import { useMemo } from 'react'
+import { useCallback, useMemo, useState } from 'react'
 import Grid from '@mui/material/Grid'
-import { styled } from '@mui/material/styles'
 import Typography from '@mui/material/Typography'
 import FormControl from '@mui/material/FormControl'
 import InputLabel from '@mui/material/InputLabel'
+import Link from '@mui/material/Link'
 import MenuItem from '@mui/material/MenuItem'
 import Select, { type SelectChangeEvent } from '@mui/material/Select'
 
 import type { Item } from '../state/items'
+import PrayerHistoryDialog from './dialogs/PrayerHistoryDialog'
 import FrequencyPicker from './FrequencyPicker'
 import {
   Due,
@@ -17,6 +18,7 @@ import {
 } from '../utils/frequencies'
 import { FrequencyIcon, PrayerIcon } from './Icons'
 import { formatDate } from '../utils'
+import { getLastPrayedFor } from '../utils/prayer'
 import InlineText from './ui/InlineText'
 import type { GroupItem } from 'src/shared/schemas/items'
 import type { ItemId } from '@vault/shared'
@@ -33,14 +35,11 @@ type OnChangeData<T extends Item> = Partial<
   )
 >
 
-const TextColorTransition = styled(InlineText)(({ theme }) => ({
-  transition: theme.transitions.create('color'),
-}))
-
 type BaseProps = {
   id: ItemId,
-  lastPrayer?: number,
   onChange: (data: OnChangeData<Item>) => void,
+  /** When the item was prayed for. The last prayed line is left out without it. */
+  prayedFor?: number[],
   prayerFrequency: Item['prayerFrequency'],
 }
 
@@ -56,24 +55,24 @@ type GroupProps = BaseProps & {
 type Props = MemberItemProps | GroupProps
 
 function FrequencyControls(props: Props) {
-  const { lastPrayer, onChange, prayerFrequency } = props
+  const { onChange, prayedFor, prayerFrequency } = props
+  const [showHistory, setShowHistory] = useState(false)
+  const handleOpenHistory = useCallback(() => setShowHistory(true), [])
+  const handleCloseHistory = useCallback(() => setShowHistory(false), [])
   const item = useItem(props.id)
   const itemsMap = useAppStore(state => state.items)
   const isGroup = 'memberPrayerFrequency' in props && props.memberPrayerFrequency !== undefined
   const memberPrayerTarget = isGroup ? (props as GroupProps).memberPrayerTarget : undefined
   const memberPrayerFrequency = isGroup ? (props as GroupProps).memberPrayerFrequency : undefined
-  const dueColour = 'secondary'
-  const overdueColour = 'error'
 
-  let lastPrayerText: string = lastPrayer === undefined ? '' : 'never'
-  let lastPrayerClass: string = ''
+  const lastPrayer = prayedFor ? getLastPrayedFor({ prayedFor }) : 0
+  let lastPrayerColour = 'inherit'
   if (lastPrayer) {
-    lastPrayerText = formatDate(new Date(lastPrayer))
     const due = isDue(new Date(lastPrayer), prayerFrequency)
     if (due === Due.due) {
-      lastPrayerClass = dueColour
+      lastPrayerColour = 'secondary'
     } else if (due === Due.overdue) {
-      lastPrayerClass = overdueColour
+      lastPrayerColour = 'error'
     }
   }
 
@@ -209,18 +208,43 @@ function FrequencyControls(props: Props) {
         </>
       )}
       <Grid size={{ xs: 12 }}>
-        {lastPrayerText ? (
+        {prayedFor ? (
           <Typography
             sx={{
               pt: 1,
               color: "text.secondary"
             }}>
             {'Last prayed for: '}
-            <TextColorTransition color={lastPrayerClass}>
-              {lastPrayerText}
-            </TextColorTransition>
+            {lastPrayer ? (
+              <Link
+                aria-haspopup="dialog"
+                aria-label={`${formatDate(new Date(lastPrayer))}, show prayer history`}
+                color={lastPrayerColour}
+                component="button"
+                data-cy="prayer-history"
+                onClick={handleOpenHistory}
+                sx={{
+                  fontWeight: 'fontWeightMedium',
+                  transition: theme => theme.transitions.create('color'),
+                  verticalAlign: 'baseline',
+                }}
+                type="button"
+                variant="body1"
+              >
+                {formatDate(new Date(lastPrayer))}
+              </Link>
+            ) : (
+              <InlineText>never</InlineText>
+            )}
           </Typography>
         ) : null}
+        {prayedFor && (
+          <PrayerHistoryDialog
+            onClose={handleCloseHistory}
+            open={showHistory}
+            prayedFor={prayedFor}
+          />
+        )}
       </Grid>
     </Grid>
   )
