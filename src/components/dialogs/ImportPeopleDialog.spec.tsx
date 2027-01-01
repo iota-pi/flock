@@ -60,6 +60,18 @@ describe('ImportPeopleDialog', () => {
     expect(getImportButton().disabled).toBe(true)
   })
 
+  it('adds birthdays to people who already exist, and says which are left out', async () => {
+    const onConfirm = renderDialog([getPerson('Bob'), getPerson('Jane')])
+    upload('Name,Birthday\nBob,1990-03-14\nJane,03/04/1990')
+
+    expect(await screen.findByText('Ready to add 1 birthday from CSV')).toBeDefined()
+    expect(screen.getByText(/will be given a birthday: Bob$/)).toBeDefined()
+    expect(screen.getByText(/will be left out.*: Jane$/)).toBeDefined()
+
+    fireEvent.click(getImportButton())
+    expect(onConfirm.mock.calls[0][0]).toMatchObject([{ name: 'Bob', occasions: [{ date: '1990-03-14' }] }])
+  })
+
   it('reports a file it cannot read', async () => {
     renderDialog()
     upload('Name\n"Jane')

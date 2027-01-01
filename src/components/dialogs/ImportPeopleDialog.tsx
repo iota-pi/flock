@@ -32,6 +32,14 @@ function countPeople(count: number): string {
   return `${count} ${count === 1 ? 'person' : 'people'}`
 }
 
+/** What will be imported, such as "2 people and add 1 birthday", or nothing */
+function describeImport(addedCount: number, birthdayCount: number): string {
+  const birthdays = `${birthdayCount} ${birthdayCount === 1 ? 'birthday' : 'birthdays'}`
+  if (addedCount === 0) return birthdayCount > 0 ? `Ready to add ${birthdays} from CSV` : ''
+  const people = `Ready to import ${countPeople(addedCount)}`
+  return birthdayCount > 0 ? `${people} and add ${birthdays} from CSV` : `${people} from CSV`
+}
+
 interface Props {
   existingPeople: Item[],
   onClose: () => void,
@@ -48,11 +56,25 @@ function ImportPeopleDialog({
   const [rows, setRows] = useState<PersonRow[]>([])
   const [errorMessage, setErrorMessage] = useState('')
 
-  const { items, addedCount, skippedNames } = useMemo(
+  const { items, addedCount, birthdayNames, skippedNames, sharedNames, unreadBirthdayNames } = useMemo(
     () => importPeople(rows, existingPeople),
     [existingPeople, rows],
   )
-  const hasPeople = addedCount + skippedNames.length > 0
+  const readyMessage = describeImport(addedCount, birthdayNames.length)
+  const notices = errorMessage ? [] : [
+    birthdayNames.length > 0
+      && `Already in Flock, and will be given a birthday: ${describeNames(birthdayNames)}`,
+    skippedNames.length > 0
+      && `${countPeople(skippedNames.length)} with the same name as someone already in Flock will be skipped: ${
+        describeNames(skippedNames)}`,
+  ].filter(notice => notice !== false)
+  const warnings = errorMessage ? [] : [
+    unreadBirthdayNames.length > 0
+      && 'Some birthdays can’t be read, or could be day/month or month/day, and will be left out. '
+      + `Write them as YYYY-MM-DD, or --MM-DD without a year: ${describeNames(unreadBirthdayNames)}`,
+    sharedNames.length > 0
+      && `Some birthdays will be left out as more than one person has the name: ${describeNames(sharedNames)}`,
+  ].filter(warning => warning !== false)
 
   const handleChange = useCallback(
     async (files: File[]) => {
@@ -112,30 +134,22 @@ function ImportPeopleDialog({
           <Alert
             severity={(
               (errorMessage && 'error')
-              || (addedCount > 0 && 'success')
+              || (readyMessage && 'success')
               || 'info'
             )}
           >
             {errorMessage}
 
             {!errorMessage && (
-              (addedCount > 0 && `Ready to import ${countPeople(addedCount)} from CSV`)
-              || (hasPeople && 'Everyone in this file is already in Flock')
+              readyMessage
+              || (skippedNames.length > 0 && 'Everyone in this file is already in Flock')
               || 'Upload a CSV file here'
             )}
           </Alert>
         </Box>
 
-        {(!errorMessage && skippedNames.length > 0) && (
-          <Box sx={{
-            mt: 2
-          }}>
-            <Alert severity="info">
-              {`${countPeople(skippedNames.length)} with the same name as someone already in Flock will be skipped: `}
-              {describeNames(skippedNames)}
-            </Alert>
-          </Box>
-        )}
+        {warnings.map(warning => <Alert key={warning} severity="warning" sx={{ mt: 2 }}>{warning}</Alert>)}
+        {notices.map(notice => <Alert key={notice} severity="info" sx={{ mt: 2 }}>{notice}</Alert>)}
       </DialogContent>
       <DialogActions>
         <Button
@@ -150,7 +164,7 @@ function ImportPeopleDialog({
         <Button
           color="error"
           data-cy="import-confirm"
-          disabled={!!errorMessage || addedCount === 0}
+          disabled={!!errorMessage || items.length === 0}
           fullWidth
           onClick={handleConfirmImport}
           startIcon={<UploadIcon />}

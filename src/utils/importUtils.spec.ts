@@ -76,4 +76,47 @@ describe('importing people from CSV', () => {
   it('ignores case and spacing when matching names', () => {
     expect(importCsv('Name\njane  smith', [getPerson('Jane Smith ')]).addedCount).toBe(0)
   })
+
+  describe('birthdays', () => {
+    const birthdays = (people: Item[]) => people.map(person => person.occasions?.map(({ date }) => date))
+
+    it.each(['Birthday', 'Date of Birth', 'DOB', 'birth_date'])('are read from a %s column', header => {
+      const { people, unreadBirthdayNames } = importCsv(
+        `Name,${header}\nAlice,1990-03-04\nBob, --12-25\nCarol,\nDan,03/04/1990`,
+      )
+      expect(birthdays(people)).toEqual([['1990-03-04'], ['--12-25'], [], []])
+      expect(people[0].occasions).toMatchObject([{ kind: 'birthday', repeats: 'yearly' }])
+      expect(unreadBirthdayNames).toEqual(['Dan'])
+    })
+
+    it('uses the other dates in the file to tell the day from the month', () => {
+      const { people } = importCsv('Name,Birthday\nAlice,03/04/1990\nBob,14/03/1990')
+      expect(birthdays(people)).toEqual([['1990-04-03'], ['1990-03-14']])
+    })
+
+    it('are given to existing people without one, leaving the rest of the person alone', () => {
+      const wedding = { id: 'w', kind: 'anniversary', date: '--01-01', repeats: 'yearly' }
+      const alice = { ...getPerson('Alice'), description: 'Neighbour', occasions: [wedding] }
+      const { items, addedCount, birthdayNames, skippedNames } = importCsv('Name,Birthday\nalice,1990-03-04', [alice])
+
+      expect(addedCount).toBe(0)
+      expect(birthdayNames).toEqual(['Alice'])
+      expect(skippedNames).toEqual([])
+      expect(items).toEqual([{
+        ...alice,
+        occasions: [wedding, { id: expect.any(String), kind: 'birthday', date: '1990-03-04', repeats: 'yearly' }],
+      }])
+
+      expect(importCsv('Name,Birthday\nAlice,1991-01-01', items)).toMatchObject({ items: [], skippedNames: ['Alice'] })
+    })
+
+    it('are left out when it is not clear whose they are', () => {
+      const csv = 'Name,Birthday\nBob,1990-03-04'
+      expect(importCsv(csv, [getPerson('Bob'), getPerson('Bob')])).toMatchObject({ items: [], sharedNames: ['Bob'] })
+
+      const second = importCsv(`${csv}\nBob,1991-01-01`, [getPerson('Bob')])
+      expect(second.sharedNames).toEqual(['Bob'])
+      expect(birthdays(second.people)).toEqual([['1991-01-01']])
+    })
+  })
 })
