@@ -42,6 +42,8 @@ function describeImport(addedCount: number, birthdayCount: number): string {
 
 interface Props {
   existingPeople: Item[],
+  /** What happens to new people once imported, shown when there are some */
+  note?: string,
   onClose: () => void,
   onConfirm: (items: Item[]) => void,
   open: boolean,
@@ -49,6 +51,7 @@ interface Props {
 
 function ImportPeopleDialog({
   existingPeople,
+  note,
   onClose,
   onConfirm,
   open,
@@ -62,6 +65,7 @@ function ImportPeopleDialog({
   )
   const readyMessage = describeImport(addedCount, birthdayNames.length)
   const notices = errorMessage ? [] : [
+    note !== undefined && addedCount > 0 && note,
     birthdayNames.length > 0
       && `Already in Flock, and will be given a birthday: ${describeNames(birthdayNames)}`,
     skippedNames.length > 0

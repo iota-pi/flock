@@ -334,7 +334,8 @@ export function getNaturalPrayerGoal(items: Item[]) {
     sum += 1 / days
   }
 
-  return Math.ceil(sum)
+  // Adding fractions can come to just over a whole number, such as 49 people prayed for every 49 days
+  return Math.ceil(sum - 1e-9)
 }
 
 export function isPrayerCompletedForToday(

@@ -141,6 +141,14 @@ describe('prayer utilities', () => {
     expect(goal).toBe(1)
   })
 
+  it('is one for a group targeting "one" member a day, whatever its size', () => {
+    for (const size of [6, 20, 49, 100]) {
+      const people = Array.from({ length: size }, (_, i) => makePerson(`p${i}`, 'none'))
+      const group = makeGroup('g1', people.map(person => person.id), 'daily', 'one')
+      expect(getNaturalPrayerGoal([...people, group])).toBe(1)
+    }
+  })
+
   it('calculates correct goal for groups targeting "all" members', () => {
     // Group: Daily, 3 members, target "All"
     // Intent: Pray for ALL members of this group every day.

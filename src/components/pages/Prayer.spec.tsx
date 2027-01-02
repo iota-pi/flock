@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, within } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { ThemeProvider } from '@mui/material/styles'
 import { createMemoryRouter, RouterProvider } from 'react-router'
 
@@ -11,6 +11,7 @@ import { getBlankPerson } from 'src/state/items'
 import type { AccountMetadata } from 'src/state/metadata'
 import { useAppStore } from 'src/state/store'
 import getTheme from 'src/theme'
+import { settleLazyLoads } from 'src/utils/lazy'
 import * as pushNotifications from 'src/utils/pushNotifications'
 import PrayerPage from './Prayer'
 
@@ -99,6 +100,82 @@ beforeEach(() => {
 afterEach(() => {
   todayInternals.reset()
   vi.useRealTimers()
+})
+
+describe('PrayerPage for a new user', () => {
+  const synced = { lastSyncedAt: NOW.getTime(), pendingItems: 0, quarantinedItems: 0, stuckItems: {} }
+  const items = () => Object.values(useAppStore.getState().items)
+
+  beforeEach(() => {
+    vi.spyOn(SyncBridge, 'createItem').mockResolvedValue(undefined)
+    vi.spyOn(SyncBridge, 'storeItems').mockResolvedValue(true)
+    useAppStore.setState({ syncProgress: synced })
+  })
+
+  it('offers ways to add people in place of an empty schedule', () => {
+    renderPrayerPage([])
+
+    expect(button('Add someone to pray for')).toBeTruthy()
+    expect(button('Import from CSV')).toBeTruthy()
+    expect(screen.queryByText(/^Daily Goal/)).toBeNull()
+    expect(startButton()).toBeNull()
+  })
+
+  it("waits until this device has synced, as the account's items may be on their way", () => {
+    useAppStore.setState({ syncProgress: { ...synced, lastSyncedAt: null } })
+    renderPrayerPage([])
+    expect(screen.queryByText('Add someone to pray for')).toBeNull()
+
+    act(() => useAppStore.setState({ syncProgress: synced }))
+    expect(button('Add someone to pray for')).toBeTruthy()
+  })
+
+  it('is not shown to someone who has people but no one scheduled', () => {
+    renderPrayerPage([person('Alice', { prayerFrequency: 'none' })])
+    expect(screen.queryByText('Add someone to pray for')).toBeNull()
+  })
+
+  it.each([
+    { metadata: {}, expected: 'weekly' },
+    { metadata: { defaultPrayerFrequency: { person: 'none' } }, expected: 'weekly' },
+    { metadata: { defaultPrayerFrequency: { person: 'monthly' } }, expected: 'monthly' },
+  ] as const)('opens a new person, to be prayed for $expected', async ({ metadata, expected }) => {
+    renderPrayerPage([], metadata)
+    await act(async () => click('Add someone to pray for'))
+
+    expect(items()).toMatchObject([
+      { id: useAppStore.getState().drawer!.item, type: 'person', prayerFrequency: expected },
+    ])
+
+    // Closed without a name, then opened again
+    const id = useAppStore.getState().drawer!.item!
+    act(() => useAppStore.getState().removeDrawer())
+    click('Add someone to pray for')
+    expect(useAppStore.getState().drawer?.item).toBe(id)
+    expect(items()).toHaveLength(1)
+
+    act(() => useAppStore.getState().optimisticUpdateItem(id, { name: 'Alice' }))
+    expect(screen.queryByText('Add someone to pray for')).toBeNull()
+    expect(screen.getByText(/^Daily Goal/).textContent).toBe('Daily Goal: 0 / 1')
+    expect(listedNames()).toEqual(['Alice'])
+  })
+
+  it('imports people to pray for one a day', async () => {
+    renderPrayerPage([])
+    click('Import from CSV')
+    await act(settleLazyLoads)
+    expect(screen.getByText('Import People from CSV')).toBeTruthy()
+    fireEvent.change(document.querySelector('input[type="file"]')!, {
+      target: { files: [new File(['Name\nAlice\nBob\nCarol'], 'people.csv', { type: 'text/csv' })] },
+    })
+    await screen.findByText(/one of them to pray for each day/)
+    click('Import')
+
+    await waitFor(() => expect(screen.queryByText('Import People from CSV')).toBeNull())
+    expect(screen.getByText(/^Daily Goal/).textContent).toBe('Daily Goal: 0 / 1')
+    expect(listedNames()).toEqual(['Alice'])
+    expect(startButton().disabled).toBe(false)
+  })
 })
 
 describe('PrayerPage overview', () => {
