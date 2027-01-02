@@ -2,6 +2,7 @@ import {
   Suspense,
   useCallback,
   useMemo,
+  useRef,
   useState,
 } from 'react'
 import { lazy } from 'src/utils/lazy'
@@ -44,6 +45,11 @@ const ItemFormContent = lazy(() => import('./ItemFormContent'))
 interface Props extends BaseDrawerProps {
   fromPrayerPage?: boolean,
   itemId: ItemId | null,
+  /**
+   * The item was created for this drawer, so closing it without filling anything in discards the item.
+   * The item's own `isNew` can't tell us this, as the first update from the worker clears it.
+   */
+  newlyCreated?: boolean,
   /** Archives the item and closes the drawer */
   onArchive: (itemId: ItemId) => void,
 }
@@ -53,6 +59,7 @@ function ItemDrawer({
   alwaysTemporary,
   fromPrayerPage = false,
   itemId,
+  newlyCreated = false,
   onArchive,
   onBack,
   onClose,
@@ -61,20 +68,14 @@ function ItemDrawer({
   const resolvedItem = useItem(itemId ?? '' as ItemId) ?? null
   const setMessage = useAppStore(state => state.setMessage)
   const [showConfirmDelete, setShowConfirmDelete] = useState(false)
-  const [hasEdited, setHasEdited] = useState(false)
-
-  const [prevItemId, setPrevItemId] = useState(itemId)
-
-  if (itemId !== prevItemId) {
-    setPrevItemId(itemId)
-    setHasEdited(false)
-  }
+  // A ref, so that closing sees an edit committed in the same event
+  const editedItemIdRef = useRef<ItemId | null>(null)
 
   const handleChange = useCallback(
     (data: Partial<Item> | ((prev: Item) => Item)) => {
       if (!itemId || !resolvedItem) return
 
-      setHasEdited(true)
+      editedItemIdRef.current = itemId
       const changes = typeof data === 'function' ? data(resolvedItem) : data
 
       mutateItem(itemId, changes).catch(log.error)
@@ -86,19 +87,22 @@ function ItemDrawer({
 
   const cleanupAndClose = useCallback(
     () => {
-      if (itemId !== null && isNew) {
+      if (itemId !== null && newlyCreated) {
+        // Closing with the keyboard leaves the field focused, with its last second of typing uncommitted
+        if (document.activeElement instanceof HTMLElement) {
+          document.activeElement.blur()
+        }
+
         const latestItem = useAppStore.getState().items[itemId] as Item | undefined
-        const itemToCheck = latestItem || resolvedItem
-        // If the user edited the item, assume it's valid and don't delete it
-        // even if a race condition temporarily makes it appear invalid.
-        if (!hasEdited && itemToCheck && !isValid(itemToCheck)) {
+        // Keep anything the user edited, even without a name, as it may hold notes or other details
+        if (editedItemIdRef.current !== itemId && latestItem && !isValid(latestItem)) {
           deleteItems(itemId).catch(log.error)
         }
       }
 
       onClose()
     },
-    [hasEdited, itemId, isNew, resolvedItem, onClose],
+    [itemId, newlyCreated, onClose],
   )
 
   const handleDelete = useCallback(
@@ -117,7 +121,7 @@ function ItemDrawer({
       if (!itemId || !resolvedItem) return
 
       try {
-        setHasEdited(true)
+        editedItemIdRef.current = itemId
         await convertItemType(itemId, targetType)
       } catch (error) {
         setMessage({

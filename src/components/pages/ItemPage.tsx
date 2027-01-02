@@ -82,7 +82,7 @@ function ItemPage({
       void createItem(itemType, {
         prayerFrequency: defaultFrequencies?.[itemType] ?? 'none',
       }).then(createdItem => {
-        setDrawer({ item: createdItem.id })
+        setDrawer({ item: createdItem.id, newlyCreated: true })
       }).catch(error => {
         log.error(error)
       })

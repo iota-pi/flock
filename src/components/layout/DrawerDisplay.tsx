@@ -198,6 +198,7 @@ function DrawerDisplay() {
         alwaysTemporary={drawer?.alwaysTemporary}
         fromPrayerPage={drawer?.fromPrayerPage}
         itemId={lookupItemId}
+        newlyCreated={drawer?.newlyCreated}
         onArchive={handleArchive}
         onBack={handleClose}
         onClose={handleClose}
