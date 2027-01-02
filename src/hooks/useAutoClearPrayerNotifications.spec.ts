@@ -37,6 +37,7 @@ beforeEach(() => {
 describe('useAutoClearPrayerNotifications', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    vi.useFakeTimers({ toFake: ['Date'], now: new Date('2026-10-02T10:00:00') })
 
     useAppStore.setState({
       account: 'test-account',
@@ -51,6 +52,10 @@ describe('useAutoClearPrayerNotifications', () => {
     })
     vi.mocked(useMetadata).mockReturnValue([true, vi.fn()])
     vi.mocked(isPrayerCompletedForToday).mockReturnValue(false)
+  })
+
+  afterEach(() => {
+    vi.useRealTimers()
   })
 
   it('does nothing when not logged in', () => {
@@ -115,5 +120,42 @@ describe('useAutoClearPrayerNotifications', () => {
 
     expect(clearReminderNotifications).toHaveBeenCalled()
     expect(snoozeReminders).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['becomes visible', () => document.dispatchEvent(new Event('visibilitychange'))],
+    ['is focused', () => window.dispatchEvent(new Event('focus'))],
+  ])('clears a reminder that came after prayer was completed when Flock %s', (_, wake) => {
+    vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible')
+    vi.mocked(isPrayerCompletedForToday).mockReturnValue(true)
+    const { unmount } = renderHook(() => useAutoClearPrayerNotifications())
+    vi.mocked(clearReminderNotifications).mockClear()
+
+    wake()
+    expect(clearReminderNotifications).toHaveBeenCalledTimes(1)
+    expect(snoozeReminders).toHaveBeenCalledTimes(1)
+
+    unmount()
+    wake()
+    expect(clearReminderNotifications).toHaveBeenCalledTimes(1)
+  })
+
+  it('keeps a reminder when Flock is opened before prayer is completed', () => {
+    renderHook(() => useAutoClearPrayerNotifications())
+
+    window.dispatchEvent(new Event('focus'))
+
+    expect(clearReminderNotifications).not.toHaveBeenCalled()
+  })
+
+  it("keeps the next morning's reminder when a page wakes before it notices the new day", () => {
+    vi.mocked(isPrayerCompletedForToday).mockReturnValue(true)
+    renderHook(() => useAutoClearPrayerNotifications())
+    vi.mocked(clearReminderNotifications).mockClear()
+
+    vi.setSystemTime(new Date('2026-10-03T08:00:00'))
+    window.dispatchEvent(new Event('focus'))
+
+    expect(clearReminderNotifications).not.toHaveBeenCalled()
   })
 })
