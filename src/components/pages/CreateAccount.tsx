@@ -1,4 +1,4 @@
-import { type MouseEvent, useCallback, useState } from 'react'
+import { type MouseEvent, type SubmitEvent, useCallback, useState } from 'react'
 import { Link, useNavigate } from 'react-router'
 import { useForm, useWatch } from 'react-hook-form'
 import Alert from '@mui/material/Alert'
@@ -107,9 +107,10 @@ function CreateAccountPage() {
     [navigate],
   )
 
-  const handleClickCreate = useCallback(
-    async () => {
-      if (!passwordAccepted) return
+  const handleSubmit = useCallback(
+    async (event: SubmitEvent<HTMLFormElement>) => {
+      event.preventDefault()
+      if (!passwordAccepted || waiting) return
       setWaiting(true)
       try {
         const account = await createVaultAccount(password)
@@ -130,7 +131,7 @@ function CreateAccountPage() {
       }
       setWaiting(false)
     },
-    [password, passwordAccepted, updateAuth],
+    [password, passwordAccepted, updateAuth, waiting],
   )
 
   const handleCloseCreatedAccountDialog = useCallback(
@@ -196,7 +197,7 @@ function CreateAccountPage() {
             Most password managers will offer to do that for you.
           </Typography>
 
-          <form>
+          <form onSubmit={handleSubmit}>
             {/* Hidden username field for accessibility / password managers */}
             <input
               type="text"
@@ -251,8 +252,8 @@ function CreateAccountPage() {
               data-cy="create-account"
               disabled={!passwordAccepted || waiting}
               fullWidth
-              onClick={handleClickCreate}
               size="large"
+              type="submit"
               variant="contained"
               loading={waiting}
             >
