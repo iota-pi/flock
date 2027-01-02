@@ -41,6 +41,7 @@ import {
 import ListBoxComponent, { type SearchListVirtualizerApi } from './search/ListBox'
 import { ERROR_ITEM_TYPE, ITEM_TYPES } from 'src/shared/schemas/items'
 import type { ItemId } from '@vault/shared'
+import { getDefaultFrequency } from 'src/utils/frequencies'
 import { createLogger } from 'src/utils/logger'
 
 const log = createLogger('Search')
@@ -197,7 +198,7 @@ function Search<T extends AnySearchableData = AnySearchableData>({
             onCreate({
               ...getBlankItem(option.type),
               ...option.default,
-              prayerFrequency: defaultFrequencies?.[option.type] ?? 'none',
+              prayerFrequency: getDefaultFrequency(option.type, defaultFrequencies),
             } as Item)
           }
         } else {

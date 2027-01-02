@@ -165,7 +165,7 @@ describe('Search Component', () => {
     await user.click(options[0])
     expect(mockOnCreate).toHaveBeenCalled()
     const createdItem = mockOnCreate.mock.calls[0][0]
-    expect(createdItem.name).toBe('NewUser')
+    expect(createdItem).toMatchObject({ type: 'person', name: 'NewUser', prayerFrequency: 'monthly' })
   })
 
   it('renders a chip for each selected item', () => {

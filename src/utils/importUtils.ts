@@ -4,6 +4,7 @@ import { generateNoteId } from '.'
 import type { Occasion } from '../shared/schemas/items'
 import { getBlankGroup, getBlankPerson, getItemName, type Item } from '../state/items'
 import { findDateOrder, parseBirthday } from './importBirthdays'
+import type { Frequency } from './frequencies'
 import { hasBirthday } from './occasions'
 
 type PersonField = 'name' | 'firstname' | 'lastname' | 'description' | 'notes' | 'birthday'
@@ -72,8 +73,13 @@ interface PeopleImport {
  * Skips a row when someone already has its name, so that importing a file again adds no one twice.
  * Each existing person accounts for only one row, as different people can share a name. An existing
  * person without a birthday is given the row's, unless the name is shared and it could be someone else's.
+ * Only new people are given `prayerFrequency`.
  */
-export function importPeople(rows: PersonRow[], existingPeople: Item[]): PeopleImport {
+export function importPeople(
+  rows: PersonRow[],
+  existingPeople: Item[],
+  prayerFrequency: Frequency,
+): PeopleImport {
   const d = new Date()
   const todaysDate = `${d.getDate()}/${d.getMonth() + 1}/${d.getFullYear()}`
   const importGroup = getBlankGroup()
@@ -135,6 +141,7 @@ export function importPeople(rows: PersonRow[], existingPeople: Item[]): PeopleI
     people.push({
       ...blankPerson,
       name,
+      prayerFrequency,
       description: row.description || blankPerson.description,
       notes: row.notes ? [{
         id: generateNoteId(),

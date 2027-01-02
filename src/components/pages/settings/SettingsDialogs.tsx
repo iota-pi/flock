@@ -1,6 +1,6 @@
 import { Suspense } from 'react'
 import { lazy } from 'src/utils/lazy'
-import type { Frequency } from 'src/utils/frequencies'
+import { getDefaultFrequency, type Frequency } from 'src/utils/frequencies'
 import type { Item } from 'src/state/items'
 import type { BackupPayloadV2 } from 'src/types/backup'
 import type { SubscriptionChange } from 'src/hooks/useSubscriptionSettings'
@@ -84,6 +84,7 @@ export default function SettingsDialogs({
           onClose={dialogs.import.closeDialog}
           onConfirm={handlers.onImportConfirm}
           open={dialogs.import.isOpen}
+          prayerFrequency={getDefaultFrequency('person', defaultFrequencies)}
         />
       </Suspense>
       <Suspense fallback={null}>

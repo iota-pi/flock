@@ -1,3 +1,5 @@
+import type { ItemType } from '../shared/itemTypes'
+
 const ONE_DAY = 1000 * 60 * 60 * 24
 const DUE_WINDOW_IN_DAYS = 7
 const FREQUENCIES_TO_DAYS = {
@@ -23,6 +25,21 @@ export const FREQUENCIES_TO_LABELS: Record<BaseFrequency, string> = {
   annually: 'Annually',
   none: 'No target',
 }
+
+/** How often to pray for new items when the account has no default saved. People and topics join the prayer list. */
+export const DEFAULT_FREQUENCIES: Record<ItemType, Frequency> = {
+  person: 'monthly',
+  group: 'none',
+  topic: 'monthly',
+}
+
+export function getDefaultFrequency(
+  itemType: ItemType,
+  savedDefaults: Partial<Record<ItemType, Frequency>> | undefined,
+): Frequency {
+  return savedDefaults?.[itemType] ?? DEFAULT_FREQUENCIES[itemType]
+}
+
 export const FREQUENCIES = Object.keys(FREQUENCIES_TO_DAYS) as BaseFrequency[]
 
 export function frequencyToDays(frequency: Frequency) {

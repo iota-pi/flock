@@ -16,6 +16,7 @@ import { useAppStore } from 'src/state/store'
 import { createItem } from 'src/features/items/mutations/itemMutations'
 import { filterItems } from 'src/utils/customFilter'
 import { sortItems } from 'src/utils/customSort'
+import { getDefaultFrequency } from 'src/utils/frequencies'
 import { ERROR_ITEM_TYPE } from 'src/shared/schemas/items'
 import { createLogger } from 'src/utils/logger'
 
@@ -80,7 +81,7 @@ function ItemPage({
   const handleClickAdd = useCallback(
     () => {
       void createItem(itemType, {
-        prayerFrequency: defaultFrequencies?.[itemType] ?? 'none',
+        prayerFrequency: getDefaultFrequency(itemType, defaultFrequencies),
       }).then(createdItem => {
         setDrawer({ item: createdItem.id })
       }).catch(error => {
