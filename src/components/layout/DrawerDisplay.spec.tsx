@@ -3,7 +3,8 @@ import { ThemeProvider } from '@mui/material/styles'
 import { createMemoryRouter, RouterProvider } from 'react-router'
 import type { ItemId } from '@vault/shared'
 import { SyncBridge } from 'src/app/vault/syncBridge'
-import { getBlankPerson, type Item } from 'src/state/items'
+import * as itemMutations from 'src/features/items/mutations/itemMutations'
+import { getBlankGroup, getBlankPerson, type Item } from 'src/state/items'
 import { useAppStore } from 'src/state/store'
 import getTheme from 'src/theme'
 import { ArchiveIcon } from '../Icons'
@@ -159,5 +160,106 @@ describe('DrawerDisplay', () => {
       expect(isArchived()).toBe(false)
       expect(useAppStore.getState().drawer?.item).toBe(ALICE)
     })
+  })
+
+  describe('leaving a new item', () => {
+    const NEW = 'new' as ItemId
+    const GROUP = 'group' as ItemId
+    type Router = ReturnType<typeof show>
+
+    const exits: Array<[string, (router: Router) => unknown]> = [
+      ['Cancel', () => fireEvent.click(screen.getByRole('button', { name: /^(Cancel|Done)$/ }))],
+      ['the X button', () => fireEvent.click(screen.getByRole('button', { name: 'Go back' }))],
+      ['browser back', router => router.navigate(-1)],
+      ['opening another item', () => useAppStore.getState().setDrawer({ item: ALICE })],
+      ['changing page', router => router.navigate('/groups')],
+    ]
+
+    const isDeleted = () => !!useAppStore.getState().items[NEW].deleted
+
+    async function openNewItem({ newlyCreated = true } = {}) {
+      const router = show(['/people'])
+      act(() => useAppStore.getState().setDrawer({ item: NEW, newlyCreated }))
+      const nameInput = await screen.findByRole('textbox', { name: /^Name/ }, { timeout: 30_000 })
+      await waitFor(() => expect(router.state.location.hash).toBe(`#${NEW}`))
+      // The worker sends the item back, which clears its `isNew`
+      act(() => useAppStore.getState().updateItemsFromServer([{ id: NEW, item: getBlankPerson(NEW) }]))
+      return { nameInput, router }
+    }
+
+    beforeEach(() => {
+      vi.stubGlobal('matchMedia', (query: string) => ({
+        matches: query.includes('min-width'),
+        addEventListener: () => {},
+        removeEventListener: () => {},
+      }))
+      vi.spyOn(SyncBridge, 'mutateItem').mockResolvedValue(undefined)
+      vi.spyOn(SyncBridge, 'storeItems').mockResolvedValue(true)
+      useAppStore.setState(state => ({
+        items: { ...state.items, [NEW]: getBlankPerson(NEW), [GROUP]: { ...getBlankGroup(GROUP, false), name: 'Choir' } },
+      }))
+    })
+
+    afterEach(() => {
+      vi.unstubAllGlobals()
+      vi.restoreAllMocks()
+      useAppStore.setState({ drawer: null })
+    })
+
+    it.each(exits)('deletes a blank one on %s', async (_, leave) => {
+      const { router } = await openNewItem()
+      await act(async () => { await leave(router) })
+      await waitFor(() => expect(isDeleted()).toBe(true))
+      expect(useAppStore.getState().items[ALICE].deleted).toBeFalsy()
+    }, 40_000)
+
+    it.each(exits)('keeps one whose name was still being typed on %s', async (_, leave) => {
+      const { nameInput, router } = await openNewItem()
+      fireEvent.change(nameInput, { target: { value: 'Carol' } })
+      await act(async () => { await leave(router) })
+      await waitFor(() => expect(useAppStore.getState().items[NEW].name).toBe('Carol'))
+      expect(isDeleted()).toBe(false)
+    }, 40_000)
+
+    it('keeps the item that is opened instead', async () => {
+      const { router } = await openNewItem()
+      await act(async () => { useAppStore.getState().setDrawer({ item: ALICE }) })
+      await waitFor(() => expect(isDeleted()).toBe(true))
+      expect(useAppStore.getState().drawer?.item).toBe(ALICE)
+      await waitFor(() => expect(router.state.location.hash).toBe(`#${ALICE}`))
+    }, 40_000)
+
+    it('keeps one that has details but no name', async () => {
+      await openNewItem()
+      fireEvent.click(screen.getByRole('button', { name: 'Add description' }))
+      fireEvent.change(
+        screen.getByRole('textbox', { name: 'Short Description' }),
+        { target: { value: 'Met at church' } },
+      )
+      await act(async () => { useAppStore.getState().removeDrawer() })
+      expect(useAppStore.getState().items[NEW].description).toBe('Met at church')
+      expect(isDeleted()).toBe(false)
+    }, 40_000)
+
+    it('keeps one that was added to a group', async () => {
+      await openNewItem()
+      await act(() => itemMutations.mutateItem(GROUP, { members: [NEW] }))
+      await act(async () => { useAppStore.getState().setDrawer({ item: GROUP }) })
+      expect(isDeleted()).toBe(false)
+    }, 40_000)
+
+    it('keeps one that was archived', async () => {
+      await openNewItem()
+      fireEvent.click(screen.getByRole('button', { name: 'Open item menu' }))
+      fireEvent.click(await screen.findByText('Archive'))
+      expect(useAppStore.getState().drawer).toBeNull()
+      expect(isDeleted()).toBe(false)
+    }, 40_000)
+
+    it('keeps an existing unnamed item', async () => {
+      await openNewItem({ newlyCreated: false })
+      await act(async () => { useAppStore.getState().removeDrawer() })
+      expect(isDeleted()).toBe(false)
+    }, 40_000)
   })
 })
