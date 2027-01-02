@@ -5,7 +5,8 @@ import { createTheme } from '@mui/material/styles'
 export const dark = createTheme({
   palette: {
     primary: {
-      main: teal[600],
+      // Light enough for teal text to have 4.5:1 contrast even on dialogs, the lightest surface
+      main: teal[200],
     },
     secondary: {
       main: yellow[700],
@@ -18,6 +19,17 @@ export const dark = createTheme({
       paper: '#202020',
     },
     mode: 'dark',
+  },
+  components: {
+    MuiAppBar: {
+      styleOverrides: {
+        // The app bar's contents are white, so it keeps a deeper teal
+        colorPrimary: {
+          '--AppBar-background': teal[600],
+          '--AppBar-color': '#fff',
+        },
+      },
+    },
   },
 })
 const light = createTheme({

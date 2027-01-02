@@ -9,6 +9,7 @@ import { styled } from '@mui/material/styles'
 
 import { ROUTES } from './routes'
 import AboutDrawer from '../drawers/AboutDrawer'
+import FlockLogo from '../ui/FlockLogo'
 
 
 const Root = styled('div')({
@@ -56,7 +57,7 @@ function WelcomePage() {
     <Root>
       <MainContainer maxWidth="md">
         <Section>
-          <img src="/flock.png" alt="" width="300" height="300" />
+          <FlockLogo />
 
           <Typography
             variant="h2"
