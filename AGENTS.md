@@ -22,6 +22,8 @@ yarn e2e:app-update   # Builds the app and updates it from one version to anothe
 
 CI runs `test run`, `typecheck`, `lint` and `knip` on every PR, so run all four before calling work done. CI runs the sync model test (`packages/vault-client/src/worker/syncModel.integration.spec.ts`) as a separate job with a fixed seed, and a nightly workflow runs it with a random seed and many more runs.
 
+Type checking uses TypeScript 7, but typescript-eslint still needs the TypeScript 6 API. So in every `package.json`, `@typescript/native` is TypeScript 7 (which provides `tsc`) and `typescript` is an alias for the TypeScript 6 API (`tsc6`). Keep both entries the same in every workspace: `@trpc/server` has a `typescript` peer dependency, so different versions install it twice and break `instanceof TRPCError`. Once typescript-eslint no longer needs TypeScript 6 (typescript-eslint/typescript-eslint#13496), go back to a single `typescript` entry.
+
 ## Style
 
 - Use vitest globals and don't import them from `vitest`. Type-only imports are allowed, and lint enforces this.
