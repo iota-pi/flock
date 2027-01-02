@@ -1,4 +1,4 @@
-import { type ChangeEvent, type MouseEvent, useCallback, useEffect, useRef, useState } from 'react'
+import { type ChangeEvent, type MouseEvent, type SubmitEvent, useCallback, useEffect, useRef, useState } from 'react'
 import { Link, useLocation, useNavigate } from 'react-router'
 import Alert from '@mui/material/Alert'
 import Box from '@mui/material/Box'
@@ -154,6 +154,11 @@ function getMissingParamsMessage(error: unknown): string {
   return SERVER_UNREACHABLE
 }
 
+/** A ref callback, so it also runs when the password form replaces the biometric button */
+function focusOnMount(input: HTMLInputElement | null) {
+  input?.focus()
+}
+
 
 function LoginPage() {
   const setUi = useAppStore(state => state.setUi)
@@ -239,8 +244,10 @@ function LoginPage() {
     [updateAuth],
   )
 
-  const handleClickLogin = useCallback(
-    async () => {
+  const handleSubmit = useCallback(
+    async (event: SubmitEvent<HTMLFormElement>) => {
+      event.preventDefault()
+      if (!password || loading) return
       // Checked here, so that an ID that can't exist never reaches the server or counts as a failure
       const accountProblem = describeAccountIdProblem(accountInput)
       if (accountProblem) {
@@ -315,7 +322,7 @@ function LoginPage() {
         setLoading(false)
       }
     },
-    [accountInput, biometricLabel, failLogin, navigateToNextRoute, password, setMessage, setUi, updateAuth],
+    [accountInput, biometricLabel, failLogin, loading, navigateToNextRoute, password, setMessage, setUi, updateAuth],
   )
   const handleClickBiometricUnlock = useCallback(
     async () => {
@@ -496,7 +503,7 @@ function LoginPage() {
               </Box>
             </Box>
           ) : (
-            <FormContent>
+            <FormContent onSubmit={handleSubmit}>
               <Box
                 sx={{
                   display: "flex",
@@ -541,6 +548,7 @@ function LoginPage() {
                   autoComplete="current-password"
                   fullWidth
                   id="current-password"
+                  inputRef={defaultAccount && !justCreatedAccount ? focusOnMount : undefined}
                   slotProps={{
                     input: {
                       startAdornment: (
@@ -575,8 +583,8 @@ function LoginPage() {
                 data-cy="login"
                 disabled={!accountInput || !password}
                 loading={loading}
-                onClick={handleClickLogin}
                 size="large"
+                type="submit"
                 variant="contained"
               >
                 Login

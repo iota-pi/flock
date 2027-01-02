@@ -1,4 +1,5 @@
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
 import { MemoryRouter } from 'react-router'
 import type { ZxcvbnFactory } from '@zxcvbn-ts/core'
 import type { MockInstance } from 'vitest'
@@ -50,6 +51,14 @@ describe('CreateAccountPage', () => {
     await waitFor(() => expect(getCreateButton().disabled).toBe(false))
     fireEvent.click(getCreateButton())
     await waitFor(() => expect(createVaultAccount).toHaveBeenCalledWith(PASSWORD))
+  })
+
+  it('creates an account when Enter is pressed in the password field', async () => {
+    renderWithPassword()
+    await waitFor(() => expect(getCreateButton().disabled).toBe(false))
+    await userEvent.type(screen.getByLabelText('Password'), '{Enter}')
+    await waitFor(() => expect(createVaultAccount).toHaveBeenCalledWith(PASSWORD))
+    expect(createVaultAccount).toHaveBeenCalledTimes(1)
   })
 
   it('blocks a password that has not been scored yet, and says so only if it is slow', async () => {

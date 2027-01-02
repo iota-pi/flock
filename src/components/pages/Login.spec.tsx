@@ -1,5 +1,6 @@
 import type { MockInstance } from 'vitest'
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
 import { ThemeProvider } from '@mui/material/styles'
 import { createMemoryRouter, RouterProvider } from 'react-router'
 import LoginPage from './Login'
@@ -195,6 +196,30 @@ describe('LoginPage', () => {
     renderLoginPage()
 
     expect(screen.getByDisplayValue('abcd-1234')).toBeDefined()
+  })
+
+  it('logs in when Enter is pressed in the password field, which is focused when locked', async () => {
+    localStorage.setItem('FlockVaultMeta', JSON.stringify({ account: 'abcd1234', salt: 'cached-salt' }))
+    vi.spyOn(vault, 'getSecurityParams').mockResolvedValue({ salt: 'test-salt', saltVersion: 1, kdf: ARGON2ID, dataVersion: 2 })
+    const loginVaultSpy = vi.spyOn(vault, 'loginVault').mockResolvedValue(NOT_UPGRADED)
+    const user = userEvent.setup()
+
+    renderLoginPage()
+    expect(document.activeElement).toBe(screen.getByLabelText(/Password/i))
+    await user.keyboard('{Enter}')
+    expect(loginVaultSpy).not.toHaveBeenCalled()
+
+    await user.keyboard('secret123{Enter}')
+    await waitFor(() => {
+      expect(loginVaultSpy).toHaveBeenCalledWith(expect.objectContaining({ account: 'abcd1234', password: 'secret123' }))
+    })
+    expect(loginVaultSpy).toHaveBeenCalledTimes(1)
+  })
+
+  it("doesn't focus the password field while showing a new account's ID", () => {
+    useAppStore.setState({ account: 'abcd1234', justCreatedAccount: true })
+    renderLoginPage()
+    expect(document.activeElement).not.toBe(screen.getByLabelText(/Password/i))
   })
 
   describe('letting a new version reload the page', () => {
