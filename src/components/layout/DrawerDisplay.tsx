@@ -11,6 +11,7 @@ import { usePage } from '../pages'
 import { archiveItems, archiveWithUndo } from 'src/features/items/archive'
 import ItemDrawer from 'src/features/items/components/ItemDrawer'
 import PlaceholderDrawer from '../drawers/Placeholder'
+import { useDiscardBlankItem } from './useDiscardBlankItem'
 import type { ItemId } from '@vault/shared'
 
 
@@ -139,6 +140,7 @@ function DrawerDisplay() {
   )
 
   useDrawerRouting(drawer)
+  const handleEdit = useDiscardBlankItem(drawer)
 
   const [archiveOffer, setArchiveOffer] = useState<ArchiveOffer | null>(null)
   const offeredItem = useItem(archiveOffer?.itemId ?? '' as ItemId)
@@ -158,6 +160,7 @@ function DrawerDisplay() {
 
   const handleArchive = useCallback(
     (itemId: ItemId) => {
+      handleEdit(itemId)
       if (pageHasPlaceholder) {
         const { undo } = archiveItems([itemId])
         setArchiveOffer({ drawerId: drawer?.id, itemId, pageId: page?.id, undo })
@@ -166,7 +169,7 @@ function DrawerDisplay() {
       }
       removeActive()
     },
-    [drawer?.id, page?.id, pageHasPlaceholder, removeActive],
+    [drawer?.id, handleEdit, page?.id, pageHasPlaceholder, removeActive],
   )
   const handleUndoArchive = useCallback(
     () => {
@@ -198,10 +201,10 @@ function DrawerDisplay() {
         alwaysTemporary={drawer?.alwaysTemporary}
         fromPrayerPage={drawer?.fromPrayerPage}
         itemId={lookupItemId}
-        newlyCreated={drawer?.newlyCreated}
         onArchive={handleArchive}
         onBack={handleClose}
         onClose={handleClose}
+        onEdit={handleEdit}
         open={open}
       />
     )
