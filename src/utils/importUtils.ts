@@ -69,6 +69,13 @@ interface PeopleImport {
   sharedNames: string[]
 }
 
+/** Has the imported group's members prayed for in turn, one a day, so that they're on the prayer schedule */
+export function prayForImportedGroupDaily(imported: Item[]): Item[] {
+  return imported.map(item => item.type === 'group'
+    ? { ...item, memberPrayerFrequency: 'daily', memberPrayerTarget: 'one' }
+    : item)
+}
+
 /**
  * Skips a row when someone already has its name, so that importing a file again adds no one twice.
  * Each existing person accounts for only one row, as different people can share a name. An existing
