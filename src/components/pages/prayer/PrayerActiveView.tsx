@@ -1,6 +1,9 @@
 import { memo, useCallback, useMemo } from 'react'
 import Box from '@mui/material/Box'
 import Container from '@mui/material/Container'
+import Typography from '@mui/material/Typography'
+
+import type { ItemId } from '@vault/shared'
 
 import type { Item } from 'src/state/items'
 import ItemFormContent from 'src/features/items/components/ItemFormContent'
@@ -13,6 +16,7 @@ import { useAppStore } from 'src/state/store'
 
 interface Props {
   activeIndex: number,
+  dueReasons: ReadonlyMap<ItemId, string>,
   items: Item[],
   onBack: () => void,
   onNext: () => void,
@@ -21,6 +25,7 @@ interface Props {
 
 function PrayerActiveView({
   activeIndex,
+  dueReasons,
   items,
   onBack,
   onNext,
@@ -48,6 +53,11 @@ function PrayerActiveView({
         {Math.abs(itemIndex - activeIndex) <= 1
           ? (
             <Container maxWidth={false} sx={{ py: 2 }}>
+              {dueReasons.has(item.id) && (
+                <Typography color="textSecondary" data-cy="due-reason" sx={{ mb: 2 }} variant="body2">
+                  {dueReasons.get(item.id)}
+                </Typography>
+              )}
               <ItemFormContent
                 fromPrayerPage
                 key={item.id}
@@ -65,7 +75,7 @@ function PrayerActiveView({
           : <Box sx={{ height: '100%', width: '100%' }} />}
       </Box>
     )),
-    [activeIndex, items, onItemChange],
+    [activeIndex, dueReasons, items, onItemChange],
   )
 
   return (

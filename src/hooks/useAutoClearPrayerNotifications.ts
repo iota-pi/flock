@@ -1,6 +1,7 @@
 import { useEffect, useRef } from 'react'
 import { useLoggedIn, usePrayerScheduleInputs, useMetadata } from '../state/selectors'
 import { useAppStore } from '../state/store'
+import { useDueForPrayer } from './useDueForPrayer'
 import { useToday } from './useToday'
 import { isPrayerCompletedForToday } from '../utils/prayer'
 import { clearReminderNotifications } from '../utils/pushNotifications'
@@ -16,6 +17,7 @@ export function useAutoClearPrayerNotifications(): void {
   const dataStatus = useAppStore(state => state.dataStatus)
   const { items, prayerGoal } = usePrayerScheduleInputs()
   const today = useToday()
+  const { dueIds } = useDueForPrayer(items, today)
   const [autoSnoozeWhenCompleted = true] = useMetadata('autoSnoozeWhenCompleted', true)
 
   const lastSnoozedDateRef = useRef<string | null>(null)
@@ -25,7 +27,7 @@ export function useAutoClearPrayerNotifications(): void {
       return
     }
 
-    const isCompleted = isPrayerCompletedForToday(items, prayerGoal, today)
+    const isCompleted = isPrayerCompletedForToday(items, prayerGoal, today, dueIds)
     if (!isCompleted) {
       return
     }
@@ -44,6 +46,7 @@ export function useAutoClearPrayerNotifications(): void {
     account,
     autoSnoozeWhenCompleted,
     dataStatus,
+    dueIds,
     items,
     loggedIn,
     prayerGoal,

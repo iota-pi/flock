@@ -20,6 +20,7 @@ import {
   type FollowUp,
   formatFollowUpDate,
   getDaysLate,
+  getFirstLine,
   getFollowUps,
   toFollowUpDate,
   toggleFollowUpDone,
@@ -93,7 +94,7 @@ function FollowUpRow({ followUp: { item, note }, today }: { followUp: FollowUp, 
 
   const done = note.followUpDone !== undefined
   const daysLate = getDaysLate(note, today)
-  const text = note.text.trim().split('\n')[0] || 'Follow up'
+  const text = getFirstLine(note) || 'Follow up'
   const date = formatFollowUpDate(note.followUpDate, today)
 
   return (

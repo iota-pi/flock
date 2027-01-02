@@ -1,6 +1,7 @@
 import {
   DeleteIcon,
   DownloadIcon,
+  FollowUpIcon,
   FrequencyIcon,
   LockIcon,
   type MuiIconType,
@@ -21,6 +22,7 @@ export type SettingsActionId =
   | 'deleteAccount'
   | 'toggleDarkMode'
   | 'toggleBiometrics'
+  | 'togglePrayForDates'
   | 'openAutoLockDialog'
   | 'openGoalDialog'
   | 'openDefaultFrequencyDialog'
@@ -32,7 +34,7 @@ export type SettingsActionId =
   | 'openChangePasswordDialog'
   | 'forceSync'
 
-export type SettingsValueRenderer = 'none' | 'darkModeToggle' | 'goalValue' | 'biometricsToggle' | 'autoLockValue'
+export type SettingsValueRenderer = 'none' | 'darkModeToggle' | 'goalValue' | 'biometricsToggle' | 'autoLockValue' | 'prayForDatesToggle'
 
 type SettingsItemConfig = {
   type: 'item'
@@ -109,6 +111,14 @@ export const settingsConfig: SettingsConfigEntry[] = [
     icon: PrayerIcon,
     action: 'openGoalDialog',
     valueRenderer: 'goalValue',
+  },
+  {
+    type: 'item',
+    id: 'pray-for-dates',
+    title: 'Add people to the prayer list on their dates and follow-ups',
+    icon: FollowUpIcon,
+    action: 'togglePrayForDates',
+    valueRenderer: 'prayForDatesToggle',
   },
   {
     type: 'item',

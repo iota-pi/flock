@@ -42,6 +42,7 @@ export default function PrayerPageContent({
           >
             <PrayerOverviewPanel
               completed={progress.completed}
+              dueReasons={schedule.dueReasons}
               goal={progress.goal}
               isFinished={progress.isFinished}
               naturalGoal={progress.naturalGoal}
@@ -68,6 +69,7 @@ export default function PrayerPageContent({
                 >
                   <PrayerActiveView
                     activeIndex={view.activeIndex}
+                    dueReasons={schedule.dueReasons}
                     items={schedule.sessionItems}
                     onBack={actions.handleBack}
                     onItemChange={actions.handleChange}

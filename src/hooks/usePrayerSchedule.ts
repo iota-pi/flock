@@ -1,4 +1,5 @@
 import { useCallback, useMemo } from 'react'
+import { useDueForPrayer } from './useDueForPrayer'
 import { useToday } from './useToday'
 import { usePrayerScheduleInputs } from '../state/selectors'
 import { useStableArray } from '../utils'
@@ -25,7 +26,9 @@ export function usePrayerSchedule() {
   )
 
   const naturalGoal = useMemo(() => getNaturalPrayerGoal(items), [items])
-  const goal = prayerGoal ?? naturalGoal
+  const { dueIds, dueReasons } = useDueForPrayer(items, today)
+  // Everyone due by a date is on the list, even when there are more of them than the goal
+  const goal = Math.max(prayerGoal ?? naturalGoal, dueIds.length)
 
   const day = today.getTime()
   const extension = useAppStore(state => state.goalExtension)
@@ -40,10 +43,10 @@ export function usePrayerSchedule() {
   )
 
   const rawPrayerSchedule = useMemo(
-    () => getPrayerSchedule(items),
+    () => getPrayerSchedule(items, dueIds),
     // Force prayer schedule to update on a new day
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [items, today],
+    [dueIds, items, today],
   )
   const scheduleIds = useStableArray(rawPrayerSchedule)
 
@@ -71,6 +74,11 @@ export function usePrayerSchedule() {
     [items, isPrayedForToday],
   )
 
+  // Praying for others can meet the goal, but not in place of someone whose date it is
+  const isGoalMet = goal > 0
+    && completed >= goal
+    && schedule.slice(0, dueIds.length).every(isPrayedForToday)
+
   const recordPrayerFor = useCallback(
     (item: Item, toggle = false) => {
       const prayedFor = toggle || !isPrayedForToday(item)
@@ -88,7 +96,9 @@ export function usePrayerSchedule() {
 
   return {
     completed,
+    dueReasons,
     goal,
+    isGoalMet,
     isPrayedForToday,
     naturalGoal,
     recordPrayerFor,

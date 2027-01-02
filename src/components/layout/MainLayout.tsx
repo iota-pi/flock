@@ -37,6 +37,8 @@ function MainLayout({ children }: { children: ReactNode }) {
           display: "flex",
           flexDirection: "column",
           flexGrow: 1,
+          // So that a long line of text is cut off instead of widening the page
+          minWidth: 0,
           position: "relative"
         }}>
         <Box

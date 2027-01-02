@@ -224,7 +224,11 @@ export function togglePrayedForToday(item: Item): number[] {
   return [...item.prayedFor, Date.now()]
 }
 
-export function getPrayerSchedule(items: Item[]): ItemId[] {
+/**
+ * Everything to pray for, most due first. `dueIds` are those put on today's list by a date, which come
+ * before the rest even if they have no target frequency.
+ */
+export function getPrayerSchedule(items: Item[], dueIds: ItemId[] = []): ItemId[] {
   const unarchived = filterArchived(items)
   const freqMap = buildPrayerFreqMap(unarchived)
   const activeItems = getActiveItems(unarchived, freqMap)
@@ -309,7 +313,14 @@ export function getPrayerSchedule(items: Item[]): ItemId[] {
     }
   }
 
-  return schedule
+  if (dueIds.length === 0) {
+    return schedule
+  }
+  const dueIdSet = new Set(dueIds)
+  return [
+    ...dueIds.filter(id => activeIdSet.has(id)),
+    ...schedule.filter(id => !dueIdSet.has(id)),
+  ]
 }
 
 export function getNaturalPrayerGoal(items: Item[]) {
@@ -330,6 +341,7 @@ export function isPrayerCompletedForToday(
   items: Item[],
   prayerGoal?: number,
   today: Date = new Date(),
+  dueIds: ItemId[] = [],
 ): boolean {
   const unarchived = filterArchived(items).filter(item => !item.deleted)
   if (unarchived.length === 0) {
@@ -343,18 +355,17 @@ export function isPrayerCompletedForToday(
     return false
   }
 
-  const goal = prayerGoal ?? getNaturalPrayerGoal(unarchived)
+  const goal = Math.max(prayerGoal ?? getNaturalPrayerGoal(unarchived), dueIds.length)
 
-  const scheduleIds = getPrayerSchedule(unarchived)
+  const scheduleIds = getPrayerSchedule(unarchived, dueIds)
   if (scheduleIds.length === 0) {
     return false
   }
 
   // The schedule only holds ids from unarchived, so every lookup finds its item
   const itemMap = new Map(unarchived.map(item => [item.id, item]))
-  const allVisiblePrayed = scheduleIds
-    .slice(0, Math.max(1, goal))
-    .every(id => prayedToday(itemMap.get(id)!))
-
-  return allVisiblePrayed || (goal > 0 && completed >= goal)
+  const allPrayed = (ids: ItemId[]) => ids.every(id => prayedToday(itemMap.get(id)!))
+  // Praying for others can meet the goal, but not in place of someone whose date it is
+  return allPrayed(scheduleIds.slice(0, Math.max(1, goal)))
+    || (goal > 0 && completed >= goal && allPrayed(scheduleIds.slice(0, dueIds.length)))
 }

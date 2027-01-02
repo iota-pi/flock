@@ -396,6 +396,16 @@ describe('prayer utilities', () => {
       expect(isPrayerCompletedForToday([p1, p2, p3], 2, today)).toBe(true)
     })
 
+    it('needs everyone due by a date to be prayed for, even once the goal is reached', () => {
+      const today = new Date()
+      const others = ['p1', 'p2'].map(id => makePerson(id, 'daily', [today.getTime()]))
+      const due = makePerson('due', 'none')
+      const dueIds = [due.id]
+      expect(isPrayerCompletedForToday([...others, due], 2, today, dueIds)).toBe(false)
+      const prayed = { ...due, prayedFor: [today.getTime()] }
+      expect(isPrayerCompletedForToday([...others, prayed], 2, today, dueIds)).toBe(true)
+    })
+
     it('returns false when items are deleted', () => {
       const today = new Date()
       const p1 = { ...makePerson('p1', 'daily', [today.getTime()]), deleted: true }

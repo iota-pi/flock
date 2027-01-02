@@ -20,10 +20,17 @@ type GoalExtension = {
   prayerGoal: number | undefined
 }
 
+/** The items that a date or follow-up has put on the day's list so far, even if it has since been moved */
+type DueEarlier = {
+  day: number
+  ids: ItemId[]
+}
+
 type PrayerFlowState = {
   current: FlowState
   lastOverlay: FlowState | null
   goalExtension: GoalExtension | null
+  dueEarlier: DueEarlier | null
 }
 
 export type PrayerFlowSlice = PrayerFlowState & {
@@ -31,12 +38,14 @@ export type PrayerFlowSlice = PrayerFlowState & {
   showItem: (itemId: ItemId, order: ItemId[]) => void
   finish: (prayedCount: number) => void
   extendGoal: (extension: GoalExtension) => void
+  recordDue: (day: number, ids: ItemId[]) => void
 }
 
 const initialPrayerFlowState: PrayerFlowState = {
   current: { type: 'overview' },
   lastOverlay: null,
   goalExtension: null,
+  dueEarlier: null,
 }
 
 function isSameFlow(a: FlowState, b: FlowState): boolean {
@@ -94,4 +103,11 @@ export const createPrayerFlowSlice: StateCreator<
   finish: prayedCount => set(state => showOverlay(state, { type: 'finished', prayedCount })),
 
   extendGoal: goalExtension => set({ goalExtension }),
+
+  recordDue: (day, ids) =>
+    set(({ dueEarlier }) => {
+      const earlierIds = dueEarlier?.day === day ? dueEarlier.ids : []
+      const newIds = ids.filter(id => !earlierIds.includes(id))
+      return newIds.length > 0 ? { dueEarlier: { day, ids: [...earlierIds, ...newIds] } } : {}
+    }),
 })

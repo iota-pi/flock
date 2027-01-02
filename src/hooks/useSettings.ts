@@ -118,6 +118,17 @@ export default function useSettings(items: Item[]) {
     }
   }, [setDefaultFrequencies, setMessage])
 
+  const [prayForDates, setPrayForDates] = useMetadata('prayForDates', true)
+
+  const handleTogglePrayForDates = useCallback(async () => {
+    try {
+      await setPrayForDates(prev => !prev)
+    } catch (err) {
+      setMessage({ message: 'Failed to save setting', severity: 'error' })
+      log.error('Failed to save whether to pray for dates', err)
+    }
+  }, [setMessage, setPrayForDates])
+
   const handleForceFullSync = useCallback(async () => {
     try {
       const success = await SyncBridge.fullResync()
@@ -144,6 +155,7 @@ export default function useSettings(items: Item[]) {
       handleSubscribe: subscriptionActions.handleSubscribe,
       handleToggleDarkMode: themeActions.handleToggleDarkMode,
       handleToggleBiometrics,
+      handleTogglePrayForDates,
       saveAutoLockSettings,
       saveDefaultFrequencies,
       handleForceFullSync,
@@ -155,6 +167,7 @@ export default function useSettings(items: Item[]) {
       goal,
       recoveryItemsExist,
       naturalGoal,
+      prayForDates,
       biometricsEnabled,
       biometricsSupported,
       // Sites without a VAPID key (staging) send no reminders (src/deployments.ts)

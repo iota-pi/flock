@@ -25,6 +25,8 @@ type PrayerFlowProgressSlice = {
 }
 
 type PrayerFlowScheduleSlice = {
+  /** Why each item that's due by a date or follow-up is on the list */
+  dueReasons: ReadonlyMap<ItemId, string>
   isPrayedForToday: (item: Item) => boolean
   /** The items to step through, which can differ from the overview's during a session */
   sessionItems: Item[]
@@ -72,7 +74,9 @@ export default function usePrayerFlow(): PrayerFlowController {
 
   const {
     completed,
+    dueReasons,
     goal,
+    isGoalMet,
     isPrayedForToday,
     naturalGoal,
     recordPrayerFor,
@@ -210,10 +214,11 @@ export default function usePrayerFlow(): PrayerFlowController {
       canKeepPraying,
       completed,
       goal,
-      isFinished: allVisiblePrayed || (goal > 0 && completed >= goal),
+      isFinished: allVisiblePrayed || isGoalMet,
       naturalGoal,
     },
     schedule: {
+      dueReasons,
       isPrayedForToday,
       sessionItems,
       visibleItemsIds: visibleScheduleIds,
