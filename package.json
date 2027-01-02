@@ -14,7 +14,7 @@
     "build": "yarn typecheck && vite build",
     "deploy": "sst deploy",
     "dev": "vite",
-    "dev:vault": "tsx watch src/vault/api/runServer.ts",
+    "dev:vault": "node --watch --import tsx src/vault/api/runServer.ts",
     "initdb": "tsx src/vault/initdb.ts",
     "lint": "eslint src/ packages/ e2e/",
     "typecheck": "tsc --noEmit && yarn workspaces foreach -A --exclude flock run typecheck",
