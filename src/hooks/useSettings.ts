@@ -20,7 +20,7 @@ import {
 import { lockVaultEverywhere, removeVaultFromDevice } from '../app/vault/session'
 import { useMetadata } from '../state/selectors'
 import { useAppStore } from '../state/store'
-import type { Frequency } from '../utils/frequencies'
+import { DEFAULT_FREQUENCIES, type Frequency } from '../utils/frequencies'
 import useBackupAndRestore from './useBackupAndRestore'
 import useThemeSettings from './useThemeSettings'
 import useSubscriptionSettings from './useSubscriptionSettings'
@@ -105,7 +105,7 @@ export default function useSettings(items: Item[]) {
 
   const [defaultFrequencies, setDefaultFrequencies] = useMetadata(
     'defaultPrayerFrequency',
-    { person: 'none', group: 'none', topic: 'none' },
+    DEFAULT_FREQUENCIES,
   )
 
   const saveDefaultFrequencies = useCallback(async (d: Partial<Record<'person' | 'group' | 'topic', Frequency>>) => {

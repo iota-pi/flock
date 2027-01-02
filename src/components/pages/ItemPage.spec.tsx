@@ -1,10 +1,12 @@
-import { act, render } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { ThemeProvider } from '@mui/material/styles'
 import { createMemoryRouter, RouterProvider } from 'react-router'
 
 import getTheme from '../../theme'
 import ItemPage from './ItemPage'
 import { useAppStore } from '../../state/store'
+import { SyncBridge } from '../../app/vault/syncBridge'
+import { getActiveItems } from '../../utils/prayer'
 import type { GroupItem, PersonItem } from '../../shared/schemas/items'
 import type { ItemId } from '@vault/shared'
 import { DEFAULT_FILTER_CRITERIA } from '../../utils/customFilter'
@@ -209,3 +211,31 @@ describe('ItemPage - Group member counts excluding archived members', () => {
   })
 })
 
+describe('ItemPage - Adding a person', () => {
+  const addPerson = async () => {
+    vi.spyOn(SyncBridge, 'createItem').mockResolvedValue(undefined as never)
+    renderWithProviders(<ItemPage itemType="person" />)
+    fireEvent.click(screen.getByRole('button', { name: /add people/i }))
+    await waitFor(() => expect(Object.keys(useAppStore.getState().items)).toHaveLength(1))
+    return Object.values(useAppStore.getState().items)
+  }
+
+  beforeEach(() => {
+    act(() => {
+      useAppStore.setState({ items: {}, itemIds: [], selected: [], metadata: {} })
+    })
+  })
+
+  it('puts them on the prayer list', async () => {
+    const items = await addPerson()
+    expect(items).toMatchObject([{ prayerFrequency: 'monthly' }])
+    expect(getActiveItems(items)).toHaveLength(1)
+  })
+
+  it('keeps to a saved default of no target', async () => {
+    act(() => {
+      useAppStore.setState({ metadata: { defaultPrayerFrequency: { person: 'none' } } })
+    })
+    expect(await addPerson()).toMatchObject([{ prayerFrequency: 'none' }])
+  })
+})

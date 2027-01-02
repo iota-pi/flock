@@ -20,7 +20,7 @@ describe('DefaultFrequencyDialog accessibility', () => {
     await checkA11y(container)
   })
 
-  it('defaults fallback frequency to No target (none) when defaults are missing', () => {
+  it('shows monthly for people and topics, and no target for groups, when nothing is saved', () => {
     render(
       <DefaultFrequencyDialog
         open={true}
@@ -30,7 +30,7 @@ describe('DefaultFrequencyDialog accessibility', () => {
       />,
     )
 
-    const noTargetElements = screen.getAllByText('No target')
-    expect(noTargetElements.length).toBeGreaterThanOrEqual(3)
+    expect(screen.getAllByText('Monthly')).toHaveLength(2)
+    expect(screen.getAllByText('No target')).toHaveLength(1)
   })
 })

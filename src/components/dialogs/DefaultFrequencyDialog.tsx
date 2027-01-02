@@ -8,7 +8,7 @@ import Grid from '@mui/material/Grid'
 import Typography from '@mui/material/Typography'
 
 import FrequencyPicker from '../FrequencyPicker'
-import type { Frequency } from '../../utils/frequencies'
+import { getDefaultFrequency, type Frequency } from '../../utils/frequencies'
 import { PersonIcon, GroupIcon, TopicIcon } from '../Icons'
 
 
@@ -26,16 +26,16 @@ interface Props {
 }
 
 function DefaultFrequencyDialog({ open, defaults, onClose, onSave }: Props) {
-  const [person, setPerson] = useState<Frequency>(defaults.person ?? 'none')
-  const [group, setGroup] = useState<Frequency>(defaults.group ?? 'none')
-  const [topic, setTopic] = useState<Frequency>(defaults.topic ?? 'none')
+  const [person, setPerson] = useState<Frequency>(() => getDefaultFrequency('person', defaults))
+  const [group, setGroup] = useState<Frequency>(() => getDefaultFrequency('group', defaults))
+  const [topic, setTopic] = useState<Frequency>(() => getDefaultFrequency('topic', defaults))
 
   const [prevDefaults, setPrevDefaults] = useState(defaults)
   if (defaults !== prevDefaults) {
     setPrevDefaults(defaults)
-    setPerson(defaults.person ?? 'none')
-    setGroup(defaults.group ?? 'none')
-    setTopic(defaults.topic ?? 'none')
+    setPerson(getDefaultFrequency('person', defaults))
+    setGroup(getDefaultFrequency('group', defaults))
+    setTopic(getDefaultFrequency('topic', defaults))
   }
 
   const handleSave = useCallback(() => {

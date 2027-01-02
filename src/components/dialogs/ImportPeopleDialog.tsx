@@ -10,6 +10,7 @@ import { DropzoneArea } from 'mui2-file-dropzone'
 
 import type { Item } from '../../state/items'
 import { UploadIcon } from '../Icons'
+import type { Frequency } from 'src/utils/frequencies'
 import { importPeople, parsePeopleCsv, type PersonRow } from 'src/utils/importUtils'
 
 
@@ -45,6 +46,8 @@ interface Props {
   onClose: () => void,
   onConfirm: (items: Item[]) => void,
   open: boolean,
+  /** How often to pray for the new people */
+  prayerFrequency: Frequency,
 }
 
 function ImportPeopleDialog({
@@ -52,13 +55,14 @@ function ImportPeopleDialog({
   onClose,
   onConfirm,
   open,
+  prayerFrequency,
 }: Props) {
   const [rows, setRows] = useState<PersonRow[]>([])
   const [errorMessage, setErrorMessage] = useState('')
 
   const { items, addedCount, birthdayNames, skippedNames, sharedNames, unreadBirthdayNames } = useMemo(
-    () => importPeople(rows, existingPeople),
-    [existingPeople, rows],
+    () => importPeople(rows, existingPeople, prayerFrequency),
+    [existingPeople, prayerFrequency, rows],
   )
   const readyMessage = describeImport(addedCount, birthdayNames.length)
   const notices = errorMessage ? [] : [

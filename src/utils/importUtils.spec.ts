@@ -2,7 +2,7 @@ import { importPeople, parsePeopleCsv } from './importUtils'
 import { getBlankPerson, type Item } from '../state/items'
 
 function importCsv(text: string, existingPeople: Item[] = []) {
-  const result = importPeople(parsePeopleCsv(text), existingPeople)
+  const result = importPeople(parsePeopleCsv(text), existingPeople, 'monthly')
   const people = result.items.filter(item => item.type === 'person')
   return { ...result, people, names: people.map(person => person.name) }
 }
@@ -21,7 +21,7 @@ describe('importing people from CSV', () => {
 
     expect(addedCount).toBe(2)
     expect(people).toMatchObject([
-      { name: 'Alice', description: 'Neighbour', notes: [{ text: 'Likes tea' }] },
+      { name: 'Alice', prayerFrequency: 'monthly', description: 'Neighbour', notes: [{ text: 'Likes tea' }] },
       { name: 'Bob', description: '', notes: [] },
     ])
     const groups = items.filter(item => item.type === 'group')

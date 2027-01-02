@@ -1,10 +1,18 @@
-import { frequencyToDays, frequencyToMilliseconds, timeTillDue, isDue, Due } from './frequencies'
+import { frequencyToDays, frequencyToMilliseconds, getDefaultFrequency, timeTillDue, isDue, Due } from './frequencies'
 
 describe('frequencies utilities', () => {
   it('converts named frequencies to days', () => {
     expect(frequencyToDays('daily')).toBe(1)
     expect(frequencyToDays('weekly')).toBe(7)
     expect(frequencyToDays('monthly')).toBeCloseTo(365.25 / 12)
+  })
+
+  it('defaults new people and topics to monthly unless the account has saved otherwise', () => {
+    expect(getDefaultFrequency('person', undefined)).toBe('monthly')
+    expect(getDefaultFrequency('person', { group: 'weekly' })).toBe('monthly')
+    expect(getDefaultFrequency('person', { person: 'none' })).toBe('none')
+    expect(getDefaultFrequency('group', undefined)).toBe('none')
+    expect(getDefaultFrequency('topic', undefined)).toBe('monthly')
   })
 
   it('accepts numeric days and converts to milliseconds', () => {

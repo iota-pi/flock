@@ -14,6 +14,7 @@ function renderDialog(existingPeople: Item[] = []) {
       onClose={() => {}}
       onConfirm={onConfirm}
       open
+      prayerFrequency="weekly"
     />,
   )
   return onConfirm
@@ -47,7 +48,7 @@ describe('ImportPeopleDialog', () => {
     expect(onConfirm).toHaveBeenCalledTimes(1)
     expect(onConfirm.mock.calls[0][0]).toMatchObject([
       { type: 'group' },
-      { type: 'person', name: 'Jane Smith' },
+      { type: 'person', name: 'Jane Smith', prayerFrequency: 'weekly' },
     ])
   })
 
