@@ -144,6 +144,43 @@ describe('customFilter', () => {
       })
     })
 
+    describe('last prayed for filter', () => {
+      const d1 = new Date('2024-01-01T12:00:00Z').getTime()
+      const d2 = new Date('2024-01-08T12:00:00Z').getTime()
+      const d3 = new Date('2024-01-15T12:00:00Z').getTime()
+
+      // Creation dates are the other way around, so they can't stand in for prayer dates
+      const items = [
+        createItem({ name: 'Recent', created: d1, prayedFor: [d1, d3] }),
+        createItem({ name: 'Old', created: d3, prayedFor: [d1] }),
+        createItem({ name: 'Never', created: d3, prayedFor: [] }),
+      ]
+
+      it('filters by last prayed for after', () => {
+        const criteria: FilterCriterion[] = [{
+          type: 'lastPrayedFor',
+          baseOperator: 'greater',
+          inverse: false,
+          operator: 'after',
+          value: d2,
+        }]
+        const result = filterItems(items, criteria)
+        expect(result.map(i => i.name)).toEqual(['Recent'])
+      })
+
+      it('filters by last prayed for before, including never prayed for', () => {
+        const criteria: FilterCriterion[] = [{
+          type: 'lastPrayedFor',
+          baseOperator: 'greater',
+          inverse: true,
+          operator: 'before',
+          value: d2,
+        }]
+        const result = filterItems(items, criteria)
+        expect(result.map(i => i.name)).toEqual(['Old', 'Never'])
+      })
+    })
+
     describe('prayerFrequency filter', () => {
       const items = [
         createItem({ prayerFrequency: 'daily' }),

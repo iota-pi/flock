@@ -163,7 +163,7 @@ const criterionEvaluators: Record<
       return isSameDay(new Date(lastPrayer), new Date(value))
     }
     if (criterion.baseOperator === 'greater') {
-      return item.created > value
+      return lastPrayer > value
     }
     return true
   },
