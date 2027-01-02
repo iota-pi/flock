@@ -50,6 +50,7 @@ import {
   isRateLimitedError,
   normalizeAccountId,
 } from '@vault/shared'
+import FlockLogo from '../ui/FlockLogo'
 import { getBiometricLabel } from '../../utils/biometricLabel'
 import { isManualLock } from 'src/app/vault/autoLockStore'
 import { goToMigration, isMigrationDeferred, MIN_ACCOUNT_DATA_VERSION } from 'src/migrate/detection'
@@ -449,12 +450,7 @@ function LoginPage() {
 
         <CenterSection>
           <Link to={ROUTES.welcome.path}>
-            <img
-              src="/flock.png"
-              alt=""
-              width="300"
-              height="300"
-            />
+            <FlockLogo />
           </Link>
         </CenterSection>
 

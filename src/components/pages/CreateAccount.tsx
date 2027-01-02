@@ -26,6 +26,7 @@ import { isRateLimitedError } from '@vault/shared'
 import { createLogger } from 'src/utils/logger'
 import { usePasswordStrength } from 'src/hooks/usePasswordStrength'
 import PasswordCheckStatus from '../PasswordCheckStatus'
+import FlockLogo from '../ui/FlockLogo'
 import PasswordMeter from '../PasswordMeter'
 import AccountCreatedDialog from '../dialogs/AccountCreatedDialog'
 import { useAppStore } from 'src/state/store'
@@ -167,12 +168,7 @@ function CreateAccountPage() {
 
         <CenterSection>
           <Link to={ROUTES.welcome.path}>
-            <img
-              src="/flock.png"
-              alt=""
-              width="300"
-              height="300"
-            />
+            <FlockLogo />
           </Link>
         </CenterSection>
 
