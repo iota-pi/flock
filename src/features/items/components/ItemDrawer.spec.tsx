@@ -2,11 +2,13 @@ import { act, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { ThemeProvider } from '@mui/material/styles'
 import { MemoryRouter } from 'react-router'
+import type { MockInstance } from 'vitest'
 
 import type { ItemId } from '@vault/shared'
 import { getBlankPerson, type Item } from 'src/state/items'
 import { useAppStore } from 'src/state/store'
 import getTheme from 'src/theme'
+import * as itemMutations from '../mutations/itemMutations'
 import ItemDrawer from './ItemDrawer'
 
 const UNNAMED = 'unnamed' as ItemId
@@ -24,6 +26,7 @@ function Harness() {
         {drawer && (
           <ItemDrawer
             itemId={drawer.item ?? null}
+            newlyCreated={drawer.newlyCreated}
             onArchive={() => {}}
             onBack={removeDrawer}
             onClose={removeDrawer}
@@ -96,5 +99,63 @@ describe('ItemDrawer focus', () => {
     await user.click(screen.getByRole('button', { name: 'Open' }))
     expect(screen.getByRole('dialog', { name: 'Person details' })).toBeTruthy()
     await findNameInput()
+  }, 40_000)
+})
+
+describe('ItemDrawer closing', () => {
+  let deleteItems: MockInstance<typeof itemMutations.deleteItems>
+
+  beforeEach(() => {
+    deleteItems = vi.spyOn(itemMutations, 'deleteItems').mockResolvedValue([])
+    vi.spyOn(itemMutations, 'mutateItem').mockImplementation((id, changes) => {
+      useAppStore.getState().optimisticUpdateItem(id, changes)
+      return Promise.resolve()
+    })
+    useAppStore.setState({
+      drawer: null,
+      items: { [UNNAMED]: getBlankPerson(UNNAMED) } as Record<ItemId, Item>,
+    })
+  })
+
+  async function openDrawer(newlyCreated: boolean) {
+    const user = userEvent.setup()
+    render(<Harness />)
+    act(() => useAppStore.getState().setDrawer({ item: UNNAMED, newlyCreated }))
+    const nameInput = await findNameInput()
+    // The worker sends the item back, which clears its `isNew`
+    act(() => useAppStore.getState().updateItemsFromServer([
+      { id: UNNAMED, item: getBlankPerson(UNNAMED) },
+    ]))
+    return { nameInput, user }
+  }
+
+  it('deletes a new item that is cancelled after the worker has sent it back', async () => {
+    const { user } = await openDrawer(true)
+    await user.click(screen.getByRole('button', { name: 'Cancel' }))
+    expect(deleteItems).toHaveBeenCalledExactlyOnceWith(UNNAMED)
+    expect(useAppStore.getState().drawer).toBeNull()
+  }, 40_000)
+
+  it('keeps a new item whose name was still being typed when the keyboard closed the drawer', async () => {
+    const { nameInput, user } = await openDrawer(true)
+    await user.type(nameInput, 'Bob')
+    await user.keyboard('{Escape}')
+    expect(useAppStore.getState().drawer).toBeNull()
+    expect(deleteItems).not.toHaveBeenCalled()
+    expect(useAppStore.getState().items[UNNAMED].name).toBe('Bob')
+  }, 40_000)
+
+  it('keeps a new item that has details but no name', async () => {
+    const { user } = await openDrawer(true)
+    await user.click(screen.getByRole('button', { name: 'Add description' }))
+    await user.type(screen.getByRole('textbox', { name: 'Short Description' }), 'Met at church')
+    await user.click(screen.getByRole('button', { name: 'Cancel' }))
+    expect(deleteItems).not.toHaveBeenCalled()
+  }, 40_000)
+
+  it('keeps an existing unnamed item that is opened and closed', async () => {
+    const { user } = await openDrawer(false)
+    await user.click(screen.getByRole('button', { name: 'Cancel' }))
+    expect(deleteItems).not.toHaveBeenCalled()
   }, 40_000)
 })

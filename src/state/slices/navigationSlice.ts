@@ -8,6 +8,8 @@ export interface DrawerData {
   alwaysTemporary?: boolean
   disableRouting?: boolean
   fromPrayerPage?: boolean
+  /** The item was created just now, for this drawer to fill in */
+  newlyCreated?: boolean
   open?: boolean
 }
 

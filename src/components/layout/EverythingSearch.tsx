@@ -50,7 +50,7 @@ function EverythingSearch({
       } = itemToCreate
 
       void createItem(type, overrides).then(createdItem => {
-        setDrawer({ item: createdItem.id })
+        setDrawer({ item: createdItem.id, newlyCreated: true })
       }).catch(error => {
         log.error(error)
       })
