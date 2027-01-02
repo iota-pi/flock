@@ -37,6 +37,7 @@ const Root = styled('div')({
 })
 const Content = styled('div')({
   flexGrow: 1,
+  minWidth: 0,
   display: 'flex',
   flexDirection: 'column',
 })

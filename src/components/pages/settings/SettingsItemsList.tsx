@@ -15,6 +15,7 @@ type SettingsValues = {
   darkMode: boolean | null
   goal: number
   naturalGoal: number
+  prayForDates: boolean
   recoveryItemsExist: boolean
   biometricsEnabled: boolean
   biometricsSupported: boolean
@@ -75,6 +76,22 @@ function renderValue(renderer: SettingsValueRenderer | undefined, values: Settin
           />
         )}
         label={values.biometricsEnabled ? 'Enabled' : 'Disabled'}
+        labelPlacement="start"
+      />
+    )
+  }
+
+  if (renderer === 'prayForDatesToggle') {
+    return (
+      <LeftControlLabel
+        control={(
+          <Switch
+            checked={values.prayForDates}
+            size="small"
+            color="primary"
+          />
+        )}
+        label={values.prayForDates ? 'Enabled' : 'Disabled'}
         labelPlacement="start"
       />
     )

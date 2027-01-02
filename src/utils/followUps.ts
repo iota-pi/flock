@@ -23,6 +23,11 @@ export function fromFollowUpDate(date: string): Date {
   return parseISO(date)
 }
 
+/** The first line of the note's text, which may be empty */
+export function getFirstLine(note: Note): string {
+  return note.text.trim().split('\n')[0]
+}
+
 export function hasFollowUp(note: Note): note is FollowUpNote {
   return note.followUpDate !== undefined
 }

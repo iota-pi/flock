@@ -56,8 +56,9 @@ const click = (name: string) => fireEvent.click(button(name))
 const startButton = () => getCy('start-prayer') as HTMLButtonElement
 
 const listRows = () => [...document.querySelectorAll<HTMLElement>('[data-cy="list-item"]')]
-const listedNames = () => listRows().map(row => row.textContent)
-const listRow = (name: string) => listRows().find(row => row.textContent === name)!
+const rowName = (row: HTMLElement) => row.querySelector('.MuiListItemText-primary')!.textContent
+const listedNames = () => listRows().map(rowName)
+const listRow = (name: string) => listRows().find(row => rowName(row) === name)!
 const checkboxFor = (name: string) => within(listRow(name)).getByRole<HTMLInputElement>('checkbox')
 
 /** Changes an item as sync or the edit drawer would */
@@ -181,6 +182,94 @@ describe('PrayerPage overview', () => {
     fireEvent.click(listRow('Bob'))
 
     expect(activeName()).toBe('Bob')
+  })
+})
+
+describe('PrayerPage with people due by a date', () => {
+  const birthday = { occasions: [{ id: 'o1', kind: 'birthday', date: '1986-03-10', repeats: 'yearly' }] }
+  const followUp = (followUpDate: string) => ({
+    notes: [{ id: 'n1', text: 'Exam', archived: false, time: 1, followUpDate }],
+  })
+  const dueToday = followUp('2026-03-10')
+  const goalText = () => screen.getByText(/^Daily Goal:/).textContent
+
+  it('puts them first within the goal, with the reason', () => {
+    renderPrayerPage([
+      person('Alice'),
+      person('Bob'),
+      person('Yan', { prayerFrequency: 'none', ...dueToday }),
+      person('Zoe', { prayerFrequency: 'none', description: 'Friend', ...birthday }),
+    ], { prayerGoal: 3 })
+
+    expect(listedNames()).toEqual(['Zoe', 'Yan', 'Alice'])
+    expect(listRow('Zoe').textContent).toBe('ZoeBirthday · turns 40 · today')
+    expect(listRow('Yan').textContent).toBe('YanFollow up: Exam')
+    expect(goalText()).toBe('Daily Goal: 0 / 3')
+
+    click('Start')
+    expect(activeName()).toBe('Zoe')
+    expect(getCy('due-reason').textContent).toBe('Birthday · turns 40 · today')
+  })
+
+  it('lists them all when there are more than the goal, or nothing else to pray for', () => {
+    renderPrayerPage([
+      person('Yan', { prayerFrequency: 'none', ...dueToday }),
+      person('Zoe', { prayerFrequency: 'none', ...birthday }),
+    ])
+
+    expect(listedNames()).toEqual(['Zoe', 'Yan'])
+    expect(goalText()).toBe('Daily Goal: 0 / 2')
+    expect(startButton().disabled).toBe(false)
+  })
+
+  it("isn't finished by praying for others instead", () => {
+    renderPrayerPage([
+      person('Alice', { prayedFor: [EARLIER_TODAY] }),
+      person('Zoe', birthday),
+    ], { prayerGoal: 1 })
+    expect(getComputedStyle(getCy('follow-ups')).maxHeight).toBe('33%')
+
+    fireEvent.click(checkboxFor('Zoe'))
+    expect(getComputedStyle(getCy('follow-ups')).maxHeight).toBe('50%')
+  })
+
+  it('keeps someone in the session, and no one extra, when their follow-up is moved', () => {
+    renderPrayerPage([
+      person('Alice'),
+      person('Bob'),
+      person('Yan', { prayerFrequency: 'none', ...dueToday }),
+    ], { prayerGoal: 2 })
+    click('Start')
+    expect(activeName()).toBe('Yan')
+
+    updatePerson('Yan', followUp('2026-03-17'))
+    expect(activeName()).toBe('Yan')
+    expect(stepStates()).toEqual(['active', 'pending'])
+
+    click('Next item')
+    expect(prayedFor('Yan')).toEqual([YESTERDAY, NOW.getTime()])
+    expect(activeName()).toBe('Alice')
+    click('Finish prayer')
+    click('Back to Overview')
+    expect(listedNames()).toEqual(['Yan', 'Alice'])
+  })
+
+  it('drops someone not yet prayed for when their follow-up is moved outside a session', () => {
+    renderPrayerPage([
+      person('Alice'),
+      person('Yan', { prayerFrequency: 'none', ...dueToday }),
+    ], { prayerGoal: 1 })
+    expect(listedNames()).toEqual(['Yan'])
+
+    updatePerson('Yan', followUp('2026-03-17'))
+    expect(listedNames()).toEqual(['Alice'])
+  })
+
+  it('leaves the schedule alone when the setting is off', () => {
+    renderPrayerPage([person('Alice'), person('Zoe', birthday)], { prayerGoal: 1, prayForDates: false })
+
+    expect(listedNames()).toEqual(['Alice'])
+    expect(getCy('follow-ups').textContent).toContain('Zoe')
   })
 })
 

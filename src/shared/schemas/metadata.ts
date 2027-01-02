@@ -26,6 +26,8 @@ export const accountMetadataSchema = z.looseObject({
   sortCriteria: z.array(sortCriterionSchema).optional(),
   defaultPrayerFrequency: defaultPrayerFrequencySchema.optional(),
   autoSnoozeWhenCompleted: z.boolean().optional(),
+  /** Whether dates and follow-ups put people on the day's prayer list. On unless it's false. */
+  prayForDates: z.boolean().optional(),
   updatedAt: z.number().optional(),
 })
 
@@ -34,5 +36,6 @@ export const SYNCED_METADATA_KEYS = [
   'defaultPrayerFrequency',
   'prayerGoal',
   'autoSnoozeWhenCompleted',
+  'prayForDates',
   'completedMigrations',
 ] as const satisfies readonly (keyof z.infer<typeof accountMetadataSchema>)[]

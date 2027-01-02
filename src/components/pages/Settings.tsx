@@ -77,6 +77,9 @@ function SettingsPage() {
     toggleBiometrics: () => {
       void actions.handleToggleBiometrics()
     },
+    togglePrayForDates: () => {
+      void actions.handleTogglePrayForDates()
+    },
     openAutoLockDialog: autoLockDialog.openDialog,
     openGoalDialog: goalDialog.openDialog,
     openDefaultFrequencyDialog: defaultFrequencyDialog.openDialog,

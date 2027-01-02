@@ -1,4 +1,4 @@
-import { memo } from 'react'
+import { memo, useCallback } from 'react'
 import { useSwipeable } from 'react-swipeable'
 import Box from '@mui/material/Box'
 
@@ -11,6 +11,7 @@ import type { ItemId } from '@vault/shared'
 
 type Props = {
   completed: number,
+  dueReasons: ReadonlyMap<ItemId, string>,
   goal: number,
   isFinished: boolean,
   naturalGoal: number,
@@ -26,6 +27,7 @@ type Props = {
 
 const PrayerOverviewPanel = memo(function PrayerOverviewPanel({
   completed,
+  dueReasons,
   goal,
   isFinished,
   naturalGoal,
@@ -38,6 +40,11 @@ const PrayerOverviewPanel = memo(function PrayerOverviewPanel({
   onCheck,
   isPrayedForToday,
 }: Props) {
+  const getDescription = useCallback(
+    (item: Item) => dueReasons.get(item.id) ?? item.description,
+    [dueReasons],
+  )
+
   const overviewSwipeHandlers = useSwipeable({
     delta: 60,
     onSwiped: ({ deltaX, deltaY }) => {
@@ -72,6 +79,7 @@ const PrayerOverviewPanel = memo(function PrayerOverviewPanel({
           checkboxes
           checkboxSide="right"
           getChecked={isPrayedForToday}
+          getDescription={getDescription}
           getForceFade={isPrayedForToday}
           itemIds={visibleScheduleIds}
           noItemsText="No items in prayer schedule"
